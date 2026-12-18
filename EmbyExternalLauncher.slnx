@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/EmbyLauncher.App/EmbyLauncher.App.csproj" />
+    <Project Path="src/EmbyLauncher.Core/EmbyLauncher.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EmbyLauncher.Tests/EmbyLauncher.Tests.csproj" />
+  </Folder>
+</Solution>

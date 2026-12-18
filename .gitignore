@@ -1,0 +1,74 @@
+# -------------------- .NET build output --------------------
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+artifacts/
+publish/
+*.dll
+*.exe
+*.pdb
+*.mdb
+
+# -------------------- Visual Studio / IDEs --------------------
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.userprefs
+*.DotSettings.user
+_ReSharper*/
+*.[Rr]e[Ss]harper
+
+# -------------------- NuGet --------------------
+*.nupkg
+*.snupkg
+packages/
+.nuget/
+project.lock.json
+project.fragment.lock.json
+
+# -------------------- Test / coverage --------------------
+[Tt]est[Rr]esult*/
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+coverage*.json
+coverage*.xml
+
+# -------------------- Logs / temporary files --------------------
+*.log
+logs/
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+Thumbs.db
+Desktop.ini
+
+# -------------------- Secrets and local configuration --------------------
+# Credentials are stored outside the repository (DPAPI secrets.dat),
+# never commit them or local overrides.
+secrets.dat
+secrets.json
+settings.json
+appsettings.*.local.json
+*.secrets.json
+.env
+.env.*
+*.pfx
+*.p12
+*.key
+*.pem
+
+# -------------------- OS --------------------
+.DS_Store

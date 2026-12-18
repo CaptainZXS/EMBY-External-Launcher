@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\EmbyLauncher.Core\EmbyLauncher.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+
+  <!-- Development build: symbols kept, optimizations off, output isolated
+       from the distributable Release build. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>false</Optimize>
+    <DefineConstants>$(DefineConstants);DEV_BUILD</DefineConstants>
+    <PublishDir>$(MSBuildThisFileDirectory)..\..\artifacts\debug\</PublishDir>
+  </PropertyGroup>
+
+  <!-- Distributable build stays in its own directory and is never touched
+       by Debug builds. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <Optimize>true</Optimize>
+    <PublishDir>$(MSBuildThisFileDirectory)..\..\artifacts\release\</PublishDir>
+  </PropertyGroup>
+
+</Project>

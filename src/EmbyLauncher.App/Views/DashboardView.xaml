@@ -1,0 +1,80 @@
+<UserControl x:Class="EmbyLauncher.App.Views.DashboardView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{StaticResource WindowBrush}">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Shared.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="32,26,32,50">
+            <TextBlock Text="Welcome back" Style="{StaticResource Subheading}" Foreground="{StaticResource AccentBrush}"/>
+            <TextBlock Text="Your server at a glance" Style="{StaticResource Muted}" Margin="0,2,0,18"/>
+
+            <Grid Margin="0,0,0,26">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,10,0">
+                    <StackPanel>
+                        <TextBlock Text="SERVER" Style="{StaticResource Muted}" FontSize="10"/>
+                        <TextBlock Text="{Binding ServerName}" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                        <TextBlock Text="{Binding Version}" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="1" Style="{StaticResource Card}" Margin="5,0,5,0">
+                    <StackPanel>
+                        <TextBlock Text="USER" Style="{StaticResource Muted}" FontSize="10"/>
+                        <TextBlock Text="{Binding UserName}" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                        <TextBlock Text="Authenticated session" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="2" Style="{StaticResource Card}" Margin="5,0,5,0">
+                    <StackPanel>
+                        <TextBlock Text="LIBRARIES" Style="{StaticResource Muted}" FontSize="10"/>
+                        <TextBlock Text="{Binding Libraries.Count}" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                        <TextBlock Text="{Binding Summary}" Style="{StaticResource Muted}" Margin="0,2,0,0"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="3" Style="{StaticResource Card}" Margin="10,0,0,0">
+                    <StackPanel>
+                        <TextBlock Text="PLAYER" Style="{StaticResource Muted}" FontSize="10"/>
+                        <TextBlock Text="External" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                        <TextBlock Text="MPC-HC · VLC · mpv" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <TextBlock Text="Libraries" Style="{StaticResource Subheading}" Margin="0,0,0,8"/>
+            <ItemsControl ItemsSource="{Binding Libraries}" ItemTemplate="{StaticResource PosterTile}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+
+            <TextBlock Text="Continue watching" Style="{StaticResource Subheading}" Margin="0,24,0,8"/>
+            <ItemsControl ItemsSource="{Binding ContinueWatching}" ItemTemplate="{StaticResource PosterTile}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+
+            <TextBlock Text="Recently added" Style="{StaticResource Subheading}" Margin="0,24,0,8"/>
+            <ItemsControl ItemsSource="{Binding RecentlyAdded}" ItemTemplate="{StaticResource PosterTile}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
