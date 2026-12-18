@@ -1,16 +1,25 @@
 using System.Net;
-using System.Net.Http;
-using System.Net.Http.Json;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
+using System.Reflection;
+using Emby.ApiClient.Api;
+using Emby.ApiClient.Client;
+using Emby.ApiClient.Client.Authentication;
 using EmbyLauncher.Core.Models;
+using RestSharp;
+using RestSharp.Authenticators;
 
 namespace EmbyLauncher.Core.Services;
 
 public sealed class UnauthorizedException : Exception
 {
     public UnauthorizedException(string message) : base(message) { }
+}
+
+/// <summary>API keys and user access tokens are deliberately kept distinct.</summary>
+public enum EmbyCredentialKind
+{
+    None,
+    ApiKey,
+    UserAccessToken
 }
 
 public sealed class ConnectionTestResult
@@ -26,44 +35,46 @@ public sealed class AuthResult
 {
     public bool Success { get; set; }
     public string? Error { get; set; }
+    public AuthIssue Issue { get; set; }
     public UserDto? User { get; set; }
     public SystemInfo? SystemInfo { get; set; }
     public string? Token { get; set; }
     public string? UserId { get; set; }
     public string? SessionId { get; set; }
-}
+    public string? ServerId { get; set; }
 
-public sealed class ItemQuery
-{
-    public string? ParentId { get; set; }
-    public string? SearchTerm { get; set; }
-    public int StartIndex { get; set; }
-    public int Limit { get; set; } = 60;
-    public string? SortBy { get; set; }
-    public string? SortOrder { get; set; }
-    public string? IncludeItemTypes { get; set; }
-    public string? Filters { get; set; }
-    public bool Recursive { get; set; }
-    public string? Fields { get; set; } = "Path,MediaSources,RunTimeTicks,PrimaryImageAspectRatio,Container,Size";
+    /// <summary>The credential was accepted but the server exposes no user identity (server-level key).</summary>
+    public bool ServerOnly => Success && string.IsNullOrWhiteSpace(UserId);
 }
 
 /// <summary>
-/// Async REST client for a single Emby server. All API operations go through
-/// SendAsync so timeouts, cancellation, redacted logging and 401 handling are
-/// consistent. API-key and user tokens are carried in X-Emby-Token.
+/// Per-server adapter around the official <see cref="Emby.ApiClient.Client.ApiClient"/>.
+/// It owns exactly one official client instance (never a global one), delegates
+/// every REST operation to the generated Emby service APIs and adds only the
+/// pieces the official C# client does not provide: binary artwork/external
+/// player URLs and WebSocket support. No HTTP request is hand-written here.
 /// </summary>
 public sealed class EmbyApiClient : IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
+    public const string ClientName = "Emby External Launcher";
+    public const string ClientVersion = "1.0.0.0";
 
-    private readonly HttpClient _http;
+    private static readonly string DeviceName = Environment.MachineName;
+
     private readonly AppLogger _logger;
     private readonly string _baseUrl;
-    private readonly string _clientIdentity;
+    private readonly string _deviceId;
+    private readonly TimeSpan _timeout;
+
+    private Emby.ApiClient.Client.ApiClient _client;
+    private SystemServiceApi _systemApi = null!;
+    private UserServiceApi _userApi = null!;
+    private UserViewsServiceApi _userViewsApi = null!;
+    private ItemsServiceApi _itemsApi = null!;
+    private UserLibraryServiceApi _userLibraryApi = null!;
+    private PlaystateServiceApi _playstateApi = null!;
+    private SessionsServiceApi _sessionsApi = null!;
+    private ImageServiceApi _imageApi = null!;
 
     private string? _token;
     private string? _userId;
@@ -76,31 +87,21 @@ public sealed class EmbyApiClient : IDisposable
     public string? UserId => _userId;
     public string? SessionId => _sessionId;
     public bool IsAuthenticated => !string.IsNullOrWhiteSpace(_token);
+    public EmbyCredentialKind CredentialKind { get; private set; } = EmbyCredentialKind.None;
 
     public EmbyApiClient(string baseUrl, string deviceId, AppLogger logger, int timeoutSeconds = 20)
     {
         _baseUrl = NormalizeUrl(baseUrl);
+        _deviceId = Sanitize(deviceId);
         _logger = logger;
-        _clientIdentity = BuildClientIdentity(deviceId);
+        _timeout = TimeSpan.FromSeconds(Math.Max(5, timeoutSeconds));
 
-        _http = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(Math.Max(5, timeoutSeconds))
-        };
-        _http.DefaultRequestHeaders.Add("Accept", "application/json");
-        _http.DefaultRequestHeaders.Add("X-Emby-Authorization", _clientIdentity);
+        // Public endpoints (connection test) need no credentials.
+        _client = CreateClient(new AnonymousAuthenticator());
+        BuildServices();
     }
 
-    public static string BuildClientIdentity(string deviceId)
-    {
-        // appName is mandatory on /Users/AuthenticateByName; Emby reads Client=
-        // from this single comma-delimited header value.
-        return "Emby Client=\"Emby External Launcher\", Device=\"" + Sanitize(Environment.MachineName) +
-               "\", DeviceId=\"" + Sanitize(deviceId) + "\", Version=\"1.0.0.0\"";
-    }
-
-    private static string Sanitize(string value) =>
-        value.Replace("\"", string.Empty).Replace(",", " ").Replace("\r", " ").Replace("\n", " ");
+    // ------------------------------------------------------------ identity
 
     public static string NormalizeUrl(string url)
     {
@@ -155,15 +156,47 @@ public sealed class EmbyApiClient : IDisposable
         return true;
     }
 
+    private static string Sanitize(string value) =>
+        value.Replace("\"", string.Empty).Replace(",", " ").Replace("\r", " ").Replace("\n", " ");
+
+    private EmbyAuthInfo AuthInfo(string? userIdHint) =>
+        new(userIdHint ?? "anonymous", ClientName, DeviceName, _deviceId, ClientVersion);
+
+    private Emby.ApiClient.Client.ApiClient CreateClient(IEmbyAuthenticator authenticator)
+    {
+        var options = new RestClientOptions(_baseUrl) { Timeout = _timeout };
+        return new Emby.ApiClient.Client.ApiClient(options, authenticator);
+    }
+
+    private void ReplaceClient(IEmbyAuthenticator authenticator)
+    {
+        var old = _client;
+        _client = CreateClient(authenticator);
+        BuildServices();
+        try { old.RestClient.Dispose(); } catch { /* already gone */ }
+    }
+
+    private void BuildServices()
+    {
+        _systemApi = new SystemServiceApi(_client);
+        _userApi = new UserServiceApi(_client);
+        _userViewsApi = new UserViewsServiceApi(_client);
+        _itemsApi = new ItemsServiceApi(_client);
+        _userLibraryApi = new UserLibraryServiceApi(_client);
+        _playstateApi = new PlaystateServiceApi(_client);
+        _sessionsApi = new SessionsServiceApi(_client);
+        _imageApi = new ImageServiceApi(_client);
+    }
+
+    // -------------------------------------------------------- connection/auth
+
     public async Task<ConnectionTestResult> TestConnectionAsync(CancellationToken ct = default)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var result = new ConnectionTestResult { Url = _baseUrl };
         try
         {
-            // Public endpoint needs no credentials, so a wrong address/port is
-            // reported before any password or key is transmitted.
-            result.Info = await GetAsync<PublicSystemInfo>("System/Info/Public", ct, authenticated: false);
+            result.Info = await ExecuteAsync(() => _systemApi.GetSystemInfoPublic(), ct).ConfigureAwait(false);
             result.Success = result.Info is not null;
             _logger.Info("Connection", $"Test OK: {result.Info?.ServerName} {result.Info?.Version}");
         }
@@ -180,74 +213,87 @@ public sealed class EmbyApiClient : IDisposable
         return result;
     }
 
-    public async Task<AuthResult> AuthenticatePasswordAsync(string username, string password, CancellationToken ct = default)
+    public async Task<AuthResult> AuthenticatePasswordAsync(string username, string password,
+        string? userIdHint = null, CancellationToken ct = default)
     {
         var result = new AuthResult();
         try
         {
-            // Emby 4.10 expects the plain password in the 'Pw' field. The client
-            // identity header is already attached to every request.
-            var response = await PostAsync<AuthenticationResult>(
-                "Users/AuthenticateByName",
-                new AuthenticateByNameRequest { Username = username, Pw = password },
-                ct,
-                authenticated: false);
+            var authenticator = new EmbyPasswordAuthenticator(AuthInfo(userIdHint ?? username), username, password);
+            ReplaceClient(authenticator);
 
-            if (response?.AccessToken is null)
+            // The official authenticator performs /Users/AuthenticateByName on
+            // the first request; this call triggers it and validates the token.
+            result.SystemInfo = await GetSystemInfoAsync(ct).ConfigureAwait(false);
+            _token = authenticator.Token;
+            if (string.IsNullOrWhiteSpace(_token))
             {
                 result.Error = "Server did not return an access token.";
                 return result;
             }
 
-            ApplyToken(response.AccessToken, response.User?.Id, response.SessionInfo?.Id);
-            result.User = response.User;
-            result.SystemInfo = await GetAsync<SystemInfo>("System/Info", ct);
-            result.SessionId = _sessionId;
+            var user = await ResolveUserAsync(username, userIdHint, ct).ConfigureAwait(false);
+            result.User = user;
+            result.UserId = _userId;
+            result.Token = _token;
+            result.ServerId = result.SystemInfo?.Id ?? user?.ServerId;
             result.Success = true;
+            CredentialKind = EmbyCredentialKind.UserAccessToken;
             _logger.Info("Auth", $"User '{username}' authenticated.");
         }
         catch (Exception ex)
         {
+            result.Issue = Classify(ex);
             result.Error = FriendlyError(ex);
+            _token = null;
+            _userId = null;
             _logger.Warning("Auth", $"Login failed: {result.Error}");
         }
         return result;
     }
 
-    public async Task<AuthResult> AuthenticateApiKeyAsync(string apiKey, CancellationToken ct = default)
+    public async Task<AuthResult> AuthenticateApiKeyAsync(string apiKey, string? userIdHint = null,
+        CancellationToken ct = default)
     {
         var result = new AuthResult();
         try
         {
-            ApplyToken(apiKey, null, null);
+            ReplaceClient(new EmbyApiKeyAuthenticator(apiKey));
+            _token = apiKey;
 
-            // API keys are server-level credentials. Confirm the key works,
-            // then choose a user context for library browsing.
-            result.SystemInfo = await GetAsync<SystemInfo>("System/Info", ct);
-            var users = await GetAsync<ItemsResult>("Users/Query", ct);
-            var candidates = users?.Items ?? new List<BaseItemDto>();
-            if (candidates.Count == 0)
+            result.SystemInfo = await GetSystemInfoAsync(ct).ConfigureAwait(false);
+            if (result.SystemInfo is null)
             {
-                result.Error = "The API key is valid but the server reported no users.";
+                result.Error = "The server returned an empty system information response.";
+                result.Issue = AuthIssue.InvalidResponse;
                 return result;
             }
 
-            var selected = candidates.FirstOrDefault(u => !u.IsFolder && u.Id == _userId)
-                           ?? candidates.FirstOrDefault()
-                           ?? candidates[0];
-            _userId = selected.Id;
-            result.User = new UserDto
+            // An API key is server-level: it does not necessarily identify a
+            // user. A failed user lookup must never invalidate a working key.
+            UserDto? user = null;
+            try
             {
-                Id = selected.Id,
-                Name = selected.Name,
-                ServerId = result.SystemInfo?.Id
-            };
+                user = await ResolveUserAsync(null, userIdHint, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.Debug("Auth", $"API key accepted, but no user context is available: {ex.Message}");
+            }
+
+            result.User = user;
             result.UserId = _userId;
+            result.Token = _token;
+            result.ServerId = result.SystemInfo?.Id ?? user?.ServerId;
             result.Success = true;
-            _logger.Info("Auth", "Authenticated with an API key (server-level access).");
+            CredentialKind = EmbyCredentialKind.ApiKey;
+            _logger.Info("Auth", user is null
+                ? "Authenticated with an API key (server-level access, no user identity)."
+                : $"Authenticated with an API key as '{user.Name}'.");
         }
         catch (Exception ex)
         {
+            result.Issue = Classify(ex);
             result.Error = FriendlyError(ex);
             _token = null;
             _userId = null;
@@ -256,36 +302,44 @@ public sealed class EmbyApiClient : IDisposable
         return result;
     }
 
-    public async Task<AuthResult> AuthenticateTokenAsync(string accessToken, string? userId, CancellationToken ct = default)
+    public async Task<AuthResult> AuthenticateTokenAsync(string accessToken, string? userId,
+        CancellationToken ct = default)
     {
         var result = new AuthResult();
         try
         {
-            ApplyToken(accessToken, userId, null);
-            result.SystemInfo = await GetAsync<SystemInfo>("System/Info", ct);
+            ReplaceClient(new EmbyKnownTokenAuthenticator(AuthInfo(userId), accessToken));
+            _token = accessToken;
 
-            if (string.IsNullOrWhiteSpace(_userId))
+            result.SystemInfo = await GetSystemInfoAsync(ct).ConfigureAwait(false);
+            if (result.SystemInfo is null)
             {
-                var users = await GetAsync<ItemsResult>("Users/Query", ct);
-                var first = users?.Items?.FirstOrDefault();
-                if (first is null)
-                {
-                    result.Error = "No users were returned by the server.";
-                    return result;
-                }
-                _userId = first.Id;
+                result.Error = "The server returned an empty system information response.";
+                result.Issue = AuthIssue.InvalidResponse;
+                return result;
             }
 
-            // /Users/{id} is the supported way to resolve the user with a token
-            // on Emby 4.10 (there is no /Users/Me on that version).
-            var user = await GetAsync<UserDto>($"Users/{Uri.EscapeDataString(_userId!)}", ct);
-            result.User = user ?? new UserDto { Id = _userId, ServerId = result.SystemInfo?.Id };
+            UserDto? user = null;
+            try
+            {
+                user = await ResolveUserAsync(null, userId, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.Debug("Auth", $"Token accepted, but no user context is available: {ex.Message}");
+            }
+
+            result.User = user;
             result.UserId = _userId;
+            result.Token = _token;
+            result.ServerId = result.SystemInfo?.Id ?? user?.ServerId;
             result.Success = true;
+            CredentialKind = EmbyCredentialKind.UserAccessToken;
             _logger.Info("Auth", "Restored a previously stored access token.");
         }
         catch (Exception ex)
         {
+            result.Issue = Classify(ex);
             result.Error = FriendlyError(ex);
             _token = null;
             _userId = null;
@@ -294,18 +348,129 @@ public sealed class EmbyApiClient : IDisposable
         return result;
     }
 
-    public void ApplyToken(string token, string? userId, string? sessionId)
+    private async Task<UserDto?> ResolveUserAsync(string? username, string? userIdHint, CancellationToken ct)
     {
-        _token = token;
+        if (!string.IsNullOrWhiteSpace(userIdHint))
+        {
+            try
+            {
+                var byId = await ExecuteAsync(() => _userApi.GetUsersById(userIdHint), ct).ConfigureAwait(false);
+                if (byId is not null)
+                {
+                    _userId = byId.Id;
+                    return byId;
+                }
+            }
+            catch (Exception ex) when (ex is not UnauthorizedException)
+            {
+                _logger.Debug("Auth", $"User id hint could not be resolved: {ex.Message}");
+            }
+        }
+
+        List<UserDto> users;
+        try
+        {
+            var query = await ExecuteAsync(
+                () => _userApi.GetUsersQuery(null, null, null, null, null, null), ct).ConfigureAwait(false);
+            users = query?.Items ?? new List<UserDto>();
+        }
+        catch (Exception ex) when (ex is not UnauthorizedException)
+        {
+            _logger.Debug("Auth", $"Users/Query unavailable, falling back to Users/Public: {ex.Message}");
+            var publicUsers = await ExecuteAsync(() => _userApi.GetUsersPublic(), ct).ConfigureAwait(false);
+            users = publicUsers ?? new List<UserDto>();
+        }
+
+        var user = (!string.IsNullOrWhiteSpace(username)
+                       ? users.FirstOrDefault(u => string.Equals(u.Name, username, StringComparison.OrdinalIgnoreCase))
+                       : null)
+                   ?? users.FirstOrDefault();
+        _userId = user?.Id;
+        return user;
+    }
+
+    // ------------------------------------------------------------ verification
+
+    /// <summary>
+    /// Verifies an API key against the live server: the key must be accepted by
+    /// an authenticated endpoint before it is reported as valid. User identity
+    /// is best-effort because API keys are server-level credentials.
+    /// </summary>
+    public async Task<TokenValidationResult> VerifyApiKeyAsync(string? apiKey, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return TokenValidationResult.Fail(AuthIssue.MissingCredential, "Enter an API key.");
+
+        ReplaceClient(new EmbyApiKeyAuthenticator(apiKey.Trim()));
+        _token = apiKey.Trim();
+        _userId = null;
+        CredentialKind = EmbyCredentialKind.ApiKey;
+        return await ValidateCurrentCredentialAsync(allowUserLookup: true, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Verifies an access token (and optional user id hint) against the live server.</summary>
+    public async Task<TokenValidationResult> VerifyAccessTokenAsync(string? accessToken, string? userId,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(accessToken))
+            return TokenValidationResult.Fail(AuthIssue.MissingCredential, "Enter an access token.");
+
+        ReplaceClient(new EmbyKnownTokenAuthenticator(AuthInfo(userId), accessToken.Trim()));
+        _token = accessToken.Trim();
         _userId = userId;
-        _sessionId = sessionId;
+        CredentialKind = EmbyCredentialKind.UserAccessToken;
+        return await ValidateCurrentCredentialAsync(allowUserLookup: true, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Re-checks the credential this client is already configured with.</summary>
+    public async Task<TokenValidationResult> ValidateCurrentCredentialAsync(bool allowUserLookup = true,
+        CancellationToken ct = default)
+    {
+        if (!IsAuthenticated)
+            return TokenValidationResult.Fail(AuthIssue.MissingCredential, "No credential is configured.");
+
+        try
+        {
+            var info = await GetSystemInfoAsync(ct).ConfigureAwait(false);
+            if (info is null)
+                return TokenValidationResult.Fail(AuthIssue.InvalidResponse,
+                    "The server returned an empty system information response.");
+
+            var result = TokenValidationResult.Ok(info, info.Id);
+            try
+            {
+                var user = allowUserLookup
+                    ? await ResolveUserAsync(null, _userId, ct).ConfigureAwait(false)
+                    : null;
+                if (user is not null)
+                {
+                    result.User = user;
+                    result.UserId = _userId;
+                    result.Message = $"Server verified. Signed in as {user.Name}.";
+                }
+                else
+                {
+                    result.Message = "Server verified. This credential is server-level and exposes no user identity.";
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.Debug("Auth", $"Credential accepted, but user lookup failed: {ex.Message}");
+                result.Message = "Server verified. No user identity is available for this credential.";
+            }
+            return result;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return TokenValidationResult.Fail(Classify(ex), FriendlyError(ex));
+        }
     }
 
     public async Task LogoutAsync(CancellationToken ct = default)
     {
         try
         {
-            await PostAsync<object>("Sessions/Logout", new { }, ct);
+            await ExecuteAsync(() => _sessionsApi.PostSessionsLogout(), ct).ConfigureAwait(false);
             _logger.Info("Auth", "Logged out; server revoked the access token.");
         }
         catch (Exception ex)
@@ -317,56 +482,104 @@ public sealed class EmbyApiClient : IDisposable
             _token = null;
             _userId = null;
             _sessionId = null;
+            CredentialKind = EmbyCredentialKind.None;
+            ReplaceClient(new AnonymousAuthenticator());
         }
     }
 
+    // ---------------------------------------------------------------- server
+
     public Task<SystemInfo?> GetSystemInfoAsync(CancellationToken ct = default) =>
-        GetAsync<SystemInfo>("System/Info", ct);
+        ExecuteAsync(() => _systemApi.GetSystemInfo(), ct);
 
-    public Task<ItemsResult?> GetUsersAsync(CancellationToken ct = default) =>
-        GetAsync<ItemsResult>("Users/Query", ct);
+    /// <summary>Full account record (display name, permissions) for a user id.</summary>
+    public Task<UserDto?> GetUserAsync(string userId, CancellationToken ct = default) =>
+        ExecuteAsync(() => _userApi.GetUsersById(userId), ct);
 
-    public Task<ItemsResult?> GetUserViewsAsync(CancellationToken ct = default)
+    // ----------------------------------------------------------------- users
+
+    public Task<QueryResultBaseItemDto?> GetUserViewsAsync(CancellationToken ct = default)
     {
         EnsureUser();
-        return GetAsync<ItemsResult>($"Users/{Esc(_userId!)}/Views", ct);
+        return ExecuteAsync(() => _userViewsApi.GetUsersByUseridViews(_userId!, null), ct);
     }
 
-    public Task<ItemsResult?> GetItemsAsync(ItemQuery query, CancellationToken ct = default)
+    // ----------------------------------------------------------------- items
+
+    public Task<QueryResultBaseItemDto?> GetItemsAsync(ItemQuery query, CancellationToken ct = default)
     {
         EnsureUser();
-        var q = new Dictionary<string, string?>
-        {
-            ["StartIndex"] = query.StartIndex.ToString(),
-            ["Limit"] = query.Limit.ToString(),
-            ["Fields"] = query.Fields
-        };
-        AddIf(q, "ParentId", query.ParentId);
-        AddIf(q, "SearchTerm", query.SearchTerm);
-        AddIf(q, "SortBy", query.SortBy);
-        AddIf(q, "SortOrder", query.SortOrder);
-        AddIf(q, "IncludeItemTypes", query.IncludeItemTypes);
-        AddIf(q, "Filters", query.Filters);
-        if (query.Recursive) q["Recursive"] = "true";
-        return GetAsync<ItemsResult>($"Users/{Esc(_userId!)}/Items?{ToQuery(q)}", ct);
+        return ExecuteAsync(
+            () => _itemsApi.GetUsersByUseridItems(
+                artistType: null, maxOfficialRating: null, hasThemeSong: null, hasThemeVideo: null,
+                hasSubtitles: null, hasSpecialFeature: null, hasTrailer: null, isSpecialSeason: null,
+                adjacentTo: null, startItemId: null, minIndexNumber: null, minStartDate: null,
+                maxStartDate: null, minEndDate: null, maxEndDate: null, minPlayers: null,
+                maxPlayers: null, parentIndexNumber: null, hasParentalRating: null, isHD: null,
+                isUnaired: null, minCommunityRating: null, minCriticRating: null,
+                airedDuringSeason: null, minPremiereDate: null, minDateLastSaved: null,
+                minDateLastSavedForUser: null, maxPremiereDate: null, hasOverview: null,
+                hasImdbId: null, hasTmdbId: null, hasTvdbId: null, excludeItemIds: null,
+                startIndex: query.StartIndex, limit: query.Limit,
+                recursive: query.Recursive ? true : null, searchTerm: query.SearchTerm,
+                sortOrder: query.SortOrder, parentId: query.ParentId, fields: query.Fields,
+                excludeItemTypes: null, includeItemTypes: query.IncludeItemTypes,
+                anyProviderIdEquals: null, filters: query.Filters, isFavorite: null,
+                isMovie: null, isSeries: null, isFolder: null, isNews: null, isKids: null,
+                isSports: null, isNew: null, isPremiere: null, isNewOrPremiere: null,
+                isRepeat: null, projectToMedia: null, mediaTypes: null, imageTypes: null,
+                sortBy: query.SortBy, isPlayed: null, genres: null, officialRatings: null,
+                tags: null, excludeTags: null, years: null, enableImages: true,
+                enableUserData: true, imageTypeLimit: null, enableImageTypes: null,
+                person: null, personIds: null, personTypes: null, studios: null,
+                studioIds: null, artists: null, artistIds: null, albums: null, ids: null,
+                videoTypes: null, containers: null, audioCodecs: null, audioLayouts: null,
+                videoCodecs: null, extendedVideoTypes: null, subtitleCodecs: null, path: null,
+                userId: _userId, minOfficialRating: null, isLocked: null, isPlaceHolder: null,
+                hasOfficialRating: null, groupItemsIntoCollections: null, is3D: null,
+                seriesStatus: null, nameStartsWithOrGreater: null,
+                artistStartsWithOrGreater: null, albumArtistStartsWithOrGreater: null,
+                nameStartsWith: null, nameLessThan: null),
+            ct);
     }
 
-    public Task<ItemsResult?> GetResumeItemsAsync(int limit = 20, CancellationToken ct = default)
+    public Task<QueryResultBaseItemDto?> GetResumeItemsAsync(int limit = 20, CancellationToken ct = default)
     {
         EnsureUser();
-        var q = new Dictionary<string, string?>
-        {
-            ["Limit"] = limit.ToString(),
-            ["Recursive"] = "true",
-            ["SortBy"] = "DatePlayed",
-            ["SortOrder"] = "Descending",
-            ["Filters"] = "IsResumable",
-            ["Fields"] = "Path,MediaSources,RunTimeTicks,PrimaryImageAspectRatio"
-        };
-        return GetAsync<ItemsResult>($"Users/{Esc(_userId!)}/Items?{ToQuery(q)}", ct);
+        return ExecuteAsync(
+            () => _itemsApi.GetUsersByUseridItemsResume(
+                artistType: null, maxOfficialRating: null, hasThemeSong: null, hasThemeVideo: null,
+                hasSubtitles: null, hasSpecialFeature: null, hasTrailer: null, isSpecialSeason: null,
+                adjacentTo: null, startItemId: null, minIndexNumber: null, minStartDate: null,
+                maxStartDate: null, minEndDate: null, maxEndDate: null, minPlayers: null,
+                maxPlayers: null, parentIndexNumber: null, hasParentalRating: null, isHD: null,
+                isUnaired: null, minCommunityRating: null, minCriticRating: null,
+                airedDuringSeason: null, minPremiereDate: null, minDateLastSaved: null,
+                minDateLastSavedForUser: null, maxPremiereDate: null, hasOverview: null,
+                hasImdbId: null, hasTmdbId: null, hasTvdbId: null, excludeItemIds: null,
+                startIndex: null, limit: limit, recursive: true, searchTerm: null,
+                sortOrder: "Descending", parentId: null,
+                fields: "Path,MediaSources,RunTimeTicks,PrimaryImageAspectRatio",
+                excludeItemTypes: null, includeItemTypes: null, anyProviderIdEquals: null,
+                filters: "IsResumable", isFavorite: null, isMovie: null, isSeries: null,
+                isFolder: null, isNews: null, isKids: null, isSports: null, isNew: null,
+                isPremiere: null, isNewOrPremiere: null, isRepeat: null, projectToMedia: null,
+                mediaTypes: null, imageTypes: null, sortBy: "DatePlayed", isPlayed: null,
+                genres: null, officialRatings: null, tags: null, excludeTags: null, years: null,
+                enableImages: true, enableUserData: true, imageTypeLimit: null,
+                enableImageTypes: null, person: null, personIds: null, personTypes: null,
+                studios: null, studioIds: null, artists: null, artistIds: null, albums: null,
+                ids: null, videoTypes: null, containers: null, audioCodecs: null,
+                audioLayouts: null, videoCodecs: null, extendedVideoTypes: null,
+                subtitleCodecs: null, path: null, userId: _userId, minOfficialRating: null,
+                isLocked: null, isPlaceHolder: null, hasOfficialRating: null,
+                groupItemsIntoCollections: null, is3D: null, seriesStatus: null,
+                nameStartsWithOrGreater: null, artistStartsWithOrGreater: null,
+                albumArtistStartsWithOrGreater: null, nameStartsWith: null, nameLessThan: null),
+            ct);
     }
 
-    public Task<ItemsResult?> GetRecentItemsAsync(int limit = 20, CancellationToken ct = default) =>
+    public Task<QueryResultBaseItemDto?> GetRecentItemsAsync(int limit = 20, CancellationToken ct = default) =>
         GetItemsAsync(new ItemQuery
         {
             Recursive = true,
@@ -379,38 +592,85 @@ public sealed class EmbyApiClient : IDisposable
     public Task<BaseItemDto?> GetItemAsync(string itemId, CancellationToken ct = default)
     {
         EnsureUser();
-        return GetAsync<BaseItemDto>($"Users/{Esc(_userId!)}/Items/{Esc(itemId)}", ct);
+        return ExecuteAsync(() => _userLibraryApi.GetUsersByUseridItemsById(_userId!, itemId), ct);
     }
 
-    public async Task SetPlayedAsync(string itemId, bool played, CancellationToken ct = default)
+    public Task SetPlayedAsync(string itemId, bool played, CancellationToken ct = default)
     {
         EnsureUser();
-        var path = $"Users/{Esc(_userId!)}/PlayedItems/{Esc(itemId)}";
-        if (played) await PostAsync<object>(path, new { }, ct);
-        else await SendNoContentAsync(HttpMethod.Delete, path, ct);
-        _logger.Info("Items", $"Marked item {itemId} as {(played ? "played" : "unplayed")}.");
+        return played
+            ? ExecuteAsync(() => _playstateApi.PostUsersByUseridPlayeditemsById(_userId!, null, itemId), ct)
+            : ExecuteAsync(() => _playstateApi.DeleteUsersByUseridPlayeditemsById(_userId!, itemId), ct);
     }
 
-    public async Task SetFavoriteAsync(string itemId, bool favorite, CancellationToken ct = default)
+    public Task SetFavoriteAsync(string itemId, bool favorite, CancellationToken ct = default)
     {
         EnsureUser();
-        var path = $"Users/{Esc(_userId!)}/FavoriteItems/{Esc(itemId)}";
-        if (favorite) await PostAsync<object>(path, new { }, ct);
-        else await SendNoContentAsync(HttpMethod.Delete, path, ct);
+        return favorite
+            ? ExecuteAsync(() => _userLibraryApi.PostUsersByUseridFavoriteitemsById(_userId!, itemId), ct)
+            : ExecuteAsync(() => _userLibraryApi.DeleteUsersByUseridFavoriteitemsById(_userId!, itemId), ct);
+    }
+
+    // --------------------------------------------------------------- artwork
+
+    /// <summary>
+    /// Binary artwork through the official ImageServiceApi. Returns null when
+    /// the server does not return image bytes (the UI falls back to the URL).
+    /// </summary>
+    public async Task<byte[]?> GetImageBytesAsync(string itemId, string imageType, string? tag,
+        int? maxWidth, int? maxHeight, CancellationToken ct = default)
+    {
+        if (!Enum.TryParse<ImageType>(imageType, true, out var type)) type = ImageType.Primary;
+        try
+        {
+            var response = await _imageApi.GetItemsByIdImagesByType(
+                id: itemId, maxWidth: maxWidth, maxHeight: maxHeight, width: null, height: null,
+                quality: null, tag: tag, cropWhitespace: null, enableImageEnhancers: null,
+                format: "jpg", backgroundColor: null, foregroundLayer: null, autoOrient: null,
+                keepAnimation: null, index: null, type: type).ConfigureAwait(false);
+            if (response.IsSuccessful && response.RawBytes is { Length: > 0 })
+                return response.RawBytes;
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("Images", $"Official image request failed for {itemId}/{imageType}: {ex.Message}");
+        }
+
+        // The generated method deserializes into object, which cannot represent
+        // binary image data. Reuse the official RestClient and read raw bytes.
+        try
+        {
+            var request = new RestRequest("/Items/{Id}/Images/{Type}", Method.Get);
+            request.AddParameter("Id", itemId, ParameterType.UrlSegment);
+            request.AddParameter("Type", imageType, ParameterType.UrlSegment);
+            if (!string.IsNullOrWhiteSpace(tag)) request.AddQueryParameter("Tag", tag);
+            if (maxWidth.HasValue) request.AddQueryParameter("MaxWidth", maxWidth.Value.ToString());
+            if (maxHeight.HasValue) request.AddQueryParameter("MaxHeight", maxHeight.Value.ToString());
+
+            var raw = await _client.RestClient.ExecuteAsync(request).ConfigureAwait(false);
+            return raw.IsSuccessful && raw.RawBytes is { Length: > 0 } ? raw.RawBytes : null;
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("Images", $"Raw image request failed for {itemId}/{imageType}: {ex.Message}");
+            return null;
+        }
     }
 
     public string GetImageUrl(string itemId, string imageType = "Primary", string? tag = null,
         int? maxWidth = null, int? maxHeight = null)
     {
-        var q = new Dictionary<string, string?>
-        {
-            ["api_key"] = _token
-        };
+        var q = new Dictionary<string, string?> { ["api_key"] = _token };
         if (!string.IsNullOrWhiteSpace(tag)) q["Tag"] = tag;
         if (maxWidth.HasValue) q["MaxWidth"] = maxWidth.Value.ToString();
         if (maxHeight.HasValue) q["MaxHeight"] = maxHeight.Value.ToString();
         return BuildUrl($"Items/{Esc(itemId)}/Images/{imageType}?{ToQuery(q)}");
     }
+
+    // -------------------------------------------------------- media URLs
+    // Emby has no "give me a URL" API method: an external player needs a URL,
+    // so these two helpers compose the documented endpoints. They are the only
+    // URL builders in the launcher.
 
     /// <summary>Direct HTTP media URL (no transcoding). Requires the token in the query string.</summary>
     public string GetDirectStreamUrl(string itemId, string? mediaSourceId = null)
@@ -435,14 +695,16 @@ public sealed class EmbyApiClient : IDisposable
         return BuildUrl($"Items/{Esc(itemId)}/Stream.mkv?{ToQuery(q)}");
     }
 
-    public Task ReportPlaybackStartAsync(PlaybackInfo info, CancellationToken ct = default) =>
-        PostAsync<object>("Sessions/Playing", info, ct);
+    // ------------------------------------------------------------- playback
 
-    public Task ReportPlaybackProgressAsync(PlaybackInfo info, CancellationToken ct = default) =>
-        PostAsync<object>("Sessions/Playing/Progress", info, ct);
+    public Task ReportPlaybackStartAsync(PlaybackStartInfo info, CancellationToken ct = default) =>
+        ExecuteAsync(() => _playstateApi.PostSessionsPlaying(info), ct);
 
-    public Task ReportPlaybackStoppedAsync(PlaybackInfo info, CancellationToken ct = default) =>
-        PostAsync<object>("Sessions/Playing/Stopped", info, ct);
+    public Task ReportPlaybackProgressAsync(PlaybackProgressInfo info, CancellationToken ct = default) =>
+        ExecuteAsync(() => _playstateApi.PostSessionsPlayingProgress(info), ct);
+
+    public Task ReportPlaybackStoppedAsync(PlaybackStopInfo info, CancellationToken ct = default) =>
+        ExecuteAsync(() => _playstateApi.PostSessionsPlayingStopped(info), ct);
 
     // ---------------------------------------------------------------- helpers
 
@@ -468,97 +730,135 @@ public sealed class EmbyApiClient : IDisposable
             .Where(kv => kv.Value is not null)
             .Select(kv => Uri.EscapeDataString(kv.Key) + "=" + Uri.EscapeDataString(kv.Value!)));
 
-    private async Task<T?> GetAsync<T>(string path, CancellationToken ct, bool authenticated = true)
+    private async Task<T?> ExecuteAsync<T>(Func<Task<RestResponse<T>>> call, CancellationToken ct,
+        bool authenticated = true)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, BuildUrl(path));
-        return await SendAsync<T>(request, ct, authenticated);
-    }
+        ct.ThrowIfCancellationRequested();
 
-    private async Task<T?> PostAsync<T>(string path, object body, CancellationToken ct, bool authenticated = true)
-    {
-        var request = new HttpRequestMessage(HttpMethod.Post, BuildUrl(path))
+        RestResponse<T> response;
+        try
         {
-            Content = JsonContent.Create(body, options: JsonOptions)
-        };
-        return await SendAsync<T>(request, ct, authenticated);
-    }
+            response = await call().ConfigureAwait(false);
+        }
+        catch (ApiException ex) when (ex.ErrorCode == 401)
+        {
+            throw RejectToken(authenticated);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (UnauthorizedException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new HttpRequestException("The Emby request failed: " + ex.Message, ex);
+        }
 
-    private async Task SendNoContentAsync(HttpMethod method, string path, CancellationToken ct)
-    {
-        using var request = new HttpRequestMessage(method, BuildUrl(path));
-        await SendAsync<object>(request, ct, true);
-    }
-
-    private async Task<T?> SendAsync<T>(HttpRequestMessage request, CancellationToken ct, bool authenticated)
-    {
-        if (authenticated && _token is not null)
-            request.Headers.TryAddWithoutValidation("X-Emby-Token", _token);
-
-        // Never log a URI that contains api_key, and never log bodies.
-        _logger.Debug("API", $"{request.Method} {HideQuery(request.RequestUri?.PathAndQuery)}");
-
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
         if (response.StatusCode == HttpStatusCode.Unauthorized && authenticated)
+            throw RejectToken(authenticated);
+
+        if (!response.IsSuccessful)
         {
-            var message = "The server rejected the token (401). Re-authenticate to continue.";
-            _logger.Warning("API", message);
+            var body = response.Content is { Length: > 0 } content
+                ? AppLogger.Redact(content.Length > 300 ? content[..300] : content)
+                : response.ErrorMessage ?? string.Empty;
+            throw new HttpRequestException(
+                $"HTTP {(int?)response.StatusCode ?? 0}: {body}", null, response.StatusCode);
+        }
+
+        return response.Data;
+    }
+
+    private UnauthorizedException RejectToken(bool authenticated)
+    {
+        const string message = "The server rejected the token (401). Re-authenticate to continue.";
+        _logger.Warning("API", message);
+        if (authenticated && !string.IsNullOrWhiteSpace(_token))
             Unauthorized?.Invoke(this, message);
-            throw new UnauthorizedException(message);
-        }
-
-        if (!response.IsSuccessStatusCode)
-        {
-            var body = await ReadBodyAsync(response);
-            var message = $"HTTP {(int)response.StatusCode} for {HideQuery(request.RequestUri?.PathAndQuery)}: {body}";
-            throw new HttpRequestException(message, null, response.StatusCode);
-        }
-
-        if (typeof(T) == typeof(object) || response.Content is null ||
-            response.Content.Headers.ContentLength == 0)
-            return default;
-
-        try
-        {
-            return await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct);
-        }
-        catch (JsonException ex)
-        {
-            _logger.Warning("API", $"Could not parse response from {HideQuery(request.RequestUri?.PathAndQuery)}: {ex.Message}");
-            return default;
-        }
+        return new UnauthorizedException(message);
     }
 
-    private static async Task<string> ReadBodyAsync(HttpResponseMessage response)
+    /// <summary>
+    /// Maps an exception to a precise authentication issue so the UI can tell a
+    /// bad credential apart from an offline server, a wrong address or a
+    /// permission problem.
+    /// </summary>
+    public static AuthIssue Classify(Exception ex)
     {
-        try
+        switch (ex)
         {
-            var text = await response.Content.ReadAsStringAsync();
-            return AppLogger.Redact(text.Length > 300 ? text[..300] : text);
+            case UnauthorizedException:
+                return AuthIssue.InvalidCredential;
+            case OperationCanceledException:
+            case TimeoutException:
+                return AuthIssue.Timeout;
+            case ApiException api:
+                return api.ErrorCode switch
+                {
+                    0 => AuthIssue.ServerUnreachable,
+                    401 => AuthIssue.InvalidCredential,
+                    403 => AuthIssue.Forbidden,
+                    404 => AuthIssue.WrongAddress,
+                    >= 500 => AuthIssue.HttpError,
+                    _ => AuthIssue.NetworkError
+                };
+            case HttpRequestException hre:
+                // RestSharp reports connection failures with status code 0,
+                // which is not an HTTP response: the server is unreachable.
+                if (!hre.StatusCode.HasValue || (int)hre.StatusCode.Value == 0)
+                    return AuthIssue.ServerUnreachable;
+                if (hre.StatusCode is HttpStatusCode.Unauthorized) return AuthIssue.InvalidCredential;
+                if (hre.StatusCode is HttpStatusCode.Forbidden) return AuthIssue.Forbidden;
+                if (hre.StatusCode is HttpStatusCode.NotFound) return AuthIssue.WrongAddress;
+                return AuthIssue.HttpError;
+            default:
+                return AuthIssue.NetworkError;
         }
-        catch
-        {
-            return string.Empty;
-        }
-    }
-
-    private static string HideQuery(string? pathAndQuery)
-    {
-        if (string.IsNullOrEmpty(pathAndQuery)) return string.Empty;
-        var index = pathAndQuery.IndexOf('?');
-        return index < 0 ? pathAndQuery : pathAndQuery[..index];
     }
 
     private static string FriendlyError(Exception ex)
     {
-        if (ex is UnauthorizedException) return ex.Message;
-        if (ex is TaskCanceledException || ex is TimeoutException) return "The server did not respond before the timeout.";
+        if (ex is UnauthorizedException)
+            return "The server rejected this credential (401). It is invalid or has been revoked.";
+        if (ex is OperationCanceledException || ex is TaskCanceledException || ex is TimeoutException)
+            return "The server did not respond before the timeout.";
+        if (ex is ApiException api)
+        {
+            return api.ErrorCode switch
+            {
+                0 => "Cannot reach the server. Check the address, port and firewall.",
+                401 => "The server rejected this credential (401). It is invalid or has been revoked.",
+                403 => "The server refused the request (403). The credential may lack permission.",
+                404 => "The server address is wrong or the Emby API was not found (404). Check the address and port.",
+                _ => $"The server returned HTTP {api.ErrorCode}."
+            };
+        }
         if (ex is HttpRequestException hre)
         {
-            if (hre.StatusCode.HasValue) return $"Server returned HTTP {(int)hre.StatusCode.Value}.";
-            return "Cannot reach the server. Check the address, port and firewall.";
+            if (!hre.StatusCode.HasValue || (int)hre.StatusCode.Value == 0)
+                return "Cannot reach the server. Check the address, port and firewall.";
+            if (hre.StatusCode is HttpStatusCode.Unauthorized)
+                return "The server rejected this credential (401). It is invalid or has been revoked.";
+            if (hre.StatusCode is HttpStatusCode.Forbidden)
+                return "The server refused the request (403). The credential may lack permission.";
+            if (hre.StatusCode is HttpStatusCode.NotFound)
+                return "The server address is wrong or the Emby API was not found (404). Check the address and port.";
+            return $"Server returned HTTP {(int)hre.StatusCode.Value}.";
         }
         return ex.Message;
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        try { _client.RestClient.Dispose(); } catch { /* ignore */ }
+    }
+
+    /// <summary>No-op authenticator used for public endpoints and after logout.</summary>
+    private sealed class AnonymousAuthenticator : IEmbyAuthenticator
+    {
+        public ValueTask Authenticate(IRestClient client, RestRequest request) => default;
+    }
 }

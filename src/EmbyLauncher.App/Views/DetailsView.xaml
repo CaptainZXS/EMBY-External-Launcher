@@ -1,6 +1,7 @@
 <UserControl x:Class="EmbyLauncher.App.Views.DetailsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctx="clr-namespace:EmbyLauncher.App.Services"
              Background="{StaticResource WindowBrush}">
     <UserControl.Resources>
         <ResourceDictionary>
@@ -11,15 +12,17 @@
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel>
+        <StackPanel ctx:ContextMenuBehavior.Kind="MediaItem">
             <Grid Height="260">
                 <Image Source="{Binding BackdropPath}" Stretch="UniformToFill"/>
                 <Border Background="#CC0D1117"/>
                 <StackPanel VerticalAlignment="Bottom" Margin="32,0,32,22">
                     <Button Content="← Back to library" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
                             Command="{Binding BackToLibraryCommand}" Margin="0,0,0,16"/>
-                    <TextBlock Text="{Binding Title}" Style="{StaticResource Heading}" FontSize="30"/>
-                    <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource Heading}" FontSize="30"
+                               ctx:ContextMenuBehavior.Kind="Text"/>
+                    <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" Margin="0,4,0,0"
+                               ctx:ContextMenuBehavior.Kind="Text"/>
                 </StackPanel>
             </Grid>
 
@@ -48,23 +51,26 @@
                                 Command="{Binding MarkPlayedCommand}"/>
                     </StackPanel>
                     <TextBlock Text="{Binding Metadata}" Foreground="{StaticResource Accent2Brush}"
-                               TextWrapping="Wrap" Margin="0,0,0,12"/>
-                    <TextBlock Text="{Binding Overview}" TextWrapping="Wrap" LineHeight="22"/>
+                               TextWrapping="Wrap" Margin="0,0,0,12" ctx:ContextMenuBehavior.Kind="Text"/>
+                    <TextBlock Text="{Binding Overview}" TextWrapping="Wrap" LineHeight="22"
+                               ctx:ContextMenuBehavior.Kind="Text"/>
                     <TextBlock Text="TECHNICAL" Style="{StaticResource Muted}" FontSize="10" Margin="0,22,0,6"/>
-                    <TextBlock Text="{Binding Specs}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Specs}" TextWrapping="Wrap" ctx:ContextMenuBehavior.Kind="Text"/>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2">
                     <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                         <StackPanel>
                             <TextBlock Text="AUDIO TRACKS" Style="{StaticResource Muted}" FontSize="10"/>
-                            <TextBlock Text="{Binding Audio}" TextWrapping="Wrap" Margin="0,8,0,0" FontSize="12"/>
+                            <TextBlock Text="{Binding Audio}" TextWrapping="Wrap" Margin="0,8,0,0" FontSize="12"
+                                       ctx:ContextMenuBehavior.Kind="Text"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="SUBTITLES" Style="{StaticResource Muted}" FontSize="10"/>
-                            <TextBlock Text="{Binding Subtitles}" TextWrapping="Wrap" Margin="0,8,0,0" FontSize="12"/>
+                            <TextBlock Text="{Binding Subtitles}" TextWrapping="Wrap" Margin="0,8,0,0" FontSize="12"
+                                       ctx:ContextMenuBehavior.Kind="Text"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Net.Http;
 using EmbyLauncher.Core.Models;
 
 namespace EmbyLauncher.Core.Services;
@@ -13,7 +12,6 @@ public sealed class ImageCache
     private readonly EmbyApiClient _api;
     private readonly AppLogger _logger;
     private readonly string _folder;
-    private readonly HttpClient _http;
     private readonly ConcurrentDictionary<string, Task<string?>> _inFlight = new();
 
     public ImageCache(EmbyApiClient api, AppLogger logger)
@@ -24,7 +22,6 @@ public sealed class ImageCache
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Emby External Launcher", "ImageCache");
         Directory.CreateDirectory(_folder);
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
     }
 
     public string? GetCachedPath(string itemId, string imageType, string? tag)
@@ -39,8 +36,8 @@ public sealed class ImageCache
         var tag = imageType switch
         {
             "Backdrop" => item.BackdropImageTags?.FirstOrDefault(),
-            "Thumb" => item.ThumbnailImageTag,
-            "Logo" => item.LogoImageTag,
+            "Thumb" => TagOf(item, "Thumb"),
+            "Logo" => TagOf(item, "Logo"),
             _ => item.PrimaryImageTag
         };
 
@@ -55,8 +52,9 @@ public sealed class ImageCache
     {
         try
         {
-            var url = _api.GetImageUrl(item.Id!, imageType, tag, width, height > 0 ? height : null);
-            var bytes = await _http.GetByteArrayAsync(url);
+            var bytes = await _api.GetImageBytesAsync(
+                item.Id!, imageType, tag, width, height > 0 ? height : null);
+            if (bytes is null) return null;
             var file = Path.Combine(_folder, SafeName(item.Id!) + "-" + imageType + "-" + SafeName(tag ?? "none") + ".jpg");
             await File.WriteAllBytesAsync(file, bytes);
             return file;
@@ -67,6 +65,9 @@ public sealed class ImageCache
             return null;
         }
     }
+
+    private static string? TagOf(BaseItemDto item, string imageType) =>
+        item.ImageTags is not null && item.ImageTags.TryGetValue(imageType, out var tag) ? tag : null;
 
     private static string SafeName(string value)
     {

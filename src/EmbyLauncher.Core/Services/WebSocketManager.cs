@@ -30,6 +30,9 @@ public sealed class WebSocketManager : IDisposable
     public event EventHandler<WsCommandEventArgs>? CommandReceived;
     public event EventHandler<string>? StatusChanged;
 
+    /// <summary>Raised when the server rejects the session (remote logout / revoked token).</summary>
+    public event EventHandler<string>? AccessDenied;
+
     public bool IsConnected { get; private set; }
     public string Status { get; private set; } = "Disconnected";
 
@@ -90,6 +93,14 @@ public sealed class WebSocketManager : IDisposable
             catch (OperationCanceledException)
             {
                 break;
+            }
+            catch (Exception ex) when (IsUnauthorized(ex))
+            {
+                const string message = "The server rejected the session (401). Sign in again.";
+                _logger.Warning("WebSocket", message);
+                SetStatus("Access denied");
+                AccessDenied?.Invoke(this, message);
+                return;
             }
             catch (Exception ex)
             {
@@ -195,6 +206,20 @@ public sealed class WebSocketManager : IDisposable
         if (index < 0) return url;
         var amp = url.IndexOf('&', index);
         return amp < 0 ? url[..index] + "api_key=<redacted>" : url[..index] + "api_key=<redacted>" + url[amp..];
+    }
+
+    private static bool IsUnauthorized(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized })
+                return true;
+            if (current is WebSocketException ws &&
+                (ws.Message.Contains("401", StringComparison.Ordinal) ||
+                 ws.Message.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
     }
 
     public void Dispose()

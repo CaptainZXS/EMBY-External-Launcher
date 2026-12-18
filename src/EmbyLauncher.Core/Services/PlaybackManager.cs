@@ -26,7 +26,7 @@ public sealed class PlaybackManager : IDisposable
 
     private IPlayerAdapter? _player;
     private BaseItemDto? _item;
-    private PlaybackInfo? _checkIn;
+    private PlaybackStartInfo? _checkIn;
     private CancellationTokenSource? _reportCts;
     private Task? _reportTask;
     private string _playSessionId = Guid.NewGuid().ToString("N");
@@ -89,15 +89,16 @@ public sealed class PlaybackManager : IDisposable
             _player = adapter;
             _item = item;
             _playSessionId = Guid.NewGuid().ToString("N");
-            _checkIn = new PlaybackInfo
+            _checkIn = new PlaybackStartInfo
             {
                 ItemId = item.Id,
                 MediaSourceId = item.MediaSources?.FirstOrDefault()?.Id,
-                PlayMethod = resolution.Kind == MediaResolutionKind.HttpDirectStream ? "DirectStream" : "DirectPlay",
+                PlayMethod = resolution.Kind == MediaResolutionKind.HttpDirectStream
+                    ? PlayMethod.DirectStream
+                    : PlayMethod.DirectPlay,
                 CanSeek = adapter.CanSeek,
                 PositionTicks = startTicks,
-                PlaySessionId = _playSessionId,
-                QueueableMediaTypes = new[] { item.MediaType ?? "Video" }
+                PlaySessionId = _playSessionId
             };
 
             await _api.ReportPlaybackStartAsync(_checkIn, ct).ConfigureAwait(false);
@@ -141,7 +142,13 @@ public sealed class PlaybackManager : IDisposable
                 {
                     var status = await player.GetStatusAsync(CancellationToken.None).ConfigureAwait(false);
                     _checkIn.PositionTicks = status.PositionTicks > 0 ? status.PositionTicks : _checkIn.PositionTicks;
-                    await _api.ReportPlaybackStoppedAsync(_checkIn, ct).ConfigureAwait(false);
+                    await _api.ReportPlaybackStoppedAsync(new PlaybackStopInfo
+                    {
+                        ItemId = _checkIn.ItemId,
+                        MediaSourceId = _checkIn.MediaSourceId,
+                        PositionTicks = _checkIn.PositionTicks,
+                        PlaySessionId = _checkIn.PlaySessionId
+                    }, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -164,7 +171,7 @@ public sealed class PlaybackManager : IDisposable
         {
             await _player.SeekAsync(ticks, ct).ConfigureAwait(false);
             _checkIn.PositionTicks = ticks;
-            await ReportProgressAsync("TimeUpdate", ct).ConfigureAwait(false);
+            await ReportProgressAsync(ProgressEvent.TimeUpdate, ct).ConfigureAwait(false);
         }
     }
 
@@ -173,7 +180,7 @@ public sealed class PlaybackManager : IDisposable
         if (_player is null) return;
         if (paused) await _player.PauseAsync(ct);
         else await _player.UnpauseAsync(ct);
-        await ReportProgressAsync(paused ? "Pause" : "Unpause", ct).ConfigureAwait(false);
+        await ReportProgressAsync(paused ? ProgressEvent.Pause : ProgressEvent.Unpause, ct).ConfigureAwait(false);
         RaiseState(paused ? "Paused" : "Playing", _checkIn?.PositionTicks ?? 0);
     }
 
@@ -192,7 +199,13 @@ public sealed class PlaybackManager : IDisposable
 
                 if (started && status.State == PlayerState.Stopped)
                 {
-                    await _api.ReportPlaybackStoppedAsync(_checkIn, CancellationToken.None).ConfigureAwait(false);
+                    await _api.ReportPlaybackStoppedAsync(new PlaybackStopInfo
+                    {
+                        ItemId = _checkIn.ItemId,
+                        MediaSourceId = _checkIn.MediaSourceId,
+                        PositionTicks = status.PositionTicks,
+                        PlaySessionId = _checkIn.PlaySessionId
+                    }, CancellationToken.None).ConfigureAwait(false);
                     RaiseState("Stopped", status.PositionTicks);
                     _logger.Info("Playback", "External player stopped; reported stop to Emby.");
                     return;
@@ -207,7 +220,9 @@ public sealed class PlaybackManager : IDisposable
                     _checkIn.CanSeek = _player.CanSeek;
 
                     var paused = status.State == PlayerState.Paused;
-                    var eventName = paused != previousPaused ? (paused ? "Pause" : "Unpause") : "TimeUpdate";
+                    var eventName = paused != previousPaused
+                        ? (paused ? ProgressEvent.Pause : ProgressEvent.Unpause)
+                        : ProgressEvent.TimeUpdate;
                     previousPaused = paused;
                     await ReportProgressAsync(eventName, ct).ConfigureAwait(false);
                     RaiseState(paused ? "Paused" : "Playing", status.PositionTicks);
@@ -225,7 +240,7 @@ public sealed class PlaybackManager : IDisposable
         }
     }
 
-    private async Task ReportProgressAsync(string eventName, CancellationToken ct = default)
+    private async Task ReportProgressAsync(ProgressEvent eventName, CancellationToken ct = default)
     {
         if (_checkIn is null) return;
         var body = new PlaybackProgressInfo
@@ -239,8 +254,7 @@ public sealed class PlaybackManager : IDisposable
             PositionTicks = _checkIn.PositionTicks,
             VolumeLevel = _checkIn.VolumeLevel,
             PlaySessionId = _checkIn.PlaySessionId,
-            EventName = eventName,
-            QueueableMediaTypes = _checkIn.QueueableMediaTypes
+            EventName = eventName
         };
         await _api.ReportPlaybackProgressAsync(body, ct).ConfigureAwait(false);
     }
@@ -311,7 +325,7 @@ public sealed class PlaybackManager : IDisposable
                     await SetVolumeAsync(volume.GetInt32());
                 break;
         }
-        await ReportProgressAsync("VolumeChange").ConfigureAwait(false);
+        await ReportProgressAsync(ProgressEvent.VolumeChange).ConfigureAwait(false);
     }
 
     private async Task SetVolumeAsync(int level)
@@ -319,7 +333,7 @@ public sealed class PlaybackManager : IDisposable
         if (_player is null) return;
         await _player.SetVolumeAsync(level).ConfigureAwait(false);
         if (_checkIn is not null) _checkIn.VolumeLevel = level;
-        await ReportProgressAsync("VolumeChange").ConfigureAwait(false);
+        await ReportProgressAsync(ProgressEvent.VolumeChange).ConfigureAwait(false);
     }
 
     private PlayerKind ResolveKind(PreferredPlayer preferred, MediaResolution resolution)

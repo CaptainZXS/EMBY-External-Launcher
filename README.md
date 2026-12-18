@@ -8,7 +8,8 @@ media in an external player (MPC-HC, VLC, mpv or a custom executable).
 | Project | Purpose |
 | --- | --- |
 | `src/EmbyLauncher.App` | WPF desktop application (views, view models, theme) |
-| `src/EmbyLauncher.Core` | Emby REST/WebSocket client, settings, media resolution and player adapters |
+| `src/EmbyLauncher.Core` | Connection/auth facade, settings, media resolution and player adapters |
+| `src/Emby.ApiClient` | Official Emby C# API client (vendored from `MediaBrowser/Emby.ApiClients`) |
 | `tests/EmbyLauncher.Tests` | Test/console host |
 
 ## Requirements
@@ -41,6 +42,29 @@ Double-click `Start Emby Client DEV.bat` (or run it from a terminal). It:
 
 Debug and Release outputs are kept in separate directories. Producing a Debug
 build never touches the Release build.
+
+## Emby API client
+
+All REST calls go through the official Emby C# client
+(`src/Emby.ApiClient`, client version 4.10.2.0, built for Emby Server
+4.10.2.0; the local 4.10.x server is protocol-compatible). Authentication uses
+the official authenticators:
+
+- `EmbyApiKeyAuthenticator` for API keys (`X-Emby-Token`),
+- `EmbyPasswordAuthenticator` for username/password sign-in,
+- `EmbyKnownTokenAuthenticator` for restoring a saved access token.
+
+API keys and user access tokens are tracked separately
+(`EmbyCredentialKind`) and stored in separate credential-bundle fields.
+`ConnectionManager` owns one client instance per active server profile, so
+multiple saved servers never share an API client.
+
+The official C# client does not include a WebSocket client, so
+`WebSocketManager` remains a small isolated extension for the documented
+`/embywebsocket` channel (including automatic reconnection and remote-logout
+detection). Direct-stream and transcode URLs for the external player, and
+image URLs, are composed by the launcher because an external player needs a
+URL rather than an in-process response.
 
 ## Configuration and credentials
 

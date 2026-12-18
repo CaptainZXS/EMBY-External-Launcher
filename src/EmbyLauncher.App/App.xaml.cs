@@ -77,18 +77,35 @@ public partial class App : Application
 
     private async Task RestoreSessionAsync()
     {
-        if (!Settings.Current.RememberCredentials || Settings.ActiveProfile is null) return;
+        if (Settings.ActiveProfile is null) return;
+
+        if (!Settings.Current.RememberCredentials)
+        {
+            // Nothing secret is stored in this mode: keep the profile visible
+            // and ask for the credential again instead of pretending to restore.
+            MainVm.Navigate(AppPage.Setup);
+            MainVm.Setup.Reload();
+            return;
+        }
+
         try
         {
             var result = await Connection.RestoreAsync();
             if (result.Success)
+            {
                 await MainVm.OnConnectedAsync();
-            else
-                Logger.Info("Startup", "No session restored: " + result.Error);
+                return;
+            }
+
+            Logger.Info("Startup", "No session restored: " + (result.Error ?? "authentication required"));
+            MainVm.Navigate(AppPage.Setup);
+            MainVm.Setup.Reload();
         }
         catch (Exception ex)
         {
             Logger.Error("Startup", "Session restore failed", ex);
+            MainVm.Navigate(AppPage.Setup);
+            MainVm.Setup.Reload();
         }
     }
 

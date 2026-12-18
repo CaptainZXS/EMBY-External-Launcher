@@ -10,4 +10,9 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Official Emby C# API client, vendored from MediaBrowser/Emby.ApiClients. -->
+    <ProjectReference Include="..\Emby.ApiClient\Emby.ApiClient.csproj" />
+  </ItemGroup>
+
 </Project>

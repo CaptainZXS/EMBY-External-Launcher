@@ -25,6 +25,22 @@ public enum PlaybackMode
     HttpStream
 }
 
+/// <summary>
+/// Lifecycle state of a saved connection. Authentication and reachability are
+/// deliberately separate: an offline server is not an authentication failure.
+/// </summary>
+public enum ConnectionStatus
+{
+    Unknown,
+    Disconnected,
+    Connecting,
+    Connected,
+    AuthenticationRequired,
+    InvalidCredentials,
+    ServerUnreachable,
+    ConnectionError
+}
+
 public sealed class ServerProfile
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -32,11 +48,28 @@ public sealed class ServerProfile
     /// <summary>Full base URL: scheme://host:port with optional path prefix (e.g. /emby).</summary>
     public string Url { get; set; } = string.Empty;
     public AuthMethod AuthMethod { get; set; } = AuthMethod.UserPassword;
+
+    // ---- account identity (never secrets) ----
     public string? Username { get; set; }
     public string? UserId { get; set; }
+    public string? UserDisplayName { get; set; }
+
+    // ---- server identity, remembered across restarts ----
+    public string? ServerId { get; set; }
+    public string? ServerName { get; set; }
+    public string? ServerVersion { get; set; }
+    public int? LibraryCount { get; set; }
+
+    // ---- connection state / preferences ----
     public string DeviceId { get; set; } = "E2EL-" + Environment.MachineName;
     public bool AllowInsecureHttp { get; set; }
+    public bool IsDefault { get; set; }
+    public bool RememberCredentials { get; set; } = true;
+    public PreferredPlayer? PreferredPlayer { get; set; }
     public DateTime? LastConnected { get; set; }
+    public DateTime? LastAttempt { get; set; }
+    public ConnectionStatus LastStatus { get; set; } = ConnectionStatus.Unknown;
+    public string? LastStatusMessage { get; set; }
 }
 
 public sealed class PathMapping

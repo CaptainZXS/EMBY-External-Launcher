@@ -88,11 +88,90 @@ public sealed class SettingsManager
         Save();
     }
 
+    /// <summary>Persist profile changes without changing which profile is active.</summary>
+    public void UpdateProfile(ServerProfile profile)
+    {
+        var index = Current.Profiles.FindIndex(p => p.Id == profile.Id);
+        if (index >= 0) Current.Profiles[index] = profile;
+        else Current.Profiles.Add(profile);
+        Save();
+    }
+
+    public ServerProfile? FindProfile(string? id) =>
+        string.IsNullOrWhiteSpace(id) ? null : Current.Profiles.FirstOrDefault(p => p.Id == id);
+
+    public void SetActiveProfile(string? id)
+    {
+        if (id is not null && Current.Profiles.All(p => p.Id != id)) return;
+        Current.ActiveProfileId = id;
+        Save();
+    }
+
+    public void RenameProfile(string id, string name)
+    {
+        var profile = FindProfile(id);
+        if (profile is null || string.IsNullOrWhiteSpace(name)) return;
+        profile.Name = name.Trim();
+        Save();
+    }
+
+    public ServerProfile? DuplicateProfile(string id)
+    {
+        var source = FindProfile(id);
+        if (source is null) return null;
+
+        var copy = new ServerProfile
+        {
+            Name = source.Name + " (copy)",
+            Url = source.Url,
+            AuthMethod = source.AuthMethod,
+            Username = source.Username,
+            UserId = source.UserId,
+            UserDisplayName = source.UserDisplayName,
+            ServerId = source.ServerId,
+            ServerName = source.ServerName,
+            ServerVersion = source.ServerVersion,
+            LibraryCount = source.LibraryCount,
+            DeviceId = source.DeviceId,
+            AllowInsecureHttp = source.AllowInsecureHttp,
+            RememberCredentials = source.RememberCredentials,
+            PreferredPlayer = source.PreferredPlayer,
+            LastStatus = source.LastStatus,
+            LastStatusMessage = source.LastStatusMessage
+        };
+        Current.Profiles.Add(copy);
+
+        // The duplicate is an explicit copy of the same server, so its stored
+        // credentials are copied too; a new DeviceId keeps sessions distinct.
+        var bundle = LoadCredentials(source.Id);
+        bundle.ProfileId = copy.Id;
+        SaveCredentials(bundle);
+
+        Current.ActiveProfileId = copy.Id;
+        Save();
+        return copy;
+    }
+
+    public void SetDefaultProfile(string id)
+    {
+        foreach (var profile in Current.Profiles)
+            profile.IsDefault = profile.Id == id;
+        Current.ActiveProfileId = id;
+        Save();
+    }
+
     public void RemoveProfile(string id)
     {
+        var removed = Current.Profiles.FirstOrDefault(p => p.Id == id);
         Current.Profiles.RemoveAll(p => p.Id == id);
         if (Current.ActiveProfileId == id)
             Current.ActiveProfileId = Current.Profiles.FirstOrDefault()?.Id;
+
+        // Keep exactly one default connection after a deletion.
+        if (removed?.IsDefault == true && Current.Profiles.Count > 0 &&
+            Current.Profiles.All(p => !p.IsDefault))
+            Current.Profiles[0].IsDefault = true;
+
         Save();
         try
         {

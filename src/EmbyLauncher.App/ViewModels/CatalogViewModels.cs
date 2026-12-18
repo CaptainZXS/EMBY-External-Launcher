@@ -12,7 +12,7 @@ public sealed class ItemTile : ObservableObject
     public string Name => Item.Name ?? "(untitled)";
     public string Subtitle { get; private set; } = string.Empty;
     public string? ImagePath { get; private set; }
-    public bool IsFolder => Item.IsFolder;
+    public bool IsFolder => Item.IsFolder == true;
     public bool Played => Item.UserData?.Played == true;
 
     public ItemTile(BaseItemDto item)
@@ -35,7 +35,7 @@ public sealed class ItemTile : ObservableObject
         if (item.Type == "Series") return "TV series";
         if (item.Type == "Season") return $"Season {item.ParentIndexNumber}";
         if (item.Type == "Album") return item.SeriesName ?? "Album";
-        if (item.IsFolder) return $"{item.ChildCount ?? 0} items";
+        if (item.IsFolder == true) return $"{item.ChildCount ?? 0} items";
         var runtime = item.RunTimeTicks.HasValue ? $"{TimeSpan.FromTicks(item.RunTimeTicks.Value):hh\\:mm} · " : string.Empty;
         return runtime + (item.ProductionYear?.ToString() ?? item.MediaType ?? string.Empty);
     }
@@ -225,7 +225,7 @@ public sealed class LibraryViewModel : ObservableObject
 
     private async Task OpenItem(BaseItemDto item)
     {
-        if (item.IsFolder)
+        if (item.IsFolder == true)
         {
             if (_currentFolder is not null) _history.Push(_currentFolder);
             _currentFolder = item;
@@ -256,7 +256,7 @@ public sealed class LibraryViewModel : ObservableObject
             var cache = new ImageCache(api, _main.Logger);
             if (result is not null)
             {
-                _totalItems = result.TotalRecordCount;
+                _totalItems = result.TotalRecordCount ?? 0;
                 foreach (var item in result.Items)
                 {
                     var tile = new ItemTile(item);
@@ -311,14 +311,13 @@ public sealed class DetailsViewModel : ObservableObject
     public string? PosterPath { get => _posterPath; set => Set(ref _posterPath, value); }
     public string? BackdropPath { get => _backdropPath; set => Set(ref _backdropPath, value); }
     public bool IsFolder => Item?.IsFolder == true;
-
     public ICommand PlayCommand => new RelayCommand(async _ => await PlayAsync(transcode: false));
     public ICommand PlayTranscodeCommand => new RelayCommand(async _ => await PlayAsync(transcode: true));
     public ICommand OpenChildCommand => new RelayCommand(obj =>
     {
         if (obj is ItemTile tile)
         {
-            if (tile.Item.IsFolder) Load(tile.Item);
+            if (tile.Item.IsFolder == true) Load(tile.Item);
             else _main.ShowDetails(tile.Item);
         }
     });
@@ -343,7 +342,7 @@ public sealed class DetailsViewModel : ObservableObject
         Subtitle = string.Join(" · ", new[]
         {
             item.Type ?? string.Empty,
-            (item.ProductionYear ?? item.Year)?.ToString() ?? string.Empty
+            (item.ProductionYear)?.ToString() ?? string.Empty
         }.Where(x => !string.IsNullOrWhiteSpace(x)));
         Overview = item.Overview ?? "No description available.";
         Metadata = BuildMetadata(item);
@@ -363,25 +362,25 @@ public sealed class DetailsViewModel : ObservableObject
             BackdropPath = await cache.GetImageAsync(full, "Backdrop", 1280);
 
             var source = full.MediaSources?.FirstOrDefault();
-            var video = source?.MediaStreams?.FirstOrDefault(s => s.Type == "Video");
-            var audioStreams = source?.MediaStreams?.Where(s => s.Type == "Audio").ToList() ?? new();
-            var subtitleStreams = source?.MediaStreams?.Where(s => s.Type == "Subtitle").ToList() ?? new();
+            var video = source?.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Video);
+            var audioStreams = source?.MediaStreams?.Where(s => s.Type == MediaStreamType.Audio).ToList() ?? new();
+            var subtitleStreams = source?.MediaStreams?.Where(s => s.Type == MediaStreamType.Subtitle).ToList() ?? new();
 
             Specs = string.Join(" · ", new[]
             {
                 video is null ? string.Empty : $"{video.Width}x{video.Height}",
                 video?.Codec?.ToUpperInvariant() ?? string.Empty,
-                video?.AverageFrameRate?.ToString("0.00") + " fps",
+                video?.AverageFrameRate is { } fps ? $"{fps:0.00} fps" : string.Empty,
                 source?.Container?.ToUpperInvariant() ?? string.Empty,
-                source?.FileSize.HasValue == true ? $"{source.FileSize.Value / 1024 / 1024} MB" : string.Empty
+                source?.Size.HasValue == true ? $"{source.Size.Value / 1024 / 1024} MB" : string.Empty
             }.Where(x => !string.IsNullOrWhiteSpace(x)));
             Audio = audioStreams.Count == 0 ? "None reported" : string.Join("\n", audioStreams.Select(s =>
                 $"#{s.Index} {s.DisplayTitle ?? s.Codec} ({s.Channels}ch, {s.Language ?? "und"})"));
             Subtitles = subtitleStreams.Count == 0 ? "None reported" : string.Join("\n", subtitleStreams.Select(s =>
-                $"#{s.Index} {s.DisplayTitle ?? s.Codec} ({s.Language ?? "und"}){(s.IsForced ? ", forced" : string.Empty)}"));
+                $"#{s.Index} {s.DisplayTitle ?? s.Codec} ({s.Language ?? "und"}){(s.IsForced == true ? ", forced" : string.Empty)}"));
 
             Children.Clear();
-            if (full.IsFolder)
+            if (full.IsFolder == true)
             {
                 var children = await api.GetItemsAsync(new ItemQuery { ParentId = full.Id, Limit = 200 });
                 if (children is not null)
@@ -421,12 +420,12 @@ public sealed class DetailsViewModel : ObservableObject
     private static string BuildMetadata(BaseItemDto item)
     {
         var lines = new List<string>();
-        if (item.Genres?.Length > 0) lines.Add("Genres: " + string.Join(", ", item.Genres.Take(4)));
+        if (item.Genres?.Count > 0) lines.Add("Genres: " + string.Join(", ", item.Genres.Take(4)));
         if (item.CommunityRating.HasValue) lines.Add($"Rating: {item.CommunityRating.Value:0.0}/10");
         if (!string.IsNullOrWhiteSpace(item.OfficialRating)) lines.Add("Certificate: " + item.OfficialRating);
         if (item.RunTimeTicks.HasValue) lines.Add("Runtime: " + TimeSpan.FromTicks(item.RunTimeTicks.Value).ToString(@"hh\:mm"));
         if (item.PremiereDate.HasValue) lines.Add("Released: " + item.PremiereDate.Value.ToString("yyyy-MM-dd"));
-        if (item.UserData is { } data) lines.Add($"Plays: {data.PlayCount} · {(data.Played ? "Watched" : "Unwatched")}");
+        if (item.UserData is { } data) lines.Add($"Plays: {data.PlayCount ?? 0} · {(data.Played == true ? "Watched" : "Unwatched")}");
         return string.Join("   ·   ", lines);
     }
 }
@@ -448,16 +447,26 @@ public sealed class ServerViewModel : ObservableObject
         var api = _main.Connection.Api;
         if (api is null) { Status = "Not connected."; return; }
         var profile = _main.Connection.Profile;
-        InfoRows.Add(new("Server name", _main.Dashboard.ServerName));
-        InfoRows.Add(new("Version", _main.Dashboard.Version));
+        var serverInfo = _main.Connection.ServerInfo;
+        var user = _main.Connection.User;
+        InfoRows.Add(new("Server name", serverInfo?.ServerName ?? profile?.ServerName ?? _main.Dashboard.ServerName));
+        InfoRows.Add(new("Server ID", _main.Connection.ServerId ?? profile?.ServerId ?? "Not reported"));
+        InfoRows.Add(new("Version", serverInfo?.Version ?? profile?.ServerVersion ?? _main.Dashboard.Version));
+        InfoRows.Add(new("Operating system", serverInfo?.OperatingSystemDisplayName ?? "Not reported"));
         InfoRows.Add(new("Server URL", api.BaseUrl));
-        InfoRows.Add(new("Connection", api.IsAuthenticated ? "Authenticated" : "Not authenticated"));
-        InfoRows.Add(new("Authentication", profile?.AuthMethod.ToString() ?? "—"));
-        InfoRows.Add(new("User", _main.Dashboard.UserName));
-        InfoRows.Add(new("User ID", api.UserId ?? "—"));
-        InfoRows.Add(new("Device ID", profile?.DeviceId ?? "—"));
+        InfoRows.Add(new("Connection", _main.Connection.State.ToString()));
+        InfoRows.Add(new("Authentication", profile?.AuthMethod.ToString() ?? "Not configured"));
+        InfoRows.Add(new("Credential", api.CredentialKind switch
+        {
+            EmbyCredentialKind.ApiKey => "API key (server-level)",
+            EmbyCredentialKind.UserAccessToken => "User access token",
+            _ => "Anonymous"
+        }));
+        InfoRows.Add(new("User", user?.Name ?? _main.Dashboard.UserName));
+        InfoRows.Add(new("User ID", api.UserId ?? "Not available"));
+        InfoRows.Add(new("Device ID", profile?.DeviceId ?? "Not available"));
         InfoRows.Add(new("WebSocket", _main.Connection.WebSocket?.Status ?? "Not connected"));
-        InfoRows.Add(new("Library summary", _main.Dashboard.Summary));
+        InfoRows.Add(new("Libraries", profile?.LibraryCount?.ToString() ?? _main.Dashboard.Summary));
         Status = "Updated " + DateTime.Now.ToString("HH:mm:ss");
     }
 }

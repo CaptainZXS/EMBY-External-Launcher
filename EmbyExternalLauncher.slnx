@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Emby.ApiClient/Emby.ApiClient.csproj" />
     <Project Path="src/EmbyLauncher.App/EmbyLauncher.App.csproj" />
     <Project Path="src/EmbyLauncher.Core/EmbyLauncher.Core.csproj" />
   </Folder>

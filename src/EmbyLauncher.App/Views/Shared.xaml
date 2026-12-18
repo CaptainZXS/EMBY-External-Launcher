@@ -1,14 +1,15 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:vm="clr-namespace:EmbyLauncher.App.ViewModels"
-                    xmlns:conv="clr-namespace:EmbyLauncher.App.Converters">
+                    xmlns:conv="clr-namespace:EmbyLauncher.App.Converters"
+                    xmlns:ctx="clr-namespace:EmbyLauncher.App.Services">
     <conv:InverseBoolConverter x:Key="InverseBool"/>
     <conv:NullToVisibleConverter x:Key="NullToVisibleConverter"/>
 
     <DataTemplate x:Key="PosterTile" DataType="{x:Type vm:ItemTile}">
         <Border Width="164" Margin="6" Padding="8" Background="{StaticResource CardBrush}"
                 BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" CornerRadius="10"
-                Cursor="Hand">
+                Cursor="Hand" ctx:ContextMenuBehavior.Kind="MediaItem">
             <Border.InputBindings>
                 <MouseBinding MouseAction="LeftDoubleClick"
                               Command="{Binding DataContext.OpenItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
@@ -37,7 +38,8 @@
 
     <DataTemplate x:Key="ListTile" DataType="{x:Type vm:ItemTile}">
         <Border Padding="10,8" Margin="2" Background="{StaticResource CardBrush}"
-                BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="0,0,0,1" Cursor="Hand">
+                BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="0,0,0,1" Cursor="Hand"
+                ctx:ContextMenuBehavior.Kind="MediaItem">
             <Border.InputBindings>
                 <MouseBinding MouseAction="LeftDoubleClick"
                               Command="{Binding DataContext.OpenItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
