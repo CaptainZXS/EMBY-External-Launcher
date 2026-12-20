@@ -24,7 +24,7 @@ public sealed class RemoteAuthService
     }
 
     public async Task<RemoteAuthResult> AuthenticateAsync(string username, string password,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? serverUrl = null)
     {
         username = username?.Trim() ?? string.Empty;
         password ??= string.Empty;
@@ -33,10 +33,16 @@ public sealed class RemoteAuthService
             return new RemoteAuthResult(false, "AUTH_FAILED", "Enter your Emby username and password.");
 
         var profile = _connection.Profile ?? _settings.ActiveProfile;
-        var url = profile?.Url;
+        var selectedServer = string.IsNullOrWhiteSpace(serverUrl) ? null : serverUrl.Trim();
+        var url = selectedServer ?? profile?.Url;
         if (string.IsNullOrWhiteSpace(url) || !ServerAddress.TryValidate(url, out var normalized, out _))
-            return new RemoteAuthResult(false, "EMBY_NOT_CONFIGURED",
-                "No Emby server is configured in the launcher yet.");
+        {
+            return new RemoteAuthResult(false,
+                selectedServer is null ? "EMBY_NOT_CONFIGURED" : "INVALID_SERVER",
+                selectedServer is null
+                    ? "No Emby server is configured in the launcher yet."
+                    : "Enter a valid Emby server address (for example http://192.168.0.104:8096).");
+        }
 
         var expectedUserId = _connection.Api?.UserId ?? profile?.UserId;
         var expectedServerId = _connection.ServerId ?? profile?.ServerId;

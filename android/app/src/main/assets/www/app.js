@@ -109,6 +109,17 @@
         discoveredServers: [],
         discovering: false,
         discoveryTimer: null,
+        discoveredReceivers: [],
+        receiverDiscovering: false,
+        receiverDiscoveryTimer: null,
+        embyServers: [],
+        embyDiscovering: false,
+        embyDiscoveryTimer: null,
+        selectedServer: null,
+        wizardStep: 1,
+        wizardLoginBackStep: 1,
+        serverProbes: new Map(),
+        serverProbeSeq: 0,
         wsRequests: new Map(),
         libraryOpen: false,
         libraryStateAction: '',
@@ -153,7 +164,10 @@
     // ---------------------------------------------------------------------
 
     function loadConfig() {
-        var fallback = { host: '', port: DEFAULT_PORT, pin: DEFAULT_PIN, token: '', username: '', authMode: 'emby' };
+        var fallback = {
+            host: '', port: DEFAULT_PORT, pin: DEFAULT_PIN, token: '', username: '', authMode: 'emby',
+            embyServerUrl: '', embyServerName: '', embyServerId: ''
+        };
         try {
             var raw = window.localStorage.getItem(STORAGE_KEY);
             var legacy = false;
@@ -173,10 +187,12 @@
             var authMode = typeof parsed.authMode === 'string' ? parsed.authMode : '';
             if (!authMode) authMode = legacy && host ? 'pin' : (token ? 'token' : 'emby');
             if (authMode === 'token' && !token) authMode = 'emby';
-            if (!host) {
-                return { host: '', port: Math.floor(port), pin: pin, token: token, username: username, authMode: authMode };
-            }
-            return { host: host, port: Math.floor(port), pin: pin, token: token, username: username, authMode: authMode };
+            return {
+                host: host, port: Math.floor(port), pin: pin, token: token, username: username, authMode: authMode,
+                embyServerUrl: typeof parsed.embyServerUrl === 'string' ? parsed.embyServerUrl.trim() : '',
+                embyServerName: typeof parsed.embyServerName === 'string' ? parsed.embyServerName.trim() : '',
+                embyServerId: typeof parsed.embyServerId === 'string' ? parsed.embyServerId.trim() : ''
+            };
         } catch (e) {
             return fallback;
         }
@@ -190,7 +206,10 @@
                 pin: state.config.pin || DEFAULT_PIN,
                 token: state.config.token || '',
                 username: state.config.username || '',
-                authMode: state.config.authMode || 'emby'
+                authMode: state.config.authMode || 'emby',
+                embyServerUrl: state.config.embyServerUrl || '',
+                embyServerName: state.config.embyServerName || '',
+                embyServerId: state.config.embyServerId || ''
             }));
         } catch (e) {
             // Storage may be unavailable in a locked-down WebView; the session still works.
@@ -441,6 +460,7 @@
                         type: 'auth',
                         username: cfg.username,
                         password: state.password || options.password || '',
+                        serverUrl: cfg.embyServerUrl || (state.selectedServer && state.selectedServer.url) || '',
                         client: 'android-webview',
                         version: '1.0.0',
                         deviceName: deviceName()
@@ -497,7 +517,7 @@
         if (state.formConnecting) {
             setFormBusy(false);
             if (!state.authFailed) {
-                showTestResult('error', 'Could not connect. Check that Emby External Launcher is running on your PC and both devices are on the same Wi-Fi.');
+                showTestResult('error', 'Could not reach Emby Remote on your PC. Check that Emby External Launcher is running and both devices are on the same Wi-Fi.');
             }
         }
 
@@ -524,11 +544,14 @@
 
     function reconnectNow() {
         if (!state.config.host) {
-            openSheet();
+            openConnectionWizard({ step: 1 });
             return;
         }
         if (state.authFailed) {
-            openSheet();
+            openConnectionWizard({
+                step: state.config.embyServerUrl ? 3 : 1,
+                message: state.authError
+            });
             return;
         }
         state.manualDisconnect = false;
@@ -567,6 +590,16 @@
         state.target = null;
         state.playback = null;
         state.password = '';
+        state.config.token = '';
+        state.config.authMode = 'emby';
+        state.config.host = '';
+        state.config.port = DEFAULT_PORT;
+        state.config.username = '';
+        state.config.embyServerUrl = '';
+        state.config.embyServerName = '';
+        state.config.embyServerId = '';
+        state.selectedServer = null;
+        persistConfig();
         if (state.emby) {
             try { state.emby.signOut(); } catch (e) { /* ignore */ }
         }
@@ -649,6 +682,24 @@
             if (message.user && typeof message.user.name === 'string' && message.user.name) {
                 state.config.username = message.user.name;
             }
+            if (message.emby && typeof message.emby === 'object') {
+                if (typeof message.emby.serverUrl === 'string' && message.emby.serverUrl) {
+                    state.config.embyServerUrl = message.emby.serverUrl;
+                }
+                if (typeof message.emby.serverId === 'string' && message.emby.serverId) {
+                    state.config.embyServerId = message.emby.serverId;
+                }
+                if (typeof message.emby.userName === 'string' && message.emby.userName) {
+                    state.config.username = message.emby.userName;
+                }
+            }
+            if (state.selectedServer && state.selectedServer.url &&
+                (!state.config.embyServerUrl ||
+                    state.config.embyServerUrl.replace(/\/+$/, '') === state.selectedServer.url.replace(/\/+$/, ''))) {
+                state.config.embyServerUrl = state.selectedServer.url;
+                state.config.embyServerName = state.selectedServer.name || '';
+                state.config.embyServerId = state.selectedServer.id || state.config.embyServerId || '';
+            }
             state.pendingAuthMode = '';
             persistConfig();
             if (message.commands && typeof message.commands === 'object') {
@@ -663,6 +714,10 @@
             updateUI();
             showToast('Connected to PC', 'ok', 1000);
             handleEmbyReadyPayload(message);
+            if (state.emby && state.config.embyServerUrl &&
+                state.emby.getSnapshot().status === 'offline') {
+                state.emby.retry().then(function () { renderLibrary(); });
+            }
             return;
         }
 
@@ -711,7 +766,10 @@
                 state.pendingAuthMode = '';
                 setFormBusy(false);
                 stopStatusSpinner();
-                openSheet(true);
+                openConnectionWizard({
+                    step: state.config.embyServerUrl ? 3 : 1,
+                    message: state.authError
+                });
                 showTestResult('error', state.authError);
                 updateUI();
                 showToast(state.authError, 'error', 2400);
@@ -720,7 +778,7 @@
 
             if (code === 'AUTH_FAILED' || code === 'FORBIDDEN_USER' ||
                 code === 'EMBY_UNAVAILABLE' || code === 'EMBY_NOT_CONFIGURED' ||
-                code === 'RATE_LIMITED') {
+                code === 'INVALID_SERVER' || code === 'RATE_LIMITED') {
                 clearConnectTimeout();
                 if (code === 'AUTH_FAILED' || code === 'FORBIDDEN_USER') {
                     if (state.emby) { try { state.emby.signOut(); } catch (e) { /* ignore */ } }
@@ -735,6 +793,11 @@
                 if (state.formConnecting) {
                     setFormBusy(false);
                     showTestResult('error', text);
+                } else if (code === 'FORBIDDEN_USER' || code === 'INVALID_SERVER') {
+                    openConnectionWizard({
+                        step: state.config.embyServerUrl ? 3 : 1,
+                        message: text
+                    });
                 }
                 updateUI();
                 showToast(text, 'error', 2400);
@@ -968,7 +1031,7 @@
             pillAria = 'Connection status: Offline. Tap to reconnect.';
             targetState = 'offline';
             if (!state.config.host) {
-                targetText = 'Find your Windows PC to connect';
+                targetText = 'Connect to your Emby server';
             } else if (state.manualDisconnect) {
                 targetText = state.authError || 'Disconnected · tap the status pill to reconnect';
             } else if (state.reconnectTimer) {
@@ -1039,124 +1102,369 @@
         el.discoveryStatus.setAttribute('data-state', kind || 'searching');
     }
 
-    function applyDiscoveredServer(server) {
-        if (!server) return;
-        state.config.host = server.host;
-        state.config.port = Number(server.port) || DEFAULT_PORT;
-        state.config.serverName = server.name || '';
-        if (el.hostInput) el.hostInput.value = state.config.host;
-        if (el.portInput) el.portInput.value = String(state.config.port);
-        persistConfig();
+    // ---------------------------------------------------------------------
+    // Emby server discovery, manual validation, login wizard and persistence
+    // ---------------------------------------------------------------------
+
+    function serverFromConfig() {
+        if (!state.config.embyServerUrl) return null;
+        return {
+            id: state.config.embyServerId || '',
+            name: state.config.embyServerName || state.config.host || 'Emby server',
+            url: state.config.embyServerUrl
+        };
     }
 
-    function renderDiscoveredServers(list) {
-        if (!el.serverSelect) return;
-        el.serverSelect.innerHTML = '';
-        if (!list.length) {
-            el.serverSelect.hidden = true;
-            if (state.config.host) {
-                setDiscoveryStatus('No new PC found by scan. Using saved PC at ' + formatAddress(state.config) + '.', 'empty');
-            } else {
-                setDiscoveryStatus('No Windows PC found. Make sure Emby External Launcher is running with Emby Remote enabled and both devices are on the same Wi-Fi, then tap Scan again.', 'empty');
-            }
-            return;
-        }
-
-        var selectedIndex = 0;
-        for (var i = 0; i < list.length; i++) {
-            var option = document.createElement('option');
-            option.value = String(i);
-            option.textContent = (list[i].name || 'Windows PC') + ' — ' + list[i].host + ':' + list[i].port;
-            el.serverSelect.appendChild(option);
-            if (state.config.host && state.config.host === list[i].host &&
-                Number(state.config.port) === Number(list[i].port)) {
-                selectedIndex = i;
-            }
-        }
-        el.serverSelect.value = String(selectedIndex);
-        el.serverSelect.hidden = false;
-        applyDiscoveredServer(list[selectedIndex]);
-        setDiscoveryStatus('Found ' + (list[selectedIndex].name || 'Windows PC') + ' at ' +
-            list[selectedIndex].host + ':' + list[selectedIndex].port + '. Sign in with your Emby account.', 'found');
+    function setConnStatus(stateName, text) {
+        if (!el.embyDiscoveryStatus) return;
+        el.embyDiscoveryStatus.textContent = text;
+        el.embyDiscoveryStatus.setAttribute('data-state', stateName || 'searching');
     }
 
-    function requestDiscovery() {
-        if (state.discovering) return;
-        if (!window.AndroidRemote || typeof window.AndroidRemote.discover !== 'function') {
-            setDiscoveryStatus('Automatic discovery is unavailable here. Use the manual connection section below.', 'empty');
-            return;
+    function showConnError(target, text) {
+        if (!target) return;
+        target.textContent = text || '';
+        target.hidden = !text;
+    }
+
+    function embyProbeErrorText(code) {
+        switch (String(code || '')) {
+            case 'INVALID_SERVER':
+                return 'Enter a valid server address, for example http://192.168.0.104:8096.';
+            case 'TIMEOUT':
+            case 'NETWORK_ERROR':
+            case 'EMBY_UNAVAILABLE':
+                return 'Could not reach the Emby server. Check the address and your network connection.';
+            case 'NOT_EMBY':
+                return 'That address is not an Emby server.';
+            default:
+                if (/^HTTP_\d+$/.test(String(code || ''))) {
+                    return 'The server could not be reached (HTTP ' + String(code).slice(5) + ').';
+                }
+                return 'Could not connect to the Emby server.';
         }
-        state.discovering = true;
-        if (el.discoverBtn) el.discoverBtn.disabled = true;
-        setDiscoveryStatus('Searching for your PC on this Wi-Fi…', 'searching');
-        if (state.discoveryTimer) state.discoveryTimer = clearTimer(state.discoveryTimer);
-        state.discoveryTimer = window.setTimeout(function () {
-            state.discoveryTimer = null;
-            if (!state.discovering) return;
-            state.discovering = false;
-            if (el.discoverBtn) el.discoverBtn.disabled = false;
-            renderDiscoveredServers([]);
-        }, DISCOVERY_TIMEOUT_MS);
+    }
+
+    // ------------------------------------------------------- receiver auto-discovery
+
+    function requestReceiverDiscovery() {
+        if (state.receiverDiscovering) return;
+        if (!window.AndroidRemote || typeof window.AndroidRemote.discover !== 'function') return;
+        state.receiverDiscovering = true;
+        if (state.receiverDiscoveryTimer) window.clearTimeout(state.receiverDiscoveryTimer);
+        state.receiverDiscoveryTimer = window.setTimeout(function () {
+            state.receiverDiscoveryTimer = null;
+            state.receiverDiscovering = false;
+        }, 3000);
         try {
             window.AndroidRemote.discover();
         } catch (e) {
-            state.discovering = false;
-            state.discoveryTimer = clearTimer(state.discoveryTimer);
-            if (el.discoverBtn) el.discoverBtn.disabled = false;
-            setDiscoveryStatus('Discovery could not start. Use the manual connection section below.', 'error');
+            state.receiverDiscovering = false;
         }
     }
 
     window.__onRemoteDiscovery = function (payloadJson) {
-        state.discoveryTimer = clearTimer(state.discoveryTimer);
-        state.discovering = false;
-        if (el.discoverBtn) el.discoverBtn.disabled = false;
-        var list = [];
-        try {
-            list = JSON.parse(payloadJson || '[]');
-        } catch (e) {
-            list = [];
+        if (state.receiverDiscoveryTimer) {
+            window.clearTimeout(state.receiverDiscoveryTimer);
+            state.receiverDiscoveryTimer = null;
         }
+        state.receiverDiscovering = false;
+        var list = [];
+        try { list = JSON.parse(payloadJson || '[]'); } catch (e) { list = []; }
         if (!Array.isArray(list)) list = [];
-        state.discoveredServers = list;
-        renderDiscoveredServers(list);
+        state.discoveredReceivers = list.filter(function (item) {
+            return item && typeof item.host === 'string' && item.host;
+        }).map(function (item) {
+            return {
+                id: String(item.id || ''),
+                name: String(item.name || item.host || 'Windows PC'),
+                host: String(item.host),
+                port: Number(item.port) || DEFAULT_PORT
+            };
+        });
+        state.discoveredServers = state.discoveredReceivers;
     };
 
-    function openSheet(force) {
-        if (state.sheetOpen) return;
+    // ------------------------------------------------------- Emby UDP 7359 discovery
+
+    function startEmbyDiscovery() {
+        if (!el.embyServerList) return;
+        if (state.embyDiscoveryTimer) {
+            window.clearTimeout(state.embyDiscoveryTimer);
+            state.embyDiscoveryTimer = null;
+        }
+        state.embyServers = [];
+        renderEmbyServers();
+        showConnError(el.connStep1Error, '');
+        setConnStatus('searching', 'Searching for Emby servers on your network…');
+        if (!window.AndroidRemote || typeof window.AndroidRemote.discoverEmbyServers !== 'function') {
+            state.embyDiscovering = false;
+            setConnStatus('empty', 'Automatic discovery is unavailable here. Tap Skip to enter the server address.');
+            return;
+        }
+        state.embyDiscovering = true;
+        state.embyDiscoveryTimer = window.setTimeout(function () {
+            if (!state.embyDiscovering) return;
+            state.embyDiscovering = false;
+            finalizeEmbyDiscovery();
+        }, 4200);
+        try {
+            window.AndroidRemote.discoverEmbyServers();
+        } catch (e) {
+            state.embyDiscovering = false;
+            finalizeEmbyDiscovery();
+        }
+    }
+
+    function finalizeEmbyDiscovery() {
+        if (!el.embyDiscoveryStatus) return;
+        if (state.embyServers.length > 0) {
+            setConnStatus('found', state.embyServers.length + (state.embyServers.length === 1 ? ' Emby server found' : ' Emby servers found'));
+        } else {
+            setConnStatus('empty', 'No Emby servers found on this network. Tap Skip to enter the server address.');
+        }
+    }
+
+    window.__onEmbyServerDiscovery = function (payloadJson) {
+        if (state.embyDiscoveryTimer) {
+            window.clearTimeout(state.embyDiscoveryTimer);
+            state.embyDiscoveryTimer = null;
+        }
+        state.embyDiscovering = false;
+        var list = [];
+        try { list = JSON.parse(payloadJson || '[]'); } catch (e) { list = []; }
+        if (!Array.isArray(list)) list = [];
+        var seen = {};
+        var servers = [];
+        for (var i = 0; i < list.length; i++) {
+            var raw = list[i];
+            if (!raw || typeof raw !== 'object') continue;
+            var normalized = window.MediaRemoteLibrary
+                ? window.MediaRemoteLibrary.normalizeManualServerUrl(raw.url || '')
+                : '';
+            if (!normalized) continue;
+            var key = String(raw.id || normalized).toLowerCase();
+            if (seen[key] || seen[normalized.toLowerCase()]) continue;
+            seen[key] = true;
+            seen[normalized.toLowerCase()] = true;
+            servers.push({
+                id: String(raw.id || normalized),
+                name: String(raw.name || raw.host || 'Emby server'),
+                url: normalized,
+                host: String(raw.host || ''),
+                port: Number(raw.port) || 0
+            });
+        }
+        state.embyServers = servers;
+        renderEmbyServers();
+        finalizeEmbyDiscovery();
+    };
+
+    function renderEmbyServers() {
+        if (!el.embyServerList) return;
+        el.embyServerList.innerHTML = '';
+        for (var i = 0; i < state.embyServers.length; i++) {
+            (function (server) {
+                var card = createEl('button', 'conn-server-card');
+                card.type = 'button';
+                card.setAttribute('role', 'listitem');
+                card.setAttribute('data-server-id', server.id);
+                var icon = createEl('span', 'conn-server-icon');
+                icon.appendChild(svgUse('i-library', 'icon'));
+                card.appendChild(icon);
+                var copy = createEl('span', 'conn-server-copy');
+                copy.appendChild(createEl('strong', 'conn-server-name', server.name));
+                copy.appendChild(createEl('span', 'conn-server-url', server.url));
+                card.appendChild(copy);
+                card.appendChild(svgUse('i-forward', 'icon conn-server-arrow'));
+                card.addEventListener('click', function () {
+                    selectServerCandidate(server);
+                });
+                el.embyServerList.appendChild(card);
+            })(state.embyServers[i]);
+        }
+    }
+
+    // ------------------------------------------------------- server validation
+
+    window.__onEmbyProbe = function (payload) {
+        var data = payload;
+        if (typeof payload === 'string') {
+            try { data = JSON.parse(payload); } catch (e) { return; }
+        }
+        if (!data || !data.id) return;
+        var pending = state.serverProbes.get(data.id);
+        if (!pending) return;
+        state.serverProbes.delete(data.id);
+        window.clearTimeout(pending.timer);
+        if (data.ok === true && data.server && data.server.url) {
+            pending.resolve({
+                ok: true,
+                server: {
+                    id: String(data.server.id || ''),
+                    name: String(data.server.name || 'Emby server'),
+                    url: String(data.server.url),
+                    version: String(data.server.version || '')
+                }
+            });
+        } else {
+            var code = String(data.error || 'NETWORK_ERROR');
+            pending.resolve({ ok: false, code: code, message: embyProbeErrorText(code) });
+        }
+    };
+
+    function probeServerUrl(rawUrl) {
+        var normalized = window.MediaRemoteLibrary
+            ? window.MediaRemoteLibrary.normalizeManualServerUrl(rawUrl)
+            : '';
+        if (!normalized) {
+            return Promise.resolve({
+                ok: false, code: 'INVALID_SERVER', message: embyProbeErrorText('INVALID_SERVER')
+            });
+        }
+        if (!window.AndroidRemote || typeof window.AndroidRemote.probeEmbyServer !== 'function') {
+            return Promise.resolve({
+                ok: false, code: 'UNSUPPORTED', message: 'Server validation is unavailable on this device.'
+            });
+        }
+        return new Promise(function (resolve) {
+            var id = 'probe' + (++state.serverProbeSeq) + '_' + Date.now().toString(36);
+            var timer = window.setTimeout(function () {
+                if (!state.serverProbes.has(id)) return;
+                state.serverProbes.delete(id);
+                resolve({ ok: false, code: 'TIMEOUT', message: embyProbeErrorText('TIMEOUT') });
+            }, 12000);
+            state.serverProbes.set(id, { resolve: resolve, timer: timer });
+            try {
+                window.AndroidRemote.probeEmbyServer(normalized, id);
+            } catch (e) {
+                window.clearTimeout(timer);
+                state.serverProbes.delete(id);
+                resolve({ ok: false, code: 'NETWORK_ERROR', message: embyProbeErrorText('NETWORK_ERROR') });
+            }
+        });
+    }
+
+    function selectServerCandidate(server) {
+        if (!server || state.formConnecting) return;
+        showConnError(el.connStep1Error, '');
+        setConnStatus('searching', 'Checking ' + (server.name || server.url) + '…');
+        probeServerUrl(server.url).then(function (result) {
+            if (!result.ok) {
+                setConnStatus('error', result.message);
+                showConnError(el.connStep1Error, result.message);
+                return;
+            }
+            state.selectedServer = result.server;
+            state.wizardLoginBackStep = 1;
+            showWizardStep(3);
+        });
+    }
+
+    // ------------------------------------------------------- wizard UI
+
+    function openConnectionWizard(options) {
+        options = options || {};
+        if (state.touchpad.open) exitTouchpad();
+        if (state.playerSheetOpen) closePlayerSheet();
+        if (state.libraryOpen) {
+            state.libraryOpen = false;
+            renderLibrary();
+        }
         if (state.sheetHideTimer) {
             state.sheetHideTimer = clearTimer(state.sheetHideTimer);
+            el.sheetBackdrop.classList.remove('is-open');
         }
-
-        el.hostInput.value = state.config.host || '';
-        el.portInput.value = String(state.config.port || DEFAULT_PORT);
-        el.pinInput.value = state.config.pin || DEFAULT_PIN;
-        el.usernameInput.value = state.config.username || '';
-        el.passwordInput.value = '';
         state.password = '';
+        if (el.usernameInput) el.usernameInput.value = state.config.username || '';
+        if (el.passwordInput) el.passwordInput.value = '';
         hideTestResult();
+        showConnError(el.connStep1Error, '');
+        showConnError(el.manualServerError, '');
+        state.selectedServer = options.server || serverFromConfig() || null;
+        var startStep = options.step || (state.selectedServer ? 3 : 1);
+        if (startStep === 3 && !state.selectedServer) startStep = 1;
         if (!state.formConnecting) setFormBusy(false);
-
         el.sheetBackdrop.hidden = false;
         state.sheetOpen = true;
         document.body.classList.add('sheet-open');
         refreshOverlayBridge();
-
-        if (!isConnected() && !state.discovering) requestDiscovery();
-
-        // Add the transition class on the next frame so the slide-in is visible.
+        requestReceiverDiscovery();
+        showWizardStep(startStep);
+        if (options.message) {
+            if (startStep === 3) showTestResult('error', options.message);
+            else if (startStep === 2) showConnError(el.manualServerError, options.message);
+            else showConnError(el.connStep1Error, options.message);
+        }
         window.requestAnimationFrame(function () {
             if (state.sheetOpen) el.sheetBackdrop.classList.add('is-open');
         });
+    }
+
+    function openSheet(force, options) {
+        openConnectionWizard(options || {});
+    }
+
+    function showWizardStep(step) {
+        state.wizardStep = step;
+        if (el.connStep1) el.connStep1.hidden = step !== 1;
+        if (el.connStep2) el.connStep2.hidden = step !== 2;
+        if (el.connStep3) el.connStep3.hidden = step !== 3;
+        if (el.connEyebrow) el.connEyebrow.textContent = 'Step ' + step + ' of 3';
+        if (el.sheetTitle) {
+            el.sheetTitle.textContent = step === 1 ? 'Find your Emby server'
+                : step === 2 ? 'Server address' : 'Sign in to Emby';
+        }
+        if (step === 1) {
+            showConnError(el.manualServerError, '');
+            hideTestResult();
+            if (state.embyServers.length > 0) {
+                renderEmbyServers();
+                finalizeEmbyDiscovery();
+            } else if (!state.embyDiscovering) {
+                startEmbyDiscovery();
+            }
+        } else if (step === 2) {
+            hideTestResult();
+            showConnError(el.manualServerError, '');
+            if (el.manualServerInput) {
+                var seed = state.selectedServer && state.selectedServer.url;
+                if (seed) el.manualServerInput.value = seed;
+            }
+            setManualServerBusy(false);
+            window.setTimeout(function () {
+                try { if (el.manualServerInput) el.manualServerInput.focus(); } catch (e) { /* ignore */ }
+            }, 180);
+        } else if (step === 3) {
+            showConnError(el.manualServerError, '');
+            renderLoginServer();
+            window.setTimeout(function () {
+                try { if (el.usernameInput) el.usernameInput.focus(); } catch (e) { /* ignore */ }
+            }, 180);
+        }
+    }
+
+    function renderLoginServer() {
+        var server = state.selectedServer;
+        if (!server) {
+            showWizardStep(1);
+            return;
+        }
+        if (el.connServerName) el.connServerName.textContent = server.name || 'Emby server';
+        if (el.connServerUrl) el.connServerUrl.textContent = server.url || '';
+        if (el.usernameInput && !el.usernameInput.value) el.usernameInput.value = state.config.username || '';
     }
 
     function closeSheet() {
         if (!state.sheetOpen) return;
         state.sheetOpen = false;
         el.sheetBackdrop.classList.remove('is-open');
-        document.body.classList.remove('sheet-open');
+        if (!state.playerSheetOpen) document.body.classList.remove('sheet-open');
         refreshOverlayBridge();
-
+        if (state.embyDiscoveryTimer) {
+            state.embyDiscoveryTimer = clearTimer(state.embyDiscoveryTimer);
+            state.embyDiscovering = false;
+        }
         state.sheetHideTimer = window.setTimeout(function () {
             state.sheetHideTimer = null;
             if (!state.sheetOpen) el.sheetBackdrop.hidden = true;
@@ -1165,12 +1473,11 @@
 
     function setFormBusy(busy, label) {
         state.formConnecting = busy === true;
-        if (!el.connectBtn) return;
-        el.connectBtn.disabled = state.formConnecting;
-        if (el.legacyConnectBtn) el.legacyConnectBtn.disabled = state.formConnecting;
-        if (el.testBtn) el.testBtn.disabled = state.formConnecting;
-        if (el.discoverBtn) el.discoverBtn.disabled = state.formConnecting || state.discovering;
-        el.connectBtn.textContent = state.formConnecting ? (label || 'Signing in…') : 'Sign in & connect';
+        if (el.connectBtn) {
+            el.connectBtn.disabled = state.formConnecting;
+            el.connectBtn.textContent = state.formConnecting ? (label || 'Signing in…') : 'Sign in';
+        }
+        if (el.connStep3PrevBtn) el.connStep3PrevBtn.disabled = state.formConnecting;
     }
 
     function showTestResult(kind, text) {
@@ -1187,32 +1494,49 @@
         el.testResult.removeAttribute('data-state');
     }
 
-    function readForm() {
-        var parsed = parseConnectionInput(el.hostInput.value, el.portInput.value, el.pinInput.value);
-        if (parsed.ok) {
-            // Normalize visible fields so a pasted URL clearly maps to host + port.
-            el.hostInput.value = parsed.config.host;
-            el.portInput.value = String(parsed.config.port);
+    function setManualServerBusy(busy) {
+        state.manualConnecting = busy === true;
+        if (el.manualConnectBtn) {
+            el.manualConnectBtn.disabled = state.manualConnecting;
+            el.manualConnectBtn.textContent = state.manualConnecting ? 'Connecting…' : 'Connect';
         }
-        return parsed;
+        if (el.connStep2PrevBtn) el.connStep2PrevBtn.disabled = state.manualConnecting;
+    }
+
+    function onManualConnect() {
+        if (state.manualConnecting) return;
+        showConnError(el.manualServerError, '');
+        var raw = el.manualServerInput ? el.manualServerInput.value : '';
+        var normalized = window.MediaRemoteLibrary
+            ? window.MediaRemoteLibrary.normalizeManualServerUrl(raw)
+            : '';
+        if (!normalized) {
+            showConnError(el.manualServerError, embyProbeErrorText('INVALID_SERVER'));
+            return;
+        }
+        if (el.manualServerInput) el.manualServerInput.value = normalized;
+        setManualServerBusy(true);
+        probeServerUrl(normalized).then(function (result) {
+            setManualServerBusy(false);
+            if (!result.ok) {
+                showConnError(el.manualServerError, result.message);
+                return;
+            }
+            state.selectedServer = result.server;
+            state.wizardLoginBackStep = 2;
+            showWizardStep(3);
+        });
     }
 
     function onSubmitConnect(event) {
         if (event) event.preventDefault();
-
-        if (!state.config.host) {
-            var manual = parseConnectionInput(el.hostInput.value, el.portInput.value, el.pinInput.value);
-            if (manual.ok) {
-                state.config.host = manual.config.host;
-                state.config.port = manual.config.port;
-            }
-        }
-        if (!state.config.host) {
-            showTestResult('error', 'No Windows PC selected. Tap Scan again or use the manual connection section below.');
-            setDiscoveryStatus('No Windows PC found yet. Make sure the server is enabled on your PC and both devices are on the same Wi-Fi.', 'empty');
+        hideTestResult();
+        var server = state.selectedServer || serverFromConfig();
+        if (!server || !server.url) {
+            showWizardStep(1);
             return;
         }
-
+        state.selectedServer = server;
         var username = String(el.usernameInput.value || '').trim();
         var password = String(el.passwordInput.value || '');
         if (!username) {
@@ -1225,10 +1549,22 @@
             focusField('password');
             return;
         }
-
+        var receiver = window.MediaRemoteLibrary
+            ? window.MediaRemoteLibrary.pickReceiverForServer(state.discoveredReceivers, server, state.config)
+            : null;
+        if (!receiver || !receiver.host) {
+            showTestResult('error', 'Emby Remote was not found on your network. Make sure Emby External Launcher is running on your PC.');
+            return;
+        }
+        state.config.host = receiver.host;
+        state.config.port = Number(receiver.port) || DEFAULT_PORT;
         state.config.username = username;
         state.config.authMode = 'emby';
         state.config.token = '';
+        state.config.embyServerUrl = server.url;
+        state.config.embyServerName = server.name || '';
+        state.config.embyServerId = server.id || '';
+        state.config.serverName = server.name || '';
         state.password = password;
         persistConfig();
         state.manualDisconnect = false;
@@ -1236,136 +1572,17 @@
         state.authError = '';
         state.lastConnectError = '';
         state.reconnectAttempt = 0;
-        hideTestResult();
         setFormBusy(true, 'Signing in…');
+        showTestResult('pending', 'Signing in…');
         connect({ reset: true, forceEmby: true, password: password });
     }
 
-    function onSubmitLegacyConnect(event) {
-        if (event) event.preventDefault();
-        var parsed = readForm();
-        if (!parsed.ok) {
-            showTestResult('error', parsed.message);
-            focusField(parsed.field);
-            return;
-        }
-
-        state.config.host = parsed.config.host;
-        state.config.port = parsed.config.port;
-        state.config.pin = parsed.config.pin;
-        state.config.token = '';
-        state.config.authMode = 'pin';
-        state.password = '';
-        persistConfig();
-        state.manualDisconnect = false;
-        state.authFailed = false;
-        state.authError = '';
-        state.lastConnectError = '';
-        state.reconnectAttempt = 0;
-        hideTestResult();
-        setFormBusy(true, 'Connecting…');
-        connect({ reset: true, useLegacyPin: true });
-    }
-
     function focusField(field) {
-        var target = field === 'host' ? el.hostInput :
-            field === 'port' ? el.portInput :
-            field === 'pin' ? el.pinInput :
-            field === 'username' ? el.usernameInput :
+        var target = field === 'username' ? el.usernameInput :
             field === 'password' ? el.passwordInput : null;
         if (target) {
             try { target.focus(); } catch (e) { /* ignore */ }
         }
-    }
-
-    function fetchJsonWithTimeout(url, timeoutMs) {
-        var controller = null;
-        if (typeof AbortController !== 'undefined') {
-            controller = new AbortController();
-        }
-        var timer = null;
-        var timeoutPromise = new Promise(function (resolve, reject) {
-            timer = window.setTimeout(function () {
-                if (controller) {
-                    try { controller.abort(); } catch (e) { /* ignore */ }
-                }
-                reject(new Error('timeout'));
-            }, timeoutMs);
-        });
-
-        var fetchPromise = fetch(url, {
-            method: 'GET',
-            cache: 'no-store',
-            signal: controller ? controller.signal : undefined
-        });
-
-        return Promise.race([fetchPromise, timeoutPromise]).then(function (response) {
-            return { response: response };
-        }, function (error) {
-            throw error;
-        }).then(function (result) {
-            if (timer) window.clearTimeout(timer);
-            return result.response;
-        }, function (error) {
-            if (timer) window.clearTimeout(timer);
-            throw error;
-        });
-    }
-
-    function testConnection() {
-        var parsed = readForm();
-        if (!parsed.ok) {
-            showTestResult('error', parsed.message);
-            focusField(parsed.field);
-            return;
-        }
-
-        if (state.testTimer) state.testTimer = clearTimer(state.testTimer);
-        hideTestResult();
-        el.testBtn.disabled = true;
-        el.testBtn.textContent = 'Testing…';
-        showTestResult('pending', 'Contacting the receiver at ' + formatAddress(parsed.config) + '…');
-
-        var cfg = parsed.config;
-
-        fetchJsonWithTimeout(healthUrl(cfg), 4000).then(function (response) {
-            if (!response.ok) {
-                if (response.status === 403) {
-                    throw new Error('forbidden');
-                }
-                throw new Error('http_' + response.status);
-            }
-            return response.json();
-        }).then(function (data) {
-            if (!data || data.ok !== true ||
-                (data.service !== 'media-remote-receiver' && data.service !== 'emby-launcher-remote')) {
-                throw new Error('not_receiver');
-            }
-            if (data.dryRun === true) {
-                showTestResult('error', 'Receiver reachable (v' + (data.version || '?') + '), but it is running in DRY-RUN mode. Keys will not reach Windows. Start it without --dry-run on the PC.');
-                return;
-            }
-            var targetLine = data.targetDetected === true ?
-                'Media playback is active on the PC.' :
-                'Launcher remote server is reachable.';
-            showTestResult('ok', 'Server reachable' + (data.version ? ' (v' + data.version + ')' : '') + '. ' + targetLine + ' Tap Connect with PIN to pair.');
-        }).catch(function (error) {
-            var message;
-            if (error && error.message === 'timeout') {
-                message = 'No response from ' + formatAddress(cfg) + '. Check the launcher and Wi-Fi.';
-            } else if (error && error.message === 'forbidden') {
-                message = 'The receiver refused this connection. Make sure the phone is on the same local network.';
-            } else if (error && error.message === 'not_receiver') {
-                message = 'That address answered, but it is not an Emby Remote server.';
-            } else {
-                message = 'Could not reach ' + formatAddress(cfg) + '. Check the PC address, port, and that Emby Remote is enabled.';
-            }
-            showTestResult('error', message);
-        }).then(function () {
-            if (state.formConnecting) return;
-            el.testBtn.disabled = false;
-            el.testBtn.textContent = 'Test connection';
-        });
     }
 
     // ---------------------------------------------------------------------
@@ -1493,9 +1710,16 @@
         } catch (e) { /* storage unavailable */ }
         state.emby = lib.createEmbySessionManager({
             native: adapter,
-            onChange: function () {
+            onChange: function (snapshot) {
                 if (state.library && state.libraryOpen) state.library.onSessionChanged();
                 renderLibrary();
+                if (snapshot && (snapshot.status === 'expired' || snapshot.status === 'invalid') &&
+                    !state.sheetOpen && state.config.embyServerUrl && !state.formConnecting) {
+                    openConnectionWizard({
+                        step: 3,
+                        message: snapshot.error || 'Your Emby session expired. Sign in again.'
+                    });
+                }
             }
         });
         state.library = lib.createLibraryController({
@@ -1633,9 +1857,22 @@
             sizeButtons[s].setAttribute('aria-pressed', sizeId === snap.size ? 'true' : 'false');
         }
 
+        // Sort selector (Name / Shuffle) and the conditional Shuffle button.
+        var sortMode = snap.sortMode === 'shuffle' ? 'shuffle' : 'name';
+        var sortButtons = document.querySelectorAll('#librarySortControl .sort-btn');
+        for (var sb = 0; sb < sortButtons.length; sb++) {
+            var sortId = sortButtons[sb].getAttribute('data-sort');
+            sortButtons[sb].classList.toggle('is-active', sortId === sortMode);
+            sortButtons[sb].setAttribute('aria-pressed', sortId === sortMode ? 'true' : 'false');
+        }
+
         // Toolbar + chips belong to the collection browser.
         var browsing = view === 'browse' && !!snap.selectedLibrary;
         if (el.libraryToolbar) el.libraryToolbar.hidden = !browsing || !active;
+        if (el.libraryShuffleBtn) {
+            el.libraryShuffleBtn.hidden = !browsing || !active || sortMode !== 'shuffle';
+            el.libraryShuffleBtn.disabled = snap.loading || snap.loadingMore;
+        }
         if (browsing) {
             el.libraryEyebrow.textContent = 'Emby Library';
             el.libraryTitle.textContent = snap.selectedLibrary.name || 'Library';
@@ -1795,7 +2032,12 @@
             if (el.libraryGridWrap) el.libraryGridWrap.hidden = true;
             if (el.libraryFooter) el.libraryFooter.hidden = true;
             var node = snap.path.length ? snap.path[snap.path.length - 1] : null;
-            showState({ title: 'Loading ' + ((node && node.name) || 'library') + '…', message: '', spinner: true });
+            var loadingName = (node && node.name) || 'library';
+            showState({
+                title: (snap.sortMode === 'shuffle' ? 'Shuffling ' : 'Loading ') + loadingName + '…',
+                message: '',
+                spinner: true
+            });
             return;
         }
         if (snap.error) {
@@ -1915,7 +2157,7 @@
         var lib = window.MediaRemoteLibrary;
         var kind = lib.libraryKind(snap.selectedLibrary);
         var pathKey = (snap.path || []).map(function (p) { return p.id; }).join('/');
-        var key = pathKey + '|' + snap.size;
+        var key = pathKey + '|' + snap.size + '|' + (snap.sortMode || 'name') + '|' + (snap.orderVersion || 0);
         if (state.libraryGridKey !== key) {
             el.libraryGrid.innerHTML = '';
             el.libraryGrid.scrollTop = 0;
@@ -2788,10 +3030,17 @@
     }
 
     function bindUi() {
-        el.settingsBtn.addEventListener('click', function () { openSheet(); });
+        el.settingsBtn.addEventListener('click', function () {
+            openConnectionWizard({ step: 1 });
+        });
         el.statusPill.addEventListener('click', function () {
-            if (state.wsState === 'connected' || state.authFailed || !state.config.host) {
-                openSheet();
+            if (state.authFailed) {
+                openConnectionWizard({
+                    step: state.config.embyServerUrl ? 3 : 1,
+                    message: state.authError
+                });
+            } else if (state.wsState === 'connected' || !state.config.host) {
+                openConnectionWizard({ step: 1 });
             } else {
                 reconnectNow();
             }
@@ -2801,22 +3050,34 @@
             if (event.target === el.sheetBackdrop) closeSheet();
         });
         el.connectForm.addEventListener('submit', onSubmitConnect);
-        el.legacyForm.addEventListener('submit', onSubmitLegacyConnect);
-        el.testBtn.addEventListener('click', testConnection);
-        if (el.discoverBtn) el.discoverBtn.addEventListener('click', requestDiscovery);
-        if (el.serverSelect) {
-            el.serverSelect.addEventListener('change', function () {
-                var index = Number(el.serverSelect.value);
-                if (state.discoveredServers[index]) {
-                    applyDiscoveredServer(state.discoveredServers[index]);
-                    hideTestResult();
-                    updateUI();
+        if (el.connStep1PrevBtn) el.connStep1PrevBtn.addEventListener('click', closeSheet);
+        if (el.connSkipBtn) el.connSkipBtn.addEventListener('click', function () {
+            hideTestResult();
+            showWizardStep(2);
+        });
+        if (el.connStep2PrevBtn) el.connStep2PrevBtn.addEventListener('click', function () {
+            showWizardStep(1);
+        });
+        if (el.manualConnectBtn) el.manualConnectBtn.addEventListener('click', onManualConnect);
+        if (el.manualServerInput) {
+            el.manualServerInput.addEventListener('keydown', function (event) {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    onManualConnect();
                 }
             });
+            el.manualServerInput.addEventListener('input', function () {
+                showConnError(el.manualServerError, '');
+            });
         }
+        if (el.connStep3PrevBtn) el.connStep3PrevBtn.addEventListener('click', function () {
+            if (state.formConnecting) return;
+            hideTestResult();
+            showWizardStep(state.wizardLoginBackStep === 2 ? 2 : 1);
+        });
         el.disconnectBtn.addEventListener('click', function () {
             disconnect(true);
-            closeSheet();
+            openConnectionWizard({ step: 1 });
         });
         el.targetRefresh.addEventListener('click', requestStatus);
         if (el.mouseModeBtn) el.mouseModeBtn.addEventListener('click', enterTouchpad);
@@ -2824,11 +3085,11 @@
         bindTouchpad();
         bindLibraryUi();
 
-        // Hide stale test feedback while editing any connection field.
-        [el.hostInput, el.portInput, el.pinInput, el.usernameInput, el.passwordInput].forEach(function (input) {
+        // Hide stale test feedback while editing login fields.
+        [el.usernameInput, el.passwordInput].forEach(function (input) {
             if (!input) return;
             input.addEventListener('input', function () {
-                if (!el.testResult.hidden) hideTestResult();
+                if (el.testResult && !el.testResult.hidden) hideTestResult();
             });
         });
 
@@ -2905,6 +3166,33 @@
                 renderLibrary();
             });
         }
+        if (el.librarySortControl) {
+            el.librarySortControl.addEventListener('click', function (event) {
+                var button = event.target && event.target.closest ? event.target.closest('[data-sort]') : null;
+                if (!button || !state.library) return;
+                var mode = button.getAttribute('data-sort') === 'shuffle' ? 'shuffle' : 'name';
+                if (state.library.getSortMode && state.library.getSortMode() === mode) return;
+                state.library.setSortMode(mode).then(function () {
+                    if (el.libraryGrid) el.libraryGrid.scrollTop = 0;
+                    renderLibrary();
+                });
+            });
+        }
+        if (el.libraryShuffleBtn) {
+            el.libraryShuffleBtn.addEventListener('click', function () {
+                if (!state.library) return;
+                var snap = state.library.getState();
+                if (snap.loading || snap.loadingMore) return;
+                var promise = state.library.shuffleAgain();
+                if (promise && typeof promise.then === 'function') {
+                    promise.then(function (changed) {
+                        if (!changed) return;
+                        if (el.libraryGrid) el.libraryGrid.scrollTop = 0;
+                        renderLibrary();
+                    });
+                }
+            });
+        }
         if (el.librarySignOutBtn) {
             el.librarySignOutBtn.addEventListener('click', function () {
                 if (!state.emby) return;
@@ -2920,7 +3208,7 @@
                     if (!state.emby) return;
                     state.emby.retry().then(function () { renderLibrary(); });
                 } else {
-                    openSheet(true);
+                    openConnectionWizard({ step: state.config.embyServerUrl ? 3 : 1 });
                     showToast('Sign in with your Emby account to restore library access.', 'info', 2400);
                 }
             });
@@ -3002,21 +3290,29 @@
         el.settingsSheet = document.getElementById('settingsSheet');
         el.closeSheetBtn = document.getElementById('closeSheetBtn');
         el.connectForm = document.getElementById('connectForm');
-        el.legacyForm = document.getElementById('legacyForm');
-        el.legacyConnectBtn = document.getElementById('legacyConnectBtn');
-        el.discoverBtn = document.getElementById('discoverBtn');
-        el.discoveryStatus = document.getElementById('discoveryStatus');
-        el.serverSelect = document.getElementById('serverSelect');
         el.usernameInput = document.getElementById('usernameInput');
         el.passwordInput = document.getElementById('passwordInput');
-        el.hostInput = document.getElementById('hostInput');
-        el.portInput = document.getElementById('portInput');
-        el.pinInput = document.getElementById('pinInput');
         el.testResult = document.getElementById('testResult');
-        el.testBtn = document.getElementById('testBtn');
         el.connectBtn = document.getElementById('connectBtn');
         el.disconnectBtn = document.getElementById('disconnectBtn');
         el.receiverMeta = document.getElementById('receiverMeta');
+        el.connEyebrow = document.getElementById('connEyebrow');
+        el.sheetTitle = document.getElementById('sheetTitle');
+        el.connStep1 = document.getElementById('connStep1');
+        el.connStep2 = document.getElementById('connStep2');
+        el.connStep3 = document.getElementById('connStep3');
+        el.embyDiscoveryStatus = document.getElementById('embyDiscoveryStatus');
+        el.embyServerList = document.getElementById('embyServerList');
+        el.connStep1Error = document.getElementById('connStep1Error');
+        el.connStep1PrevBtn = document.getElementById('connStep1PrevBtn');
+        el.connSkipBtn = document.getElementById('connSkipBtn');
+        el.manualServerInput = document.getElementById('manualServerInput');
+        el.manualServerError = document.getElementById('manualServerError');
+        el.connStep2PrevBtn = document.getElementById('connStep2PrevBtn');
+        el.manualConnectBtn = document.getElementById('manualConnectBtn');
+        el.connServerName = document.getElementById('connServerName');
+        el.connServerUrl = document.getElementById('connServerUrl');
+        el.connStep3PrevBtn = document.getElementById('connStep3PrevBtn');
         el.appShell = document.querySelector('.app-shell');
         el.playerSettingsBtn = document.getElementById('playerSettingsBtn');
         el.openLibraryBtn = document.getElementById('openLibraryBtn');
@@ -3030,6 +3326,8 @@
         el.libraryToolbar = document.getElementById('libraryToolbar');
         el.libraryChips = document.getElementById('libraryChips');
         el.librarySizeControl = document.getElementById('librarySizeControl');
+        el.librarySortControl = document.getElementById('librarySortControl');
+        el.libraryShuffleBtn = document.getElementById('libraryShuffleBtn');
         el.libraryCrumbs = document.getElementById('libraryCrumbs');
         el.libraryLibraries = document.getElementById('libraryLibraries');
         el.libraryEyebrow = document.getElementById('libraryEyebrow');
@@ -3063,12 +3361,15 @@
         updateUI();
         updateTouchpadStatus();
 
+        requestReceiverDiscovery();
         if (state.config.host && state.config.authMode === 'token' && state.config.token) {
             connect();
         } else if (state.config.host && state.config.authMode === 'pin') {
             connect();
+        } else if (state.config.embyServerUrl) {
+            openConnectionWizard({ step: 3 });
         } else {
-            openSheet();
+            openConnectionWizard({ step: 1 });
         }
     }
 

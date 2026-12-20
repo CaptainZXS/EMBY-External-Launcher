@@ -89,6 +89,52 @@ class MainActivity : Activity() {
             }.start()
         }
 
+        /**
+         * Emby LAN server discovery: broadcasts the documented UDP 7359 probe
+         * "who is EmbyServer?" and returns discovered servers through
+         * window.__onEmbyServerDiscovery(jsonString).
+         */
+        @JavascriptInterface
+        fun discoverEmbyServers() {
+            Thread {
+                val servers = discoverEmbyServerList()
+                val array = JSONArray()
+                for (item in servers) array.put(item)
+                val callbackPayload = JSONObject.quote(array.toString())
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.__onEmbyServerDiscovery && window.__onEmbyServerDiscovery($callbackPayload);",
+                        null
+                    )
+                }
+            }.start()
+        }
+
+        /**
+         * Validate an Emby server address with the real public API endpoint
+         * GET /System/Info/Public before account login. Result is delivered to
+         * window.__onEmbyProbe({id, ok, status, error?, server?}).
+         */
+        @JavascriptInterface
+        fun probeEmbyServer(url: String, callbackId: String) {
+            Thread {
+                val result = probeEmbyServerInternal(url)
+                val payload = JSONObject()
+                    .put("id", callbackId)
+                    .put("ok", result.ok)
+                    .put("status", result.status)
+                    .put("error", result.error)
+                if (result.server != null) payload.put("server", result.server)
+                val quoted = JSONObject.quote(payload.toString())
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.__onEmbyProbe && window.__onEmbyProbe($quoted);",
+                        null
+                    )
+                }
+            }.start()
+        }
+
         @JavascriptInterface
         fun getDeviceName(): String {
             val maker = Build.MANUFACTURER?.trim().orEmpty()
@@ -234,6 +280,178 @@ class MainActivity : Activity() {
             Triple(0, "", "TIMEOUT")
         } catch (_: Exception) {
             Triple(0, "", "NETWORK_ERROR")
+        } finally {
+            try { connection?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
+    private data class EmbyProbeResult(val ok: Boolean, val server: JSONObject?, val status: Int, val error: String)
+
+    private fun discoverEmbyServerList(): List<JSONObject> {
+        val results = mutableListOf<JSONObject>()
+        val port = 7359
+        val probe = "who is EmbyServer?".toByteArray(Charsets.UTF_8)
+        val targets = mutableSetOf<InetAddress>()
+        try { targets.add(InetAddress.getByName("255.255.255.255")) } catch (_: Exception) { }
+        val isEmulator = Build.FINGERPRINT.contains("generic", ignoreCase = true) ||
+            Build.MODEL.contains("sdk", ignoreCase = true) ||
+            Build.PRODUCT.contains("sdk", ignoreCase = true)
+        if (isEmulator) {
+            try { targets.add(InetAddress.getByName("10.0.2.2")) } catch (_: Exception) { }
+        }
+        try {
+            for (iface in Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!iface.isUp || iface.isLoopback) continue
+                for (address in iface.interfaceAddresses) {
+                    if (address.address !is Inet4Address) continue
+                    val broadcast = address.broadcast ?: continue
+                    if (broadcast is Inet4Address) targets.add(broadcast)
+                }
+            }
+        } catch (_: Exception) { }
+
+        val buffer = ByteArray(8192)
+        val seen = mutableSetOf<String>()
+        val socket = DatagramSocket()
+        try {
+            socket.broadcast = true
+            socket.soTimeout = 250
+            repeat(2) {
+                for (target in targets) {
+                    try {
+                        socket.send(DatagramPacket(probe, probe.size, target, port))
+                    } catch (_: Exception) { }
+                }
+                Thread.sleep(70)
+            }
+            val deadline = System.currentTimeMillis() + 1800
+            while (System.currentTimeMillis() < deadline) {
+                val packet = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(packet)
+                } catch (_: SocketTimeoutException) {
+                    continue
+                } catch (_: Exception) {
+                    break
+                }
+                val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                val obj = try { JSONObject(text) } catch (_: Exception) { continue }
+                val name = firstNonEmpty(obj, "Name", "name")
+                val id = firstNonEmpty(obj, "Id", "id")
+                val reported = firstNonEmpty(obj, "Address", "address")
+                val source = packet.address?.hostAddress ?: continue
+                if (name.isEmpty() && id.isEmpty()) continue
+                val url = buildEmbyEndpointUrl(reported, source)
+                val dedupe = id.ifEmpty { url }
+                if (!seen.add(dedupe)) continue
+                val portValue = try {
+                    val parsed = URL(url)
+                    if (parsed.port > 0) parsed.port else if (parsed.protocol == "https") 443 else 80
+                } catch (_: Exception) { 8096 }
+                val item = JSONObject()
+                    .put("id", dedupe)
+                    .put("name", name.ifEmpty { source })
+                    .put("url", url)
+                    .put("host", source)
+                    .put("port", portValue)
+                    .put("address", reported)
+                results.add(item)
+            }
+        } catch (_: Exception) {
+            // Discovery is best effort; manual connection remains available.
+        } finally {
+            try { socket.close() } catch (_: Exception) { }
+        }
+        return results
+    }
+
+    private fun firstNonEmpty(obj: JSONObject, vararg keys: String): String {
+        for (key in keys) {
+            try {
+                val value = obj.optString(key, "")
+                if (value.isNotEmpty()) return value
+            } catch (_: Exception) { }
+        }
+        return ""
+    }
+
+    private fun buildEmbyEndpointUrl(reportedAddress: String, sourceIp: String): String {
+        if (reportedAddress.isBlank()) return "http://$sourceIp:8096"
+        var value = reportedAddress.trim()
+        var scheme = "http"
+        if (value.startsWith("https://", ignoreCase = true)) {
+            scheme = "https"
+            value = value.substring(8)
+        } else if (value.startsWith("http://", ignoreCase = true)) {
+            value = value.substring(7)
+        }
+        val slash = value.indexOf('/')
+        if (slash >= 0) value = value.substring(0, slash)
+        var port = if (scheme == "https") 8920 else 8096
+        val lastColon = value.lastIndexOf(':')
+        if (lastColon > 0 && lastColon < value.length - 1) {
+            val parsedPort = value.substring(lastColon + 1).toIntOrNull()
+            if (parsedPort != null && parsedPort in 1..65535) {
+                port = parsedPort
+                if (parsedPort == 443 || parsedPort == 8920) scheme = "https"
+            }
+        }
+        return "$scheme://$sourceIp:$port"
+    }
+
+    private fun normalizeEmbyServerUrl(raw: String): String? {
+        var text = raw.trim()
+        if (text.isEmpty() || text.length > 320) return null
+        if (!text.startsWith("http://", ignoreCase = true) && !text.startsWith("https://", ignoreCase = true)) {
+            text = "http://$text"
+        }
+        return try {
+            val uri = Uri.parse(text)
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host ?: return null
+            if (host.isBlank()) return null
+            val port = if (uri.port > 0) ":${uri.port}" else ""
+            val path = (uri.path ?: "").trimEnd('/')
+            "$scheme://$host$port$path"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun probeEmbyServerInternal(rawUrl: String): EmbyProbeResult {
+        val baseUrl = normalizeEmbyServerUrl(rawUrl) ?: return EmbyProbeResult(false, null, 0, "INVALID_SERVER")
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL("$baseUrl/System/Info/Public")
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 8_000
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/json")
+            }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                return EmbyProbeResult(false, null, status, if (status == 404) "NOT_EMBY" else "HTTP_$status")
+            }
+            val bytes = connection.inputStream.use { readLimited(it, 128 * 1024) }
+                ?: return EmbyProbeResult(false, null, status, "NOT_EMBY")
+            val obj = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { null }
+                ?: return EmbyProbeResult(false, null, status, "NOT_EMBY")
+            val id = obj.optString("Id")
+            val name = obj.optString("ServerName").ifEmpty { obj.optString("Name") }
+            if (id.isBlank() || name.isBlank()) return EmbyProbeResult(false, null, status, "NOT_EMBY")
+            val server = JSONObject()
+                .put("id", id)
+                .put("name", name)
+                .put("version", obj.optString("Version"))
+                .put("url", baseUrl)
+            EmbyProbeResult(true, server, status, "")
+        } catch (_: SocketTimeoutException) {
+            EmbyProbeResult(false, null, 0, "TIMEOUT")
+        } catch (_: Exception) {
+            EmbyProbeResult(false, null, 0, "NETWORK_ERROR")
         } finally {
             try { connection?.disconnect() } catch (_: Exception) { }
         }

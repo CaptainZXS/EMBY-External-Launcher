@@ -1885,6 +1885,24 @@ try
     catch { /* checked below */ }
     Check("Remote Emby login returns the authenticated Emby session for secure Android library access",
         httpEmbySessionOk, goodRemoteAuth.Body);
+    var explicitServerAuth = RemoteHttp(remoteServer.Port, "POST", "/api/auth",
+        "{\"username\":\"alice\",\"password\":\"secret\",\"serverUrl\":\"" + remoteStubEmby.Url + "\"}");
+    var explicitServerAuthOk = false;
+    try
+    {
+        using var explicitDoc = JsonDocument.Parse(explicitServerAuth.Body);
+        explicitServerAuthOk = explicitServerAuth.Status == 200 &&
+            explicitDoc.RootElement.GetProperty("emby").GetProperty("serverUrl").GetString() == remoteStubEmby.Url &&
+            explicitDoc.RootElement.GetProperty("emby").GetProperty("accessToken").GetString() == StubEmbyServer.ValidToken;
+    }
+    catch { /* checked below */ }
+    Check("Remote Emby login accepts the selected Emby server address from the Android wizard",
+        explicitServerAuthOk, explicitServerAuth.Body);
+    var invalidServerAuth = RemoteHttp(remoteServer.Port, "POST", "/api/auth",
+        "{\"username\":\"alice\",\"password\":\"secret\",\"serverUrl\":\"not a valid url\"}");
+    Check("Remote Emby login rejects an invalid selected server address clearly",
+        invalidServerAuth.Status == 400 && invalidServerAuth.Body.Contains("INVALID_SERVER"),
+        invalidServerAuth.Body);
 
     var noAuthStatus = RemoteHttp(remoteServer.Port, "GET", "/api/status");
     Check("Remote status and command endpoints require token or PIN",

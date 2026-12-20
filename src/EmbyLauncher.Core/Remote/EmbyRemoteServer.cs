@@ -396,13 +396,14 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                 var username = GetString(root, "username") ?? string.Empty;
                 var password = GetString(root, "password") ?? string.Empty;
                 var deviceName = GetString(root, "deviceName") ?? GetString(root, "client") ?? "Android remote";
-                var auth = await _auth.AuthenticateAsync(username, password, ct).ConfigureAwait(false);
+                var selectedServerUrl = GetString(root, "serverUrl");
+                var auth = await _auth.AuthenticateAsync(username, password, ct, selectedServerUrl).ConfigureAwait(false);
                 if (!auth.Success)
                 {
                     RecordAuthFailure(remote);
                     var status = auth.Code == "EMBY_UNAVAILABLE" ? 503 :
                         auth.Code == "FORBIDDEN_USER" ? 403 :
-                        auth.Code == "EMBY_NOT_CONFIGURED" ? 503 : 401;
+                        auth.Code is "EMBY_NOT_CONFIGURED" or "INVALID_SERVER" ? (auth.Code == "INVALID_SERVER" ? 400 : 503) : 401;
                     await WriteJsonAsync(stream, status, new
                     {
                         ok = false,
@@ -1188,7 +1189,8 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
             return;
         }
 
-        var auth = await _auth.AuthenticateAsync(username, password, ct).ConfigureAwait(false);
+        var selectedServerUrl = GetString(root, "serverUrl");
+        var auth = await _auth.AuthenticateAsync(username, password, ct, selectedServerUrl).ConfigureAwait(false);
         if (!auth.Success)
         {
             RecordAuthFailure(client.Info.RemoteAddress);
@@ -1743,7 +1745,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     private static int HttpStatusForCode(string? code) => code switch
     {
         "QUEUE_BUSY" or "RATE_LIMITED" => 429,
-        "UNKNOWN_COMMAND" or "INVALID_COMMAND" or "BAD_REQUEST" => 400,
+        "UNKNOWN_COMMAND" or "INVALID_COMMAND" or "BAD_REQUEST" or "INVALID_SERVER" => 400,
         "AUTH_REQUIRED" or "AUTH_EXPIRED" => 401,
         "FORBIDDEN" or "FORBIDDEN_USER" => 403,
         "ITEM_NOT_FOUND" => 404,

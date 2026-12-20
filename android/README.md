@@ -2,6 +2,33 @@
 
 Android WebView remote and library browser for Emby External Launcher.
 
+## Connection wizard
+
+1. **Find your Emby server** — automatically broadcasts the real Emby LAN
+   discovery probe (`"who is EmbyServer?"`, UDP 7359) and lists discovered
+   servers. Previous / Skip are centered; tapping a server validates it with
+   `GET /System/Info/Public` and continues to login.
+2. **Manual address** — opened with Skip; enter `http://192.168.0.104:8096`
+   (host:port also accepted). The address is validated via the real Emby public
+   info endpoint before continuing.
+3. **Sign in** — username/password are authenticated against the selected Emby
+   server through the existing Windows receiver backend (`RemoteAuthService` +
+   official `EmbyApiClient`, now accepting the selected `serverUrl` over HTTP/WS
+   auth). The Windows Emby Remote receiver is discovered automatically in the
+   background (UDP 8765) to preserve remote-control features.
+4. **Persistent session** — selected server config and receiver token are saved
+   in localStorage; the Emby access token is stored only in Android Keystore
+   (`EmbySessionStore`). Restart reconnects with the saved token and validates
+   the Emby session without asking credentials; expired sessions open the login
+   step with a clear error; offline sessions retry on reconnect.
+
+## Launcher icon
+
+Debug and Release APKs use the root `Assets/Icon.png` artwork. `mipmap-*`
+`ic_launcher.png`, `ic_launcher_round.png` and adaptive `ic_launcher_foreground.png`
+are generated from that source file (unmodified); adaptive XML uses
+`@mipmap/ic_launcher_foreground` with a white background.
+
 ## Select from Library
 
 - The remote interface exposes **Select from Library** (kept separate from the
@@ -18,13 +45,23 @@ Android WebView remote and library browser for Emby External Launcher.
   existing username/password sign-in is stored only in native
   `EmbySessionStore` (Android Keystore AES-GCM) and reused through the native
   `embyRequest` bridge; it is never written to localStorage or logged.
+- **Sort / Shuffle:** the library toolbar has Name (default) and Shuffle sort
+  options. Selecting Shuffle fetches the entire current library/folder (all
+  pages), shuffles every item, pages the shuffled result in 60-item slices, and
+  displays a Shuffle button that generates a fresh random order of the complete
+  collection on every press. Works for Movies, TV Shows/Seasons/Episodes,
+  Music artists/albums/tracks and folders.
 - Tapping a playable video/audio item sends `playItem` to the Windows receiver,
   which launches the configured external player (PotPlayer recommended) or the
   in-app player. External Player settings (`playerSettings`/`setPlayerSettings`)
   show PotPlayer as recommended with the official https://potplayer.tv/ link,
   detection, manual path and enable toggle.
-- Logic tests: `node tests/RemoteLibraryTests/remote_library.test.js` (run from
-  the repo root).
+- Logic tests (run from the repo root):
+  - `node tests/RemoteLibraryTests/remote_library.test.js` (15 checks)
+  - `node tests/RemoteLibraryTests/connection_wizard.test.js` (5 behavioural checks of the real WebView scripts)
+- APK outputs: `android/app/build/outputs/apk/debug/app-debug.apk` and
+  `android/app/build/outputs/apk/release/app-release-unsigned.apk` (release is
+  unsigned as configured); copies in `artifacts/apk/`.
 
 ## Integration
 

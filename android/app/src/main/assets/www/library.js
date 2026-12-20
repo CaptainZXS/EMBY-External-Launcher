@@ -10,6 +10,8 @@
     'use strict';
 
     var PAGE_SIZE = 60;
+    var SHUFFLE_FETCH_LIMIT = 200;
+    var SORT_MODES = ['name', 'shuffle'];
     var MAX_COLUMNS = 2;
     var MAX_VISIBLE_ROWS = 2;
     var DEFAULT_SIZE = 'large';
@@ -44,6 +46,57 @@
         var id = String(size || '').toLowerCase().replace(/_/g, '-');
         if (id === 'extralarge' || id === 'extra large') id = 'extra-large';
         return ARTWORK_SIZES[id] ? id : DEFAULT_SIZE;
+    }
+
+    /** Normalize the manual Emby server address (accepts host[:port] or full http(s) URL). */
+    function normalizeManualServerUrl(input) {
+        var text = String(input == null ? '' : input).trim();
+        if (!text || text.length > 320 || /\s/.test(text)) return '';
+        if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) text = 'http://' + text;
+        try {
+            var parsed = new URL(text);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+            if (!parsed.hostname) return '';
+            var path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/+$/, '') : '';
+            return parsed.protocol + '//' + parsed.host + path;
+        } catch (e) {
+            return '';
+        }
+    }
+
+    /**
+     * Choose the Windows Emby Remote receiver for a selected Emby server:
+     * prefer a receiver on the same host, then the saved receiver, then the
+     * first discovered receiver, then same-host:8765 as a last-resort fallback.
+     */
+    function pickReceiverForServer(receivers, server, savedConfig) {
+        var list = Array.isArray(receivers) ? receivers.filter(function (r) {
+            return r && typeof r.host === 'string' && r.host;
+        }) : [];
+        var serverHost = '';
+        try { if (server && server.url) serverHost = new URL(server.url).hostname.toLowerCase(); }
+        catch (e) { serverHost = ''; }
+        if (serverHost) {
+            for (var i = 0; i < list.length; i++) {
+                if (String(list[i].host).toLowerCase() === serverHost) {
+                    return { host: list[i].host, port: Number(list[i].port) || 8765 };
+                }
+            }
+        }
+        if (savedConfig && savedConfig.host) {
+            for (var j = 0; j < list.length; j++) {
+                if (String(list[j].host) === savedConfig.host &&
+                    Number(list[j].port) === Number(savedConfig.port)) {
+                    return { host: list[j].host, port: Number(list[j].port) || 8765 };
+                }
+            }
+        }
+        if (list.length) return { host: list[0].host, port: Number(list[0].port) || 8765 };
+        if (savedConfig && savedConfig.host) {
+            return { host: savedConfig.host, port: Number(savedConfig.port) || 8765 };
+        }
+        if (serverHost) return { host: serverHost, port: 8765 };
+        return null;
     }
 
     function normalizeBaseUrl(url) {
@@ -322,6 +375,47 @@
             parts.push(formatDurationTicks(item.runTimeTicks));
         }
         return parts.join(' · ');
+    }
+
+    /**
+     * Fisher-Yates shuffle over the entire supplied collection. Returns a new
+     * array (input order untouched). When previousOrder is provided (the last
+     * shuffled arrangement), guarantees the new arrangement differs for any
+     * collection with more than one item, so each Shuffle press is fresh.
+     */
+    function shuffleItems(items, rng, previousOrder) {
+        var list = Array.isArray(items) ? items.slice() : [];
+        if (list.length <= 1) return list;
+        var random = typeof rng === 'function' ? rng : Math.random;
+        function randomUnit() {
+            var value = Number(random());
+            if (!isFinite(value)) value = 0;
+            return Math.max(0, Math.min(0.999999999, value));
+        }
+        for (var i = list.length - 1; i > 0; i--) {
+            var j = Math.floor(randomUnit() * (i + 1));
+            var tmp = list[i];
+            list[i] = list[j];
+            list[j] = tmp;
+        }
+        if (Array.isArray(previousOrder) && previousOrder.length === list.length) {
+            var same = true;
+            for (var k = 0; k < list.length; k++) {
+                if (list[k].id !== previousOrder[k]) { same = false; break; }
+            }
+            if (same) {
+                var swapAt = 0;
+                while (swapAt + 1 < list.length && list[swapAt].id === list[swapAt + 1].id) swapAt++;
+                if (swapAt + 1 < list.length) {
+                    var t = list[swapAt];
+                    list[swapAt] = list[swapAt + 1];
+                    list[swapAt + 1] = t;
+                } else {
+                    list.reverse();
+                }
+            }
+        }
+        return list;
     }
 
     function buildQueueIds(items, index, radius) {
@@ -742,7 +836,9 @@
         options = options || {};
         var session = options.session;
         var onChange = typeof options.onChange === 'function' ? options.onChange : function () { };
+        var random = typeof options.rng === 'function' ? options.rng : Math.random;
         var initialSize = normalizeSize(options.size);
+        var initialSort = options.sortMode === 'shuffle' ? 'shuffle' : 'name';
         var state = {
             view: 'libraries', // libraries | browse
             libraries: [],
@@ -755,8 +851,11 @@
             loading: false,
             loadingMore: false,
             error: null,
-            size: initialSize
+            size: initialSize,
+            sortMode: initialSort, // name | shuffle
+            orderVersion: 0
         };
+        var shuffledAll = null;
         var listGeneration = 0;
         var itemsGeneration = 0;
 
@@ -778,6 +877,8 @@
                 loadingMore: state.loadingMore,
                 error: state.error ? { code: state.error.code, message: state.error.message } : null,
                 size: state.size,
+                sortMode: state.sortMode,
+                orderVersion: state.orderVersion,
                 session: session.getSnapshot()
             };
         }
@@ -800,6 +901,7 @@
 
         function clearBrowseState() {
             itemsGeneration++;
+            shuffledAll = null;
             state.selectedLibrary = null;
             state.path = [];
             state.items = [];
@@ -845,6 +947,11 @@
         }
 
         async function loadItems(append) {
+            if (state.sortMode === 'shuffle') {
+                if (!append) await loadShuffledCollection(false);
+                return;
+            }
+            shuffledAll = null;
             var userId = activeUserId();
             if (!userId || state.view !== 'browse' || state.path.length === 0) return;
             var node = state.path[state.path.length - 1];
@@ -861,6 +968,7 @@
                 state.items = [];
                 state.total = 0;
                 state.hasMore = false;
+                state.orderVersion++;
             }
             notify();
             var startIndex = append ? state.items.length : 0;
@@ -906,6 +1014,121 @@
                 }
                 notify();
             }
+        }
+
+        /**
+         * Fetch the entire current collection (all server pages) then shuffle it
+         * and show the first PAGE_SIZE slice. Works for every Emby container
+         * type (Movies, TV Shows/Seasons/Episodes, Music artists/albums/tracks,
+         * folders) because it uses the same buildItemsPath hierarchy rules.
+         */
+        async function loadShuffledCollection(reshuffle) {
+            var userId = activeUserId();
+            if (!userId || state.view !== 'browse' || state.path.length === 0) return;
+            var node = state.path[state.path.length - 1];
+            var previousOrder = reshuffle && shuffledAll
+                ? shuffledAll.map(function (entry) { return entry.id; })
+                : null;
+            var gen = ++itemsGeneration;
+            state.loading = true;
+            state.loadingMore = false;
+            state.error = null;
+            state.items = [];
+            state.total = 0;
+            state.hasMore = false;
+            state.orderVersion++;
+            notify();
+            try {
+                var all = [];
+                var seen = {};
+                var startIndex = 0;
+                var expectedTotal = 0;
+                var pagesFetched = 0;
+                while (true) {
+                    if (gen !== itemsGeneration) return;
+                    var path = buildItemsPath({
+                        userId: userId,
+                        parentId: node.id,
+                        container: node,
+                        isLibraryRoot: node.isLibraryRoot === true,
+                        startIndex: startIndex,
+                        limit: SHUFFLE_FETCH_LIMIT
+                    });
+                    var body = await session.requestJson('GET', path, null);
+                    if (gen !== itemsGeneration) return;
+                    var page = normalizeItemsResponse(body);
+                    if (page.total > expectedTotal) expectedTotal = page.total;
+                    var added = 0;
+                    for (var i = 0; i < page.items.length; i++) {
+                        var entry = page.items[i];
+                        if (seen[entry.id]) continue;
+                        seen[entry.id] = true;
+                        all.push(entry);
+                        added++;
+                    }
+                    startIndex += page.items.length;
+                    pagesFetched++;
+                    if (page.items.length === 0 || added === 0) break;
+                    if (expectedTotal > 0 && startIndex >= expectedTotal) break;
+                    if (expectedTotal === 0 && page.items.length < SHUFFLE_FETCH_LIMIT) break;
+                    if (pagesFetched >= 10000) break;
+                }
+                if (gen !== itemsGeneration) return;
+                shuffledAll = shuffleItems(all, random, previousOrder);
+                state.total = shuffledAll.length;
+                state.items = shuffledAll.slice(0, PAGE_SIZE);
+                state.hasMore = state.items.length < state.total;
+                state.loading = false;
+                state.loadingMore = false;
+                state.error = null;
+                notify();
+            } catch (error) {
+                if (gen !== itemsGeneration) return;
+                shuffledAll = null;
+                state.loading = false;
+                state.loadingMore = false;
+                state.items = [];
+                state.total = 0;
+                state.hasMore = false;
+                if (error && (error.code === 'AUTH_EXPIRED' || error.code === 'AUTH_REQUIRED')) {
+                    state.error = null;
+                } else {
+                    state.error = friendlyError(error, 'Could not load the full library for shuffle.');
+                }
+                notify();
+            }
+        }
+
+        async function setSortMode(mode) {
+            var normalized = mode === 'shuffle' ? 'shuffle' : 'name';
+            if (state.sortMode === normalized) return state.sortMode;
+            state.sortMode = normalized;
+            shuffledAll = null;
+            if (state.view === 'browse' && state.path.length) {
+                await loadItems(false);
+            } else {
+                notify();
+            }
+            return state.sortMode;
+        }
+
+        /** Reorder the complete stored collection into a fresh random arrangement. */
+        async function shuffleAgain() {
+            if (state.sortMode !== 'shuffle' || state.view !== 'browse' || state.loading || state.loadingMore) return false;
+            if (!shuffledAll) {
+                if (state.path.length) { await loadShuffledCollection(false); return true; }
+                return false;
+            }
+            if (shuffledAll.length === 0) return false;
+            var previousOrder = shuffledAll.map(function (entry) { return entry.id; });
+            shuffledAll = shuffleItems(shuffledAll, random, previousOrder);
+            state.items = shuffledAll.slice(0, PAGE_SIZE);
+            state.total = shuffledAll.length;
+            state.hasMore = state.items.length < state.total;
+            state.error = null;
+            state.orderVersion++;
+            notify();
+            return true;
         }
 
         async function selectLibrary(libraryOrId) {
@@ -960,6 +1183,19 @@
 
         async function loadMore() {
             if (state.view !== 'browse' || state.loading || state.loadingMore || !state.hasMore) return;
+            if (state.sortMode === 'shuffle') {
+                if (!shuffledAll) return;
+                var next = shuffledAll.slice(state.items.length, state.items.length + PAGE_SIZE);
+                if (next.length === 0) {
+                    state.hasMore = false;
+                    notify();
+                    return;
+                }
+                state.items = state.items.concat(next);
+                state.hasMore = state.items.length < state.total && state.items.length < shuffledAll.length;
+                notify();
+                return;
+            }
             await loadItems(true);
         }
 
@@ -1046,15 +1282,20 @@
             retry: retry,
             goBack: goBack,
             setSize: setSize,
+            setSortMode: setSortMode,
+            shuffleAgain: shuffleAgain,
             onSessionChanged: onSessionChanged,
             forceRefresh: forceRefresh,
             getState: getState,
-            getSize: function () { return state.size; }
+            getSize: function () { return state.size; },
+            getSortMode: function () { return state.sortMode; }
         };
     }
 
     var api = {
         PAGE_SIZE: PAGE_SIZE,
+        SHUFFLE_FETCH_LIMIT: SHUFFLE_FETCH_LIMIT,
+        SORT_MODES: SORT_MODES,
         MAX_COLUMNS: MAX_COLUMNS,
         MAX_VISIBLE_ROWS: MAX_VISIBLE_ROWS,
         DEFAULT_SIZE: DEFAULT_SIZE,
@@ -1064,6 +1305,8 @@
         FIELDS: FIELDS,
         clamp: clamp,
         normalizeSize: normalizeSize,
+        normalizeManualServerUrl: normalizeManualServerUrl,
+        pickReceiverForServer: pickReceiverForServer,
         normalizeBaseUrl: normalizeBaseUrl,
         buildLibrariesPath: buildLibrariesPath,
         buildUserPath: buildUserPath,
@@ -1080,6 +1323,7 @@
         getContainerAspect: getContainerAspect,
         itemMetaLine: itemMetaLine,
         formatDurationTicks: formatDurationTicks,
+        shuffleItems: shuffleItems,
         buildQueueIds: buildQueueIds,
         computeGridMetrics: computeGridMetrics,
         normalizePlayerConfiguration: normalizePlayerConfiguration,

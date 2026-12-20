@@ -25,10 +25,11 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
   0 errors (2026-12-21); `dotnet publish src\EmbyLauncher.App\EmbyLauncher.App.csproj -c Debug`
   produced `artifacts\debug\EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` inspected and
   points to that Debug executable (not launched for this task per instruction).
-- Latest test status: default `279 passed, 0 failed` (2026-12-21; includes PotPlayer/remote
-  player settings/library play/PiP layout checks) + Android Node suite `12 passed, 0 failed`
-  (`node tests/RemoteLibraryTests/remote_library.test.js`); Android `gradle assembleDebug`
-  succeeded and produced a fresh APK. Earlier recorded live suites:
+- Latest test status: default `281 passed, 0 failed` (2026-12-21; includes PotPlayer/remote
+  player settings/library play/PiP layout/selected-server auth checks) + Android Node suites
+  `20 passed, 0 failed` (`remote_library.test.js`, includes Shuffle tests) and `5 passed, 0 failed`
+  (`connection_wizard.test.js`); Android `gradle assembleDebug assembleRelease` both succeeded,
+  icons verified in both APKs. Earlier recorded live suites:
   `EMBY_TEST_SAVED_PROFILE=1` `193 passed, 0 failed`; with `EMBY_TEST_INTERNAL_PLAYBACK=1`
   `181 passed, 0 failed`. Live UI checks from earlier tasks were performed against local
   Emby Server DESKTOP-HC6OTTK 4.10.3.0, a clean local Emby-protocol Library test server,
@@ -483,6 +484,18 @@ playback and live UI controls); listed unverified items remain.
 - Legacy pairing PIN/manual connection remains for backward compatibility.
 
 **Final Status:** IMPLEMENTED / VERIFIED (code-level automated tests, XAML/WPF smoke, Windows Debug publish, Android Debug APK build); native live input/device gestures unverified by design/instruction.
+
+### Development Entry - 2026-12-21 - Media Remote Library Shuffle
+
+- Added **Shuffle** sort option to the Android library toolbar with a conditional glass **Shuffle** button. `library.js` fetches the full current Emby container across pages (Limit=200, deduped), Fisher-Yates shuffles the entire collection, paginates client-side in 60-item slices, and guarantees a fresh arrangement on every Shuffle press (`shuffleItems`, `shuffleAgain`, `orderVersion`). Restores normal server-sorted pagination when Name is selected; supports Movies, TV Shows/Seasons/Episodes, Music artists/albums/tracks and folders; handles multi-page failure/expiry/retry.
+- **Verification:** Node `remote_library.test.js` `20 passed, 0 failed` (5 new shuffle checks including full-collection/multi-type/error tests); `connection_wizard.test.js` `5 passed, 0 failed`; .NET tests `281 passed, 0 failed`; Gradle Debug + Release APK builds successful and icons verified ALL MATCH; Windows Debug/Release builds 0 warnings/0 errors, Release EXE published and icon verified.
+
+### Development Entry - 2026-12-21 - Android Icon Fix & Simplified Emby Connection Wizard
+
+- **Icons:** Android `mipmap-*` launcher/round/adaptive-foreground PNGs regenerated from root `Assets/Icon.png` (unmodified); adaptive XML references `@mipmap/ic_launcher_foreground`; both Debug and Release APK icons verified via `aapt2` resource mapping + pixel comparison (MATCH) and badging.
+- **Connection wizard:** Step 1 real Emby UDP 7359 discovery with selectable server list and centered Previous/Skip; Step 2 manual server address (`http://192.168.0.104:8096`) validated via real `GET /System/Info/Public`; Step 3 username/password authenticated against selected Emby server through existing receiver `RemoteAuthService`/official Emby client (optional `serverUrl` added to HTTP + WS auth); Step 4 persisted receiver/server config + Keystore secure Emby token, auto-restore/no repeated credentials, expired-session Step 3 re-login, offline retry, explicit disconnect reset. Background receiver UDP 8765 discovery preserved for remote control; server-side PIN compatibility preserved, old Android legacy PIN UI removed.
+- **Tests/builds:** `dotnet build` 0 warnings/0 errors; default .NET tests `281 passed, 0 failed`; Node `remote_library.test.js` `15 passed, 0 failed`; Node `connection_wizard.test.js` `5 passed, 0 failed`; Gradle `assembleDebug assembleRelease` BUILD SUCCESSFUL; `EmbyRemote-debug.apk` and `EmbyRemote-release-unsigned.apk` copied to `artifacts/apk/`; icon verification ALL MATCH for both APKs.
+- **Unverified:** no physical Android device/emulator or live Emby server LAN test; Release APK unsigned as configured.
 
 ### Development Entry â€” 2026-12-21 â€” Media Remote Library Browsing, PotPlayer Integration, Picture-in-Picture & Glassomorphism
 

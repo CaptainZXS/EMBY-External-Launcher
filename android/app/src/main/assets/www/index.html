@@ -128,6 +128,12 @@
         <path d="M9.5 20h5M12 17v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         <path d="M10 8.2v5l4.4-2.5L10 8.2Z" fill="currentColor"/>
     </symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24">
+        <path d="M4 7h3.1c2.1 0 4 1.1 5 3l1.8 3c1 1.9 2.9 3 5 3H20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+        <path d="M17 11.5l3 4.5-3 3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M4 17h3.1c2.1 0 4-1.1 5-3l1.8-3c1-1.9 2.9-3 5-3H20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+        <path d="M17 4.5l3 4.5-3 3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
 
 <div class="app-shell">
     <header class="topbar">
@@ -341,14 +347,27 @@
 
         <div id="libraryToolbar" class="library-toolbar" hidden>
             <div id="libraryChips" class="library-chips" role="tablist" aria-label="Emby libraries"></div>
-            <div class="library-size-row">
-                <span class="library-size-label">Artwork size</span>
-                <div id="librarySizeControl" class="size-segmented" role="group" aria-label="Artwork size">
-                    <button type="button" class="size-btn" data-size="medium">Medium</button>
-                    <button type="button" class="size-btn" data-size="large">Large</button>
-                    <button type="button" class="size-btn" data-size="extra-large">Extra Large</button>
+            <div class="library-filter-row">
+                <div class="library-sort-row">
+                    <span class="library-size-label">Sort</span>
+                    <div id="librarySortControl" class="size-segmented" role="group" aria-label="Sort library">
+                        <button type="button" class="size-btn sort-btn is-active" data-sort="name" aria-pressed="true">Name</button>
+                        <button type="button" class="size-btn sort-btn" data-sort="shuffle" aria-pressed="false">Shuffle</button>
+                    </div>
+                </div>
+                <div class="library-size-row">
+                    <span class="library-size-label">Artwork size</span>
+                    <div id="librarySizeControl" class="size-segmented" role="group" aria-label="Artwork size">
+                        <button type="button" class="size-btn" data-size="medium">Medium</button>
+                        <button type="button" class="size-btn" data-size="large">Large</button>
+                        <button type="button" class="size-btn" data-size="extra-large">Extra Large</button>
+                    </div>
                 </div>
             </div>
+            <button id="libraryShuffleBtn" class="shuffle-btn" type="button" hidden>
+                <svg class="icon"><use href="#i-shuffle"></use></svg>
+                <span>Shuffle</span>
+            </button>
         </div>
 
         <nav id="libraryCrumbs" class="library-crumbs" aria-label="Library location" hidden></nav>
@@ -404,79 +423,69 @@
 </div>
 
 <div id="sheetBackdrop" class="sheet-backdrop" hidden>
-    <section id="settingsSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <section id="settingsSheet" class="sheet conn-sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
         <div class="sheet-handle" aria-hidden="true"></div>
         <header class="sheet-head">
             <div>
-                <span class="eyebrow">Connection</span>
-                <h2 id="sheetTitle">Connect to your PC</h2>
+                <span class="eyebrow" id="connEyebrow">Step 1 of 3</span>
+                <h2 id="sheetTitle">Find your Emby server</h2>
             </div>
-            <button id="closeSheetBtn" class="icon-btn" type="button" aria-label="Close connection settings">
+            <button id="closeSheetBtn" class="icon-btn" type="button" aria-label="Close connection">
                 <svg class="icon"><use href="#i-close"></use></svg>
             </button>
         </header>
 
-        <p class="sheet-copy">Start Emby External Launcher on your Windows PC with <strong>Emby Remote</strong> enabled. This app finds your PC on the same Wi-Fi and connects with your Emby account.</p>
-
-        <div class="discovery-box">
-            <div class="discovery-head">
-                <span>Windows PC</span>
-                <button id="discoverBtn" class="mini-btn" type="button">Scan again</button>
+        <section id="connStep1" class="conn-step" data-step="1">
+            <div id="embyDiscoveryStatus" class="conn-status" data-state="searching" role="status">Searching for Emby servers on your network…</div>
+            <div id="embyServerList" class="conn-server-list" role="list" aria-label="Discovered Emby servers"></div>
+            <div id="connStep1Error" class="conn-error" role="alert" hidden></div>
+            <div class="conn-actions conn-actions-centered">
+                <button id="connStep1PrevBtn" class="btn btn-secondary" type="button">Previous</button>
+                <button id="connSkipBtn" class="btn btn-secondary" type="button">Skip</button>
             </div>
-            <div id="discoveryStatus" class="discovery-status" data-state="searching">Searching for your PC on this Wi-Fi…</div>
-            <select id="serverSelect" class="server-select" aria-label="Discovered Windows PC" hidden></select>
-        </div>
+        </section>
 
-        <form id="connectForm" novalidate autocomplete="off">
-            <label class="field">
-                <span>Emby username</span>
-                <input id="usernameInput" name="username" type="text" placeholder="Emby account"
-                       autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="128" required>
+        <section id="connStep2" class="conn-step" data-step="2" hidden>
+            <label class="field conn-address-field">
+                <input id="manualServerInput" name="serverUrl" class="conn-server-input" type="url" inputmode="url"
+                       placeholder="http://192.168.0.104:8096" autocapitalize="off" autocorrect="off"
+                       spellcheck="false" maxlength="300" aria-label="Emby server address">
             </label>
-            <label class="field">
-                <span>Emby password</span>
-                <input id="passwordInput" name="password" type="password" placeholder="Password"
-                       maxlength="256" autocomplete="current-password">
-            </label>
-            <p class="field-help" id="connectHelp">Use the same Emby account configured in Emby External Launcher on your PC. The password is never saved on the phone; an authenticated Emby session token is stored securely on this device for library browsing.</p>
-
-            <div id="testResult" class="test-result" role="status" aria-live="polite" hidden></div>
-
-            <div class="sheet-actions">
-                <button id="connectBtn" class="btn btn-primary" type="submit">Sign in &amp; connect</button>
+            <div id="manualServerError" class="conn-error" role="alert" hidden></div>
+            <div class="conn-actions conn-actions-centered">
+                <button id="connStep2PrevBtn" class="btn btn-secondary" type="button">Previous</button>
+                <button id="manualConnectBtn" class="btn btn-primary" type="button">Connect</button>
             </div>
-        </form>
+        </section>
 
-        <details id="legacyBox" class="legacy-box">
-            <summary>Manual / legacy receiver connection (PIN)</summary>
-            <form id="legacyForm" novalidate autocomplete="off">
-                <div class="field-row">
-                    <label class="field field-host">
-                        <span>PC address</span>
-                        <input id="hostInput" name="host" type="text" inputmode="url" placeholder="192.168.0.110"
-                               autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="253">
-                    </label>
-                    <label class="field field-port">
-                        <span>Port</span>
-                        <input id="portInput" name="port" type="number" inputmode="numeric" placeholder="8765"
-                               min="1" max="65535" step="1" value="8765">
-                    </label>
-                </div>
+        <section id="connStep3" class="conn-step" data-step="3" hidden>
+            <div class="conn-server-chip">
+                <span class="conn-server-chip-dot" aria-hidden="true"></span>
+                <span class="conn-server-chip-copy">
+                    <strong id="connServerName">Emby server</strong>
+                    <span id="connServerUrl"></span>
+                </span>
+            </div>
+            <form id="connectForm" novalidate autocomplete="off">
                 <label class="field">
-                    <span>Pairing PIN</span>
-                    <input id="pinInput" name="pin" type="password" inputmode="numeric" placeholder="1234"
-                           maxlength="64" autocomplete="off" spellcheck="false">
+                    <span>Emby username</span>
+                    <input id="usernameInput" name="username" type="text" placeholder="Emby account"
+                           autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="128" required>
                 </label>
-                <p class="field-help">For older/manual clients only. The default legacy PIN is <strong>1234</strong> and is shown on the Emby Remote page on your PC.</p>
-
-                <div class="sheet-actions">
-                    <button id="testBtn" class="btn btn-secondary" type="button">Test connection</button>
-                    <button id="legacyConnectBtn" class="btn btn-secondary" type="submit">Connect with PIN</button>
+                <label class="field">
+                    <span>Emby password</span>
+                    <input id="passwordInput" name="password" type="password" placeholder="Password"
+                           maxlength="256" autocomplete="current-password">
+                </label>
+                <div id="testResult" class="test-result" role="status" aria-live="polite" hidden></div>
+                <div class="conn-actions conn-actions-centered">
+                    <button id="connStep3PrevBtn" class="btn btn-secondary" type="button">Previous</button>
+                    <button id="connectBtn" class="btn btn-primary" type="submit">Sign in</button>
                 </div>
             </form>
-        </details>
+        </section>
 
-        <div class="sheet-foot">
+        <div class="sheet-foot conn-foot">
             <button id="disconnectBtn" class="text-btn" type="button">Disconnect</button>
             <span id="receiverMeta" class="receiver-meta"></span>
         </div>
