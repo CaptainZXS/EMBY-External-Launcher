@@ -39,7 +39,7 @@ public sealed class RelayCommand : ICommand
     public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 }
 
-public enum AppPage { Setup, Dashboard, Libraries, Details, Server, Players, Diagnostics }
+public enum AppPage { Setup, Dashboard, Libraries, Details, Search, Server, Players, Diagnostics, Settings }
 
 public sealed class MainViewModel : ObservableObject
 {
@@ -50,6 +50,10 @@ public sealed class MainViewModel : ObservableObject
     private string _pageTitle = "Setup";
     private string _statusText = "Not connected";
     private bool _isConnected;
+    private AppPage _currentPage = AppPage.Setup;
+    private string _toastText = string.Empty;
+    private bool _isToastVisible;
+    private readonly System.Windows.Threading.DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(4) };
 
     public AppLogger Logger => _logger;
     public SettingsManager Settings => _settings;
@@ -59,9 +63,11 @@ public sealed class MainViewModel : ObservableObject
     public DashboardViewModel Dashboard { get; }
     public LibraryViewModel Library { get; }
     public DetailsViewModel Details { get; }
+    public SearchViewModel Search { get; }
     public ServerViewModel Server { get; }
     public PlayersViewModel Players { get; }
     public DiagnosticsViewModel Diagnostics { get; }
+    public SettingsViewModel SettingsVm { get; }
 
     public object? CurrentView
     {
@@ -97,18 +103,56 @@ public sealed class MainViewModel : ObservableObject
 
     public bool CanBrowse => IsConnected;
 
+    public bool IsHomeActive => _currentPage == AppPage.Dashboard;
+    public bool IsLibrariesActive => _currentPage is AppPage.Libraries or AppPage.Details;
+    public bool IsSearchActive => _currentPage == AppPage.Search;
+    public bool IsSettingsActive => _currentPage == AppPage.Settings;
+    public bool IsConnectionActive => _currentPage == AppPage.Setup;
+    public bool IsPlayersActive => _currentPage == AppPage.Players;
+    public bool IsDiagnosticsActive => _currentPage == AppPage.Diagnostics;
+    public bool IsServerActive => _currentPage == AppPage.Server;
+
+    public string ToastText { get => _toastText; private set => Set(ref _toastText, value); }
+    public bool IsToastVisible { get => _isToastVisible; private set => Set(ref _isToastVisible, value); }
+
+    /// <summary>Shows a short in-app notification; gated by the notification preferences at the call site.</summary>
+    public void ShowToast(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        RunOnUi(() =>
+        {
+            ToastText = message;
+            IsToastVisible = true;
+            _toastTimer.Stop();
+            _toastTimer.Start();
+        });
+    }
+
+    /// <summary>
+    /// Connection events can be raised from worker threads; bound WPF state
+    /// must only change on the dispatcher thread.
+    /// </summary>
+    private static void RunOnUi(Action action)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) action();
+        else dispatcher.BeginInvoke(action);
+    }
+
     public ICommand NavigateSetupCommand { get; }
     public RelayCommand NavigateDashboardCommand { get; }
     public RelayCommand NavigateLibrariesCommand { get; }
     public ICommand NavigateServerCommand { get; }
     public ICommand NavigatePlayersCommand { get; }
     public ICommand NavigateDiagnosticsCommand { get; }
+    public ICommand NavigateSettingsCommand { get; }
+    public RelayCommand NavigateSearchCommand { get; }
     public ICommand DisconnectCommand { get; }
 
     public MainViewModel(AppLogger logger, SettingsManager settings, ConnectionManager connection,
         Views.SetupView setupView, Views.DashboardView dashboardView, Views.LibraryView libraryView,
         Views.DetailsView detailsView, Views.ServerView serverView, Views.PlayersView playersView,
-        Views.DiagnosticsView diagnosticsView)
+        Views.DiagnosticsView diagnosticsView, Views.SettingsView settingsView, Views.SearchView searchView)
     {
         _logger = logger;
         _settings = settings;
@@ -118,17 +162,21 @@ public sealed class MainViewModel : ObservableObject
         Dashboard = new DashboardViewModel(this);
         Library = new LibraryViewModel(this);
         Details = new DetailsViewModel(this);
+        Search = new SearchViewModel(this);
         Server = new ServerViewModel(this);
         Players = new PlayersViewModel(this);
         Diagnostics = new DiagnosticsViewModel(this);
+        SettingsVm = new SettingsViewModel(this);
 
         setupView.DataContext = Setup;
         dashboardView.DataContext = Dashboard;
         libraryView.DataContext = Library;
         detailsView.DataContext = Details;
+        searchView.DataContext = Search;
         serverView.DataContext = Server;
         playersView.DataContext = Players;
         diagnosticsView.DataContext = Diagnostics;
+        settingsView.DataContext = SettingsVm;
 
         NavigateSetupCommand = new RelayCommand(_ => Navigate(AppPage.Setup));
         NavigateDashboardCommand = new RelayCommand(_ => Navigate(AppPage.Dashboard), _ => IsConnected);
@@ -136,12 +184,38 @@ public sealed class MainViewModel : ObservableObject
         NavigateServerCommand = new RelayCommand(_ => Navigate(AppPage.Server), _ => IsConnected);
         NavigatePlayersCommand = new RelayCommand(_ => Navigate(AppPage.Players));
         NavigateDiagnosticsCommand = new RelayCommand(_ => Navigate(AppPage.Diagnostics));
+        NavigateSettingsCommand = new RelayCommand(_ => Navigate(AppPage.Settings));
+        NavigateSearchCommand = new RelayCommand(_ => Navigate(AppPage.Search), _ => IsConnected);
         DisconnectCommand = new RelayCommand(async _ => await DisconnectAsync());
 
         connection.StatusChanged += (_, text) =>
         {
             StatusText = text;
             IsConnected = connection.IsConnected;
+            if (text.StartsWith("Playback:", StringComparison.Ordinal) &&
+                _settings.Current.Notifications.PlaybackNotifications)
+                ShowToast(text);
+        };
+        connection.StateChanged += (_, state) =>
+        {
+            if (!_settings.Current.Notifications.ConnectionNotifications) return;
+            var message = state switch
+            {
+                ConnectionStatus.Connected => "Connected to " + (connection.ServerInfo?.ServerName
+                    ?? connection.Profile?.ServerName ?? "server"),
+                ConnectionStatus.Disconnected => "Disconnected from the server",
+                ConnectionStatus.AuthenticationRequired => "Sign in again to continue",
+                ConnectionStatus.InvalidCredentials => "The server rejected the credential",
+                ConnectionStatus.ServerUnreachable => "The server is unreachable",
+                ConnectionStatus.ConnectionError => "Connection error",
+                _ => null
+            };
+            if (message is not null) ShowToast(message);
+        };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            IsToastVisible = false;
         };
 
         Navigate(AppPage.Setup);
@@ -161,23 +235,47 @@ public sealed class MainViewModel : ObservableObject
                 _ = Library.LoadAsync();
                 break;
             case AppPage.Details: CurrentView = GetView<Views.DetailsView>(); break;
+            case AppPage.Search: CurrentView = GetView<Views.SearchView>(); break;
             case AppPage.Server:
                 CurrentView = GetView<Views.ServerView>();
                 Server.Refresh();
                 break;
             case AppPage.Players: CurrentView = GetView<Views.PlayersView>(); break;
             case AppPage.Diagnostics: CurrentView = GetView<Views.DiagnosticsView>(); break;
+            case AppPage.Settings:
+                CurrentView = GetView<Views.SettingsView>();
+                _ = SettingsVm.LoadSectionAsync(SettingsVm.SelectedSectionKey);
+                break;
         }
         PageTitle = page switch
         {
             AppPage.Setup => "Connect to server",
-            AppPage.Dashboard => "Dashboard",
-            AppPage.Libraries => "Library",
+            AppPage.Dashboard => "Home",
+            AppPage.Libraries => "Libraries",
             AppPage.Details => "Details",
+            AppPage.Search => "Search",
             AppPage.Server => "Server information",
             AppPage.Players => "Player settings",
+            AppPage.Settings => "Settings",
             _ => "Diagnostics"
         };
+
+        _currentPage = page;
+        foreach (var name in new[]
+                 {
+                     nameof(IsHomeActive), nameof(IsLibrariesActive), nameof(IsSearchActive),
+                     nameof(IsSettingsActive), nameof(IsConnectionActive), nameof(IsPlayersActive),
+                     nameof(IsDiagnosticsActive), nameof(IsServerActive)
+                 })
+            OnPropertyChanged(name);
+
+        if (_settings.Current.Display.AnimationsEnabled &&
+            CurrentView is System.Windows.UIElement element)
+        {
+            element.Opacity = 0;
+            element.BeginAnimation(System.Windows.UIElement.OpacityProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+        }
     }
 
     private T GetView<T>() where T : class
@@ -198,7 +296,14 @@ public sealed class MainViewModel : ObservableObject
         IsConnected = _connection.IsConnected;
         StatusText = "Connected";
         await Dashboard.LoadAsync();
-        Navigate(AppPage.Dashboard);
+        var landing = _settings.Current.General.DefaultLandingPage;
+        Navigate(landing switch
+        {
+            "Libraries" => AppPage.Libraries,
+            "Search" => AppPage.Search,
+            "Settings" => AppPage.Settings,
+            _ => AppPage.Dashboard
+        });
     }
 
     private async Task DisconnectAsync()

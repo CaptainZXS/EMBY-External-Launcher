@@ -1,0 +1,19 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Brush overrides loaded on top of DarkTheme when the user selects a
+         light appearance. Styles stay identical; only the palette changes. -->
+    <SolidColorBrush x:Key="WindowBrush" Color="#FFF4F7FB"/>
+    <SolidColorBrush x:Key="SidebarBrush" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="PanelBrush" Color="#FFF1F5FA"/>
+    <SolidColorBrush x:Key="CardBrush" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="CardHoverBrush" Color="#FFEAF1F9"/>
+    <SolidColorBrush x:Key="BorderBrushKey" Color="#FFD7E0EA"/>
+    <SolidColorBrush x:Key="TextBrush" Color="#FF1B2430"/>
+    <SolidColorBrush x:Key="MutedBrush" Color="#FF5B6B7C"/>
+    <SolidColorBrush x:Key="AccentBrush" Color="#FF2F7BE8"/>
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF1F66C9"/>
+    <SolidColorBrush x:Key="Accent2Brush" Color="#FF7C4DD6"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="#FF1E8E3E"/>
+    <SolidColorBrush x:Key="ErrorBrush" Color="#FFC62828"/>
+    <SolidColorBrush x:Key="InputBrush" Color="#FFFFFFFF"/>
+</ResourceDictionary>

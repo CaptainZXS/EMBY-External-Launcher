@@ -199,6 +199,116 @@ if (serverReachable)
     Check("Official client retrieves public server info",
         connection.Success && !string.IsNullOrWhiteSpace(connection.Info?.ServerName), connection.Error);
 
+    // Opt-in: exercise the real data pipeline with the credential the desktop
+    // app has already stored on this machine (DPAPI, same user). Nothing
+    // secret is printed; only counts and names are shown.
+    if (Environment.GetEnvironmentVariable("EMBY_TEST_SAVED_PROFILE") == "1")
+    {
+        Console.WriteLine();
+        Console.WriteLine("== Live data pipeline (saved desktop profile) ==");
+        var appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Emby External Launcher");
+        var pipelineLogDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "saved-profile");
+        var pipelineLogger = new AppLogger(pipelineLogDir);
+        var pipelineSettings = new SettingsManager(pipelineLogger, appData);
+        var pipelineProfile = pipelineSettings.ActiveProfile ?? pipelineSettings.Current.Profiles.FirstOrDefault();
+        var pipelineBundle = pipelineProfile is null ? null : pipelineSettings.LoadCredentials(pipelineProfile.Id);
+        var pipelineSecret = pipelineBundle?.ApiKey ?? pipelineBundle?.AccessToken;
+
+        if (pipelineProfile is not null && !string.IsNullOrWhiteSpace(pipelineSecret))
+        {
+            using var live = new EmbyApiClient(testUrl, "tests-device", pipelineLogger, 20);
+            var pipelineAuth = pipelineBundle!.ApiKey is not null
+                ? live.AuthenticateApiKeyAsync(pipelineBundle.ApiKey, pipelineProfile.UserId).GetAwaiter().GetResult()
+                : live.AuthenticateTokenAsync(pipelineBundle.AccessToken!, pipelineProfile.UserId).GetAwaiter().GetResult();
+
+            Check("Saved profile authenticates against the live server", pipelineAuth.Success, pipelineAuth.Error);
+            if (pipelineAuth.Success)
+            {
+                Check("Saved profile resolves a user context",
+                    !string.IsNullOrWhiteSpace(pipelineAuth.UserId),
+                    $"users={pipelineAuth.AvailableUsers.Count}");
+
+                var liveViews = live.GetUserViewsAsync().GetAwaiter().GetResult();
+                Check("Live library discovery returns views",
+                    liveViews?.Items is { Count: > 0 }, $"{liveViews?.Items?.Count ?? 0} views");
+                if (liveViews?.Items is { Count: > 0 })
+                    Console.WriteLine("      views: " + string.Join(", ",
+                        liveViews.Items.Select(v => $"{v.Name} [{v.CollectionType ?? v.Type}]")));
+                if (liveViews?.Items is { Count: > 0 })
+                {
+                    var firstView = liveViews.Items[0];
+                    var viewItems = live.GetItemsAsync(new ItemQuery { ParentId = firstView.Id, Limit = 5 })
+                        .GetAwaiter().GetResult();
+                    Check($"Live items load for library '{firstView.Name}'", viewItems is not null,
+                        $"{viewItems?.TotalRecordCount ?? 0} items");
+
+                    var tvView = liveViews.Items.FirstOrDefault(v => v.CollectionType == "tvshows");
+                    if (tvView?.Id is not null)
+                    {
+                        var seriesQuery = live.GetItemsAsync(new ItemQuery { ParentId = tvView.Id, Limit = 5 })
+                            .GetAwaiter().GetResult();
+                        var series = seriesQuery?.Items.FirstOrDefault();
+                        Check("Live TV library returns series", series is not null, tvView.Name);
+                        if (series?.Id is not null)
+                        {
+                            var seasons = live.GetSeasonsAsync(series.Id).GetAwaiter().GetResult();
+                            Check($"Live seasons load for '{series.Name}'", seasons is not null,
+                                $"{seasons?.Items.Count ?? 0} seasons");
+                            var season = seasons?.Items.FirstOrDefault();
+                            if (season?.Id is not null)
+                            {
+                                var episodes = live.GetEpisodesAsync(series.Id, season.Id).GetAwaiter().GetResult();
+                                Check($"Live episodes load for '{season.Name}'", episodes is not null,
+                                    $"{episodes?.Items.Count ?? 0} episodes");
+                            }
+                        }
+                    }
+
+                    var movieView = liveViews.Items.FirstOrDefault(v => v.CollectionType == "movies");
+                    if (movieView?.Id is not null)
+                    {
+                        var movies = live.GetItemsAsync(new ItemQuery { ParentId = movieView.Id, Limit = 1 })
+                            .GetAwaiter().GetResult();
+                        var movie = movies?.Items.FirstOrDefault();
+                        if (movie?.Id is not null)
+                        {
+                            var detail = live.GetItemAsync(movie.Id).GetAwaiter().GetResult();
+                            Check($"Live metadata loads for '{movie.Name}'",
+                                detail is not null && (detail.MediaSources?.Count > 0 || detail.RunTimeTicks is not null),
+                                $"{detail?.Genres?.Count ?? 0} genres, {detail?.MediaSources?.Count ?? 0} sources");
+                        }
+                    }
+                }
+
+                Check("Live resume items load", live.GetResumeItemsAsync(5).GetAwaiter().GetResult() is not null);
+                Check("Live recently-added items load", live.GetLatestItemsAsync(5).GetAwaiter().GetResult() is not null);
+                Check("Live favorites load", live.GetFavoritesAsync(5).GetAwaiter().GetResult() is not null);
+                Check("Live search loads", live.SearchAsync("a", 5).GetAwaiter().GetResult() is not null);
+
+                // Read-only administration checks (no server mutation).
+                var admin = new ServerAdministrationService(live, pipelineLogger);
+                var dash = admin.GetDashboardAsync().GetAwaiter().GetResult();
+                Check("Live server dashboard loads", dash.ServerName != "—",
+                    $"{dash.ServerName} {dash.Version} · {dash.LibraryCount} libraries · {dash.UserCount} users");
+                var serverLibs = admin.GetLibrariesAsync().GetAwaiter().GetResult();
+                Check("Live server library list loads", serverLibs.Success, serverLibs.Message);
+                var serverUsers = admin.GetUsersAsync().GetAwaiter().GetResult();
+                Check("Live server user list loads", serverUsers.Success, serverUsers.Message);
+                var serverTasks = admin.GetTasksAsync().GetAwaiter().GetResult();
+                Check("Live scheduled tasks load", serverTasks.Success, serverTasks.Message);
+                var serverLogs = admin.GetLogFilesAsync().GetAwaiter().GetResult();
+                Check("Live server log list loads", serverLogs.Success, serverLogs.Message);
+                var serverConfig = admin.GetConfigurationAsync().GetAwaiter().GetResult();
+                Check("Live server configuration loads", serverConfig.Success, serverConfig.Message);
+            }
+        }
+        else
+        {
+            Console.WriteLine("SKIP  saved-profile live test (no stored credential)");
+        }
+    }
+
     using var ws = new WebSocketManager(api, testLogger, "tests-device");
     var wsUrl = ws.BuildUrl();
     Check("WebSocket URL uses the documented endpoint",
@@ -321,6 +431,43 @@ Check("Credential store is encrypted at rest",
     File.Exists(secretFile) && !File.ReadAllText(secretFile).Contains("not-a-real-token-value"));
 try { Directory.Delete(tempSettings, true); } catch { /* best effort */ }
 
+// Local preference sections must survive a restart exactly like profiles.
+var prefsDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "prefs-" + Guid.NewGuid().ToString("N"));
+var prefsLogger = new AppLogger(prefsDir);
+var prefs = new SettingsManager(prefsLogger, prefsDir);
+prefs.Current.General.Language = "de-DE";
+prefs.Current.General.Theme = ThemeMode.Light;
+prefs.Current.Display.PosterWidth = 210;
+prefs.Current.Display.ShowMetadata = false;
+prefs.Current.HomeScreen.ShowFavorites = false;
+prefs.Current.HomeScreen.ItemLimit = 7;
+prefs.Current.HomeScreen.SectionOrder = new List<string> { "Favorites", "Libraries" };
+prefs.Current.HomeScreen.HiddenLibraryIds.Add("lib-hidden");
+prefs.Current.Playback.ResumePlayback = false;
+prefs.Current.Playback.SubtitleLanguage = "eng";
+prefs.Current.Subtitles.FontSize = 24;
+prefs.Current.Notifications.PlaybackNotifications = false;
+prefs.Current.Keyboard.Shortcuts[0].Gesture = "Ctrl+Shift+P";
+prefs.Save();
+
+var prefsReloaded = new SettingsManager(prefsLogger, prefsDir);
+Check("General preferences persist",
+    prefsReloaded.Current.General.Language == "de-DE" && prefsReloaded.Current.General.Theme == ThemeMode.Light);
+Check("Display preferences persist",
+    prefsReloaded.Current.Display.PosterWidth == 210 && !prefsReloaded.Current.Display.ShowMetadata);
+Check("Home screen preferences persist",
+    !prefsReloaded.Current.HomeScreen.ShowFavorites &&
+    prefsReloaded.Current.HomeScreen.ItemLimit == 7 &&
+    prefsReloaded.Current.HomeScreen.SectionOrder.SequenceEqual(new[] { "Favorites", "Libraries" }) &&
+    prefsReloaded.Current.HomeScreen.HiddenLibraryIds.Contains("lib-hidden"));
+Check("Playback, subtitle, notification and keyboard preferences persist",
+    !prefsReloaded.Current.Playback.ResumePlayback &&
+    prefsReloaded.Current.Playback.SubtitleLanguage == "eng" &&
+    prefsReloaded.Current.Subtitles.FontSize == 24 &&
+    !prefsReloaded.Current.Notifications.PlaybackNotifications &&
+    prefsReloaded.Current.Keyboard.Shortcuts[0].Gesture == "Ctrl+Shift+P");
+try { Directory.Delete(prefsDir, true); } catch { /* best effort */ }
+
 Console.WriteLine();
 Console.WriteLine("== Context menu behaviour (App) ==");
 
@@ -426,8 +573,8 @@ Check("Dark context menu and menu item styles exist",
     theme.Contains("TargetType=\"Separator\""));
 
 var shared = Read("src", "EmbyLauncher.App", "Views", "Shared.xaml");
-Check("Both tile templates support media actions",
-    System.Text.RegularExpressions.Regex.Matches(shared, "ctx:ContextMenuBehavior\\.Kind=\"MediaItem\"").Count == 2);
+Check("Every tile template supports media actions",
+    System.Text.RegularExpressions.Regex.Matches(shared, "ctx:ContextMenuBehavior\\.Kind=\"MediaItem\"").Count == 3);
 Check("Connection screen exposes profile menu",
     Read("src", "EmbyLauncher.App", "Views", "SetupView.xaml").Contains("ctx:ContextMenuBehavior.Kind=\"Profile\""));
 var serverView = Read("src", "EmbyLauncher.App", "Views", "ServerView.xaml");
@@ -618,6 +765,97 @@ using (var stub = new StubEmbyServer())
         restoreSettings.LoadCredentials(offline.Id).AccessToken == "stored" &&
         offline.LastStatus == ConnectionStatus.ServerUnreachable);
     try { Directory.Delete(restoreDir, true); } catch { /* best effort */ }
+}
+
+Console.WriteLine();
+Console.WriteLine("== WPF view smoke test ==");
+try
+{
+    if (System.Windows.Application.Current is null)
+    {
+        var wpfApp = new System.Windows.Application();
+        wpfApp.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("pack://application:,,,/EmbyLauncher.App;component/Themes/DarkTheme.xaml")
+        });
+        wpfApp.Resources["MediaMetadataVisibility"] = Visibility.Visible;
+        wpfApp.Resources["PosterTileWidth"] = 164.0;
+    }
+
+    var smokeDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "smoke-" + Guid.NewGuid().ToString("N"));
+    var smokeLogger = new AppLogger(smokeDir);
+    var smokeSettings = new SettingsManager(smokeLogger, smokeDir);
+    using var smokeConnection = new ConnectionManager(smokeSettings, smokeLogger);
+
+    var setupView = new EmbyLauncher.App.Views.SetupView();
+    var dashboardView = new EmbyLauncher.App.Views.DashboardView();
+    var libraryView = new EmbyLauncher.App.Views.LibraryView();
+    var detailsSmoke = new EmbyLauncher.App.Views.DetailsView();
+    var serverSmoke = new EmbyLauncher.App.Views.ServerView();
+    var playersView = new EmbyLauncher.App.Views.PlayersView();
+    var diagnosticsView = new EmbyLauncher.App.Views.DiagnosticsView();
+    var settingsView = new EmbyLauncher.App.Views.SettingsView();
+    var searchView = new EmbyLauncher.App.Views.SearchView();
+
+    // MainViewModel resolves pages from the application's view registry.
+    EmbyLauncher.App.App.Views.Clear();
+    foreach (var registered in new object[]
+             { setupView, dashboardView, libraryView, detailsSmoke, serverSmoke,
+               playersView, diagnosticsView, settingsView, searchView })
+        EmbyLauncher.App.App.Views.Add(registered);
+
+    var smokeMain = new EmbyLauncher.App.ViewModels.MainViewModel(
+        smokeLogger, smokeSettings, smokeConnection,
+        setupView, dashboardView, libraryView, detailsSmoke,
+        serverSmoke, playersView, diagnosticsView, settingsView, searchView);
+
+    // DataContexts are now attached; force a layout pass so every binding is
+    // evaluated (this is what catches TwoWay bindings on read-only properties).
+    var views = new UserControl[]
+    {
+        setupView, dashboardView, libraryView, detailsSmoke,
+        serverSmoke, playersView, diagnosticsView, settingsView, searchView
+    };
+    foreach (var view in views)
+    {
+        try
+        {
+            view.Measure(new Size(1200, 820));
+            view.Arrange(new Rect(0, 0, 1200, 820));
+            view.UpdateLayout();
+            Check($"View {view.GetType().Name} lays out with its view model", true);
+        }
+        catch (Exception ex)
+        {
+            Check($"View {view.GetType().Name} lays out with its view model", false, ex.Message);
+        }
+    }
+
+    // The settings center must expose every requested section.
+    var sectionKeys = smokeMain.SettingsVm.Navigation.Select(n => n.Key).ToList();
+    Check("Settings center exposes all groups and sections",
+        sectionKeys.Count == 21 &&
+        sectionKeys.Contains("app-general") && sectionKeys.Contains("app-playback") &&
+        sectionKeys.Contains("app-keyboard") && sectionKeys.Contains("user-display") &&
+        sectionKeys.Contains("user-home") && sectionKeys.Contains("user-playback") &&
+        sectionKeys.Contains("user-subtitles") && sectionKeys.Contains("user-profile") &&
+        sectionKeys.Contains("user-notifications") && sectionKeys.Contains("server-dashboard") &&
+        sectionKeys.Contains("server-general") && sectionKeys.Contains("server-users") &&
+        sectionKeys.Contains("server-premiere") && sectionKeys.Contains("server-library") &&
+        sectionKeys.Contains("server-livetv") && sectionKeys.Contains("server-network") &&
+        sectionKeys.Contains("server-transcoding") && sectionKeys.Contains("server-database") &&
+        sectionKeys.Contains("server-conversions") && sectionKeys.Contains("server-tasks") &&
+        sectionKeys.Contains("server-logs"), string.Join(", ", sectionKeys));
+
+    Check("Keyboard shortcut gestures parse", ShortcutService.TryParseGesture("Ctrl+F", out _) &&
+                                              ShortcutService.TryParseGesture("Alt+Left", out _) &&
+                                              !ShortcutService.TryParseGesture("not+a+key", out _));
+
+    try { Directory.Delete(smokeDir, true); } catch { /* best effort */ }
+}
+catch (Exception ex)
+{
+    Check("WPF views can be created", false, ex.Message);
 }
 
 Console.WriteLine();

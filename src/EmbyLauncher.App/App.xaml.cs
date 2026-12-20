@@ -1,7 +1,9 @@
 using System.Windows;
 using System.Windows.Threading;
+using EmbyLauncher.App.Services;
 using EmbyLauncher.App.ViewModels;
 using EmbyLauncher.App.Views;
+using EmbyLauncher.Core.Models;
 using EmbyLauncher.Core.Services;
 
 namespace EmbyLauncher.App;
@@ -45,6 +47,9 @@ public partial class App : Application
         Logger.Info("Startup", $"OS: {Environment.OSVersion} | .NET {Environment.Version} | {(Environment.Is64BitProcess ? "64-bit" : "32-bit")} process");
 
         Settings = new SettingsManager(Logger);
+        ApplyAppearance();
+        ApplyCulture();
+        PresentationFormat.Configure(Settings.Current.General);
         Connection = new ConnectionManager(Settings, Logger)
         {
             UiContext = Logger.UiContext
@@ -57,6 +62,8 @@ public partial class App : Application
         Views.Add(new ServerView());
         Views.Add(new PlayersView());
         Views.Add(new DiagnosticsView());
+        Views.Add(new SettingsView());
+        Views.Add(new SearchView());
 
         MainVm = new MainViewModel(
             Logger, Settings, Connection,
@@ -66,13 +73,82 @@ public partial class App : Application
             Views.OfType<DetailsView>().First(),
             Views.OfType<ServerView>().First(),
             Views.OfType<PlayersView>().First(),
-            Views.OfType<DiagnosticsView>().First());
+            Views.OfType<DiagnosticsView>().First(),
+            Views.OfType<SettingsView>().First(),
+            Views.OfType<SearchView>().First());
 
         var window = new MainWindow { DataContext = MainVm };
         MainWindow = window;
         window.Show();
 
+        var shortcuts = ShortcutService.Apply(window, Settings.Current.Keyboard, MainVm);
+        Logger.Info("Startup", $"{shortcuts} keyboard shortcut(s) registered.");
+
         _ = RestoreSessionAsync();
+    }
+
+    /// <summary>
+    /// Applies persisted appearance preferences before any view is created:
+    /// theme palette, poster size (poster width / grid density) and whether
+    /// metadata is shown under artwork. StaticResource lookups happen when a
+    /// view loads, so overriding them here is enough.
+    /// </summary>
+    private void ApplyAppearance()
+    {
+        var general = Settings.Current.General;
+        var display = Settings.Current.Display;
+
+        var useLight = general.Theme == ThemeMode.Light ||
+                       (general.Theme == ThemeMode.System && SystemUsesLightTheme());
+        if (useLight)
+        {
+            try
+            {
+                Resources.MergedDictionaries.Add(new ResourceDictionary
+                {
+                    Source = new Uri("Themes/LightTheme.xaml", UriKind.Relative)
+                });
+                Logger.Info("Startup", "Light appearance applied.");
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning("Startup", "Could not apply the light theme: " + ex.Message);
+            }
+        }
+
+        Resources["PosterTileWidth"] = Math.Clamp(
+            display.PosterWidth / Math.Max(1, display.GridDensity), 90, 320);
+        Resources["MediaMetadataVisibility"] = display.ShowMetadata
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void ApplyCulture()
+    {
+        try
+        {
+            var culture = new System.Globalization.CultureInfo(Settings.Current.General.Language);
+            System.Globalization.CultureInfo.DefaultThreadCurrentCulture = culture;
+            System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = culture;
+            Logger.Info("Startup", $"Culture set to {culture.Name}.");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning("Startup", $"Unknown language '{Settings.Current.General.Language}', using the system culture: {ex.Message}");
+        }
+    }
+
+    private static bool SystemUsesLightTheme()    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return key?.GetValue("AppsUseLightTheme") is int value && value != 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private async Task RestoreSessionAsync()

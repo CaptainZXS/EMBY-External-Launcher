@@ -7,6 +7,16 @@
         MinHeight="620" MinWidth="980"
         Background="{StaticResource WindowBrush}"
         WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style x:Key="NavButtonActive" TargetType="Button" BasedOn="{StaticResource NavButton}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding RelativeSource={RelativeSource Self}, Path=Tag}" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                    <Setter Property="Background" Value="{StaticResource CardBrush}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="228"/>
@@ -36,19 +46,23 @@
 
                 <StackPanel Grid.Row="1">
                     <TextBlock Text="BROWSE" Style="{StaticResource Muted}" Margin="26,6,0,8"/>
-                    <Button Content="⌂   Dashboard" Style="{StaticResource NavButton}"
+                    <Button Content="⌂   Home" Style="{StaticResource NavButtonActive}" Tag="{Binding IsHomeActive}"
                             Command="{Binding NavigateDashboardCommand}"/>
-                    <Button Content="▦   Library" Style="{StaticResource NavButton}"
+                    <Button Content="▦   Libraries" Style="{StaticResource NavButtonActive}" Tag="{Binding IsLibrariesActive}"
                             Command="{Binding NavigateLibrariesCommand}"/>
-                    <Button Content="ⓘ   Server info" Style="{StaticResource NavButton}"
+                    <Button Content="⌕   Search" Style="{StaticResource NavButtonActive}" Tag="{Binding IsSearchActive}"
+                            Command="{Binding NavigateSearchCommand}"/>
+                    <Button Content="ⓘ   Server info" Style="{StaticResource NavButtonActive}" Tag="{Binding IsServerActive}"
                             Command="{Binding NavigateServerCommand}"/>
 
                     <TextBlock Text="SETTINGS" Style="{StaticResource Muted}" Margin="26,22,0,8"/>
-                    <Button Content="⚙   Players" Style="{StaticResource NavButton}"
+                    <Button Content="⚙   Settings" Style="{StaticResource NavButtonActive}" Tag="{Binding IsSettingsActive}"
+                            Command="{Binding NavigateSettingsCommand}"/>
+                    <Button Content="▶   Players" Style="{StaticResource NavButtonActive}" Tag="{Binding IsPlayersActive}"
                             Command="{Binding NavigatePlayersCommand}"/>
-                    <Button Content="◈   Connection" Style="{StaticResource NavButton}"
+                    <Button Content="◈   Connection" Style="{StaticResource NavButtonActive}" Tag="{Binding IsConnectionActive}"
                             Command="{Binding NavigateSetupCommand}"/>
-                    <Button Content="☷   Diagnostics" Style="{StaticResource NavButton}"
+                    <Button Content="☷   Diagnostics" Style="{StaticResource NavButtonActive}" Tag="{Binding IsDiagnosticsActive}"
                             Command="{Binding NavigateDiagnosticsCommand}"/>
                 </StackPanel>
 
@@ -83,6 +97,18 @@
                 </Grid>
             </Border>
             <ContentControl Grid.Row="1" Content="{Binding CurrentView}"/>
+
+            <!-- In-app notification toast -->
+            <Border Grid.Row="1" VerticalAlignment="Bottom" HorizontalAlignment="Right"
+                    Margin="0,0,28,28" MaxWidth="460"
+                    Background="{StaticResource CardBrush}" BorderBrush="{StaticResource AccentBrush}"
+                    BorderThickness="1" CornerRadius="10" Padding="16,10"
+                    Visibility="{Binding IsToastVisible, Converter={StaticResource BoolToVis}}">
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse Width="8" Height="8" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding ToastText}" TextWrapping="Wrap" Margin="10,0,0,0"/>
+                </StackPanel>
+            </Border>
         </Grid>
     </Grid>
 </Window>

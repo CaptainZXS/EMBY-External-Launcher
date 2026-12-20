@@ -116,6 +116,102 @@ public sealed class AppSettings
     public int HttpTimeoutSeconds { get; set; } = 20;
     public bool RememberCredentials { get; set; } = true;
     public bool MinimizeToTray { get; set; } = false;
+
+    // ---- local application preferences (persisted in settings.json) ----
+    public GeneralSettings General { get; set; } = new();
+    public DisplaySettings Display { get; set; } = new();
+    public HomeScreenSettings HomeScreen { get; set; } = new();
+    public PlaybackPreferences Playback { get; set; } = new();
+    public SubtitlePreferences Subtitles { get; set; } = new();
+    public NotificationPreferences Notifications { get; set; } = new();
+    public KeyboardSettings Keyboard { get; set; } = new();
+}
+
+public enum ThemeMode { Dark, Light, System }
+
+public sealed class GeneralSettings
+{
+    public string Language { get; set; } = "en-US";
+    public ThemeMode Theme { get; set; } = ThemeMode.Dark;
+    public string DefaultLandingPage { get; set; } = "Home";
+    public string DateFormat { get; set; } = "yyyy-MM-dd";
+    public string TimeFormat { get; set; } = "HH:mm";
+    public bool ShowItemCounts { get; set; } = true;
+    public bool ConfirmBeforeExit { get; set; } = false;
+}
+
+public sealed class DisplaySettings
+{
+    public double PosterWidth { get; set; } = 164;
+    public int GridDensity { get; set; } = 1; // 1 = comfortable, 2 = dense
+    public bool ShowMetadata { get; set; } = true;
+    public bool AnimationsEnabled { get; set; } = true;
+    public bool ListViewByDefault { get; set; } = false;
+}
+
+public sealed class HomeScreenSettings
+{
+    public bool ShowLibraries { get; set; } = true;
+    public bool ShowContinueWatching { get; set; } = true;
+    public bool ShowRecentlyAdded { get; set; } = true;
+    public bool ShowFavorites { get; set; } = true;
+    public bool ShowRecommended { get; set; } = false;
+    public int ItemLimit { get; set; } = 12;
+    public string DefaultSort { get; set; } = "DateCreated";
+    public List<string> SectionOrder { get; set; } = new() { "Libraries", "ContinueWatching", "RecentlyAdded", "Favorites", "Recommended" };
+    public List<string> HiddenLibraryIds { get; set; } = new();
+}
+
+public sealed class PlaybackPreferences
+{
+    public bool ResumePlayback { get; set; } = true;
+    public bool RememberPosition { get; set; } = true;
+    public bool ConfirmBeforePlay { get; set; } = false;
+    public bool SyncProgress { get; set; } = true;
+    public string PreferredQuality { get; set; } = "Auto";
+    public bool PreferDirectPlay { get; set; } = true;
+    public string AudioLanguage { get; set; } = "auto";
+    public string SubtitleLanguage { get; set; } = "auto";
+}
+
+public sealed class SubtitlePreferences
+{
+    public string Language { get; set; } = "auto";
+    public int FontSize { get; set; } = 18;
+    public string FontFamily { get; set; } = "Segoe UI";
+    public string Foreground { get; set; } = "#FFFFFFFF";
+    public string Background { get; set; } = "#80000000";
+    public string Position { get; set; } = "Bottom";
+    public bool PreferForced { get; set; } = false;
+    public string SourcePreference { get; set; } = "Embedded";
+}
+
+public sealed class NotificationPreferences
+{
+    public bool ConnectionNotifications { get; set; } = true;
+    public bool PlaybackNotifications { get; set; } = true;
+    public bool ServerStatusNotifications { get; set; } = true;
+    public bool DesktopNotifications { get; set; } = false;
+}
+
+public sealed class KeyboardShortcut
+{
+    public string Action { get; set; } = string.Empty;
+    public string Gesture { get; set; } = string.Empty;
+}
+
+public sealed class KeyboardSettings
+{
+    public List<KeyboardShortcut> Shortcuts { get; set; } = new()
+    {
+        new() { Action = "Play / Pause", Gesture = "Space" },
+        new() { Action = "Focus search", Gesture = "Ctrl+F" },
+        new() { Action = "Go home", Gesture = "Ctrl+H" },
+        new() { Action = "Go to libraries", Gesture = "Ctrl+L" },
+        new() { Action = "Open settings", Gesture = "Ctrl+," },
+        new() { Action = "Back", Gesture = "Alt+Left" }
+    };
+    public bool RemoteControlEnabled { get; set; } = true;
 }
 
 /// <summary>Credentials kept in a separate DPAPI-encrypted store, keyed by profile id.</summary>

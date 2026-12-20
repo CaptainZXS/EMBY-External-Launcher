@@ -5,9 +5,10 @@
                     xmlns:ctx="clr-namespace:EmbyLauncher.App.Services">
     <conv:InverseBoolConverter x:Key="InverseBool"/>
     <conv:NullToVisibleConverter x:Key="NullToVisibleConverter"/>
+    <conv:StringToVisibilityConverter x:Key="StrToVis"/>
 
     <DataTemplate x:Key="PosterTile" DataType="{x:Type vm:ItemTile}">
-        <Border Width="164" Margin="6" Padding="8" Background="{StaticResource CardBrush}"
+        <Border Width="{DynamicResource PosterTileWidth}" Margin="6" Padding="8" Background="{StaticResource CardBrush}"
                 BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" CornerRadius="10"
                 Cursor="Hand" ctx:ContextMenuBehavior.Kind="MediaItem">
             <Border.InputBindings>
@@ -22,15 +23,75 @@
                         <TextBlock Text="{Binding Name}" Visibility="{Binding ImagePath, Converter={StaticResource NullToVisibleConverter}}"
                                    Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10"/>
+                        <Border Background="#AA0D1117" CornerRadius="4" Padding="5,1" Margin="6"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Visibility="{Binding Played, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="✓ watched" FontSize="10" Foreground="{StaticResource SuccessBrush}"/>
+                        </Border>
+                        <Border Background="#AA0D1117" CornerRadius="4" Padding="5,1" Margin="6"
+                                HorizontalAlignment="Left" VerticalAlignment="Top"
+                                Visibility="{Binding Favorite, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="★" FontSize="10" Foreground="#FFE3B341"/>
+                        </Border>
+                        <ProgressBar Value="{Binding ProgressPercent, Mode=OneWay}" Maximum="100" Height="4"
+                                     VerticalAlignment="Bottom" Background="#66000000"
+                                     Foreground="{StaticResource AccentBrush}" BorderThickness="0"
+                                     Visibility="{Binding HasProgress, Converter={StaticResource BoolToVis}}"/>
                     </Grid>
                 </Border>
                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Margin="2,8,0,0"
                            TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
-                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" Margin="2,2,0,6"
+                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" Margin="2,2,0,0"
+                           TextTrimming="CharacterEllipsis"
+                           Visibility="{DynamicResource MediaMetadataVisibility}"/>
+                <TextBlock Text="{Binding ProgressText}" FontSize="10.5" Margin="2,2,0,2"
+                           Foreground="{StaticResource AccentBrush}"
+                           Visibility="{Binding ProgressText, Converter={StaticResource StrToVis}}"/>
+                <Grid Margin="0,4,0,0">
+                    <Button Content="▶" Style="{StaticResource GhostButton}" Height="26" Width="34" Padding="0"
+                            HorizontalAlignment="Left"
+                            Visibility="{Binding IsPlayable, Converter={StaticResource BoolToVis}}"
+                            Command="{Binding DataContext.PlayCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding}"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="☆" Style="{StaticResource GhostButton}" Height="26" Width="30" Padding="0"
+                                ToolTip="Toggle favorite"
+                                Command="{Binding DataContext.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                CommandParameter="{Binding}"/>
+                        <Button Content="✓" Style="{StaticResource GhostButton}" Height="26" Width="30" Padding="0" Margin="4,0,0,0"
+                                ToolTip="Mark played / unplayed"
+                                Command="{Binding DataContext.TogglePlayedCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                CommandParameter="{Binding}"/>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+    </DataTemplate>
+
+    <DataTemplate x:Key="LibraryTile" DataType="{x:Type vm:ItemTile}">
+        <Border Width="{DynamicResource PosterTileWidth}" Margin="6" Padding="8" Background="{StaticResource CardBrush}"
+                BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" CornerRadius="10"
+                Cursor="Hand" ctx:ContextMenuBehavior.Kind="MediaItem">
+            <Border.InputBindings>
+                <MouseBinding MouseAction="LeftDoubleClick"
+                              Command="{Binding DataContext.OpenLibraryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              CommandParameter="{Binding}"/>
+            </Border.InputBindings>
+            <StackPanel>
+                <Border Height="204" CornerRadius="6" Background="{StaticResource InputBrush}" ClipToBounds="True">
+                    <Grid>
+                        <Image Source="{Binding ImagePath}" Stretch="UniformToFill"/>
+                        <TextBlock Text="{Binding Name}" Visibility="{Binding ImagePath, Converter={StaticResource NullToVisibleConverter}}"
+                                   Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10"/>
+                    </Grid>
+                </Border>
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Margin="2,8,0,0"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" Margin="2,2,0,0"
                            TextTrimming="CharacterEllipsis"/>
-                <Button Content="▶  Play" Style="{StaticResource GhostButton}" Height="28" Padding="4"
-                        Visibility="{Binding IsFolder, Converter={StaticResource InverseBool}}"
-                        Command="{Binding DataContext.PlayCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                <Button Content="Open library" Style="{StaticResource GhostButton}" Height="26" Margin="0,4,0,0"
+                        Command="{Binding DataContext.OpenLibraryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                         CommandParameter="{Binding}"/>
             </StackPanel>
         </Border>
@@ -54,12 +115,19 @@
                 </Grid.ColumnDefinitions>
                 <Image Source="{Binding ImagePath}" Width="40" Height="40" Stretch="UniformToFill"/>
                 <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="2" Text="{Binding Subtitle}" Style="{StaticResource Muted}"
-                           VerticalAlignment="Center"/>
-                <Button Grid.Column="3" Content="▶" Style="{StaticResource GhostButton}" Width="36" Height="28"
-                        Visibility="{Binding IsFolder, Converter={StaticResource InverseBool}}"
-                        Command="{Binding DataContext.PlayCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                        CommandParameter="{Binding}"/>
+                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}"/>
+                    <TextBlock Text="{Binding ProgressText}" FontSize="10.5" Foreground="{StaticResource AccentBrush}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="3" Orientation="Horizontal">
+                    <Button Content="▶" Style="{StaticResource GhostButton}" Width="34" Height="28"
+                            Visibility="{Binding IsPlayable, Converter={StaticResource BoolToVis}}"
+                            Command="{Binding DataContext.PlayCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding}"/>
+                    <Button Content="☆" Style="{StaticResource GhostButton}" Width="30" Height="28" Margin="4,0,0,0"
+                            Command="{Binding DataContext.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding}"/>
+                </StackPanel>
             </Grid>
         </Border>
     </DataTemplate>

@@ -53,6 +53,10 @@ public sealed class SettingsManager
             Current = new AppSettings();
         }
 
+        // Migration: early builds stored a display name instead of a culture.
+        if (string.Equals(Current.General.Language, "English", StringComparison.OrdinalIgnoreCase))
+            Current.General.Language = "en-US";
+
         if (Current.Profiles.Count == 0)
         {
             Current.ActiveProfileId = null;

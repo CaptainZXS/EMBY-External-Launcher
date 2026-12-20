@@ -26,6 +26,15 @@ public sealed class ConnectionManager : IDisposable
     public SystemInfo? ServerInfo { get; private set; }
     public UserDto? User { get; private set; }
 
+    /// <summary>Users reported by the server when the credential is server-level.</summary>
+    public IReadOnlyList<UserDto> AvailableUsers { get; private set; } = Array.Empty<UserDto>();
+
+    /// <summary>The credential works but no user identity has been chosen yet.</summary>
+    public bool RequiresUserSelection => User is null && AvailableUsers.Count > 0;
+
+    /// <summary>True only when the server says the authenticated user is an administrator.</summary>
+    public bool IsAdministrator => User?.Policy?.IsAdministrator == true;
+
     /// <summary>Current lifecycle state of the connection (never a single boolean).</summary>
     public ConnectionStatus State { get; private set; } = ConnectionStatus.Disconnected;
 
@@ -121,6 +130,7 @@ public sealed class ConnectionManager : IDisposable
             ServerId = null;
             ServerInfo = null;
             User = null;
+            AvailableUsers = Array.Empty<UserDto>();
 
             profile.Url = normalized;
             _sessionRejected = false;
@@ -156,6 +166,7 @@ public sealed class ConnectionManager : IDisposable
             ServerId = result.ServerId ?? result.SystemInfo?.Id ?? result.User?.ServerId;
             ServerInfo = result.SystemInfo;
             User = result.User;
+            AvailableUsers = result.AvailableUsers;
 
             profile.UserId = result.UserId ?? result.User?.Id ?? profile.UserId;
             profile.UserDisplayName = result.User?.Name;
@@ -427,6 +438,41 @@ public sealed class ConnectionManager : IDisposable
     }
 
     // ------------------------------------------------------------- lifecycle
+
+    /// <summary>
+    /// Attach an explicit user identity to a server-level credential. This is
+    /// the supported workflow for API keys: the key never implies a user.
+    /// </summary>
+    public async Task<AuthResult> SelectUserAsync(string userId, CancellationToken ct = default)
+    {
+        var api = Api;
+        if (api is null || !api.IsAuthenticated)
+            return new AuthResult { Error = "Connect to the server first.", Issue = AuthIssue.MissingCredential };
+
+        var user = AvailableUsers.FirstOrDefault(u => u.Id == userId)
+                   ?? await api.GetUserAsync(userId, ct).ConfigureAwait(false);
+        if (user is null)
+            return new AuthResult { Error = "The selected user could not be loaded.", Issue = AuthIssue.InvalidResponse };
+
+        api.SelectUser(user);
+        User = user;
+        if (Profile is not null)
+        {
+            Profile.UserId = user.Id;
+            Profile.UserDisplayName = user.Name;
+            _settings.UpdateProfile(Profile);
+        }
+        SetState(ConnectionStatus.Connected, $"User context: {user.Name}");
+        return new AuthResult
+        {
+            Success = true,
+            User = user,
+            UserId = user.Id,
+            ServerId = ServerId,
+            SystemInfo = ServerInfo,
+            AvailableUsers = AvailableUsers
+        };
+    }
 
     public async Task DisconnectAsync(bool revokeToken = false, bool clearSecrets = false)
     {

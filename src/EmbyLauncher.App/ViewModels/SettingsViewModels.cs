@@ -1,0 +1,855 @@
+using System.Collections.ObjectModel;
+using System.Windows.Input;
+using EmbyLauncher.App.Services;
+using EmbyLauncher.Core.Models;
+using EmbyLauncher.Core.Services;
+
+namespace EmbyLauncher.App.ViewModels;
+
+public static class SettingsSections
+{
+    public const string General = "app-general";
+    public const string PlaybackApp = "app-playback";
+    public const string Keyboard = "app-keyboard";
+    public const string Display = "user-display";
+    public const string HomeScreen = "user-home";
+    public const string PlaybackUser = "user-playback";
+    public const string Subtitles = "user-subtitles";
+    public const string Profile = "user-profile";
+    public const string Notifications = "user-notifications";
+    public const string Dashboard = "server-dashboard";
+    public const string ServerGeneral = "server-general";
+    public const string Users = "server-users";
+    public const string Premiere = "server-premiere";
+    public const string Library = "server-library";
+    public const string LiveTv = "server-livetv";
+    public const string Network = "server-network";
+    public const string Transcoding = "server-transcoding";
+    public const string Database = "server-database";
+    public const string Conversions = "server-conversions";
+    public const string Tasks = "server-tasks";
+    public const string Logs = "server-logs";
+}
+
+public sealed class SettingsNavItem
+{
+    public SettingsNavItem(string key, string label, string icon, string group, bool showGroup)
+    {
+        Key = key;
+        Label = label;
+        Icon = icon;
+        Group = group;
+        ShowGroup = showGroup;
+    }
+
+    public string Key { get; }
+    public string Label { get; }
+    public string Icon { get; }
+    public string Group { get; }
+    public bool ShowGroup { get; }
+}
+
+public sealed class ServerUserRow
+{
+    public ServerUserRow(UserDto user, string imageUrl)
+    {
+        User = user;
+        ImageUrl = imageUrl;
+    }
+
+    public UserDto User { get; }
+    public string ImageUrl { get; }
+    public string Name => User.Name ?? User.Id;
+    public string Id => User.Id;
+    public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : Name.Trim()[0].ToString().ToUpperInvariant();
+    public bool IsAdmin => User.Policy?.IsAdministrator == true;
+    public string Role => IsAdmin ? "Administrator" : "User";
+    public string Status => User.Policy?.IsDisabled == true ? "Disabled" : "Active";
+    public string Details => $"{(User.HasPassword == true ? "Password set" : "No password")} · {Role} · {Status}";
+}
+
+public sealed class ServerLibraryRow
+{
+    public ServerLibraryRow(VirtualFolderInfo folder)
+    {
+        Folder = folder;
+        Paths = folder.Locations is { Count: > 0 } paths ? string.Join(Environment.NewLine, paths) : "No paths reported";
+        CollectionType = string.IsNullOrWhiteSpace(folder.CollectionType)
+            ? "mixed content"
+            : ItemTile.FriendlyCollection(folder.CollectionType!);
+        ScanState = folder.RefreshStatus is null
+            ? "Idle"
+            : $"{folder.RefreshStatus}{(folder.RefreshProgress is { } p ? $" · {p:0}%" : string.Empty)}";
+    }
+
+    public VirtualFolderInfo Folder { get; }
+    public string Name => Folder.Name ?? "(unnamed)";
+    public string Paths { get; }
+    public string CollectionType { get; }
+    public string ScanState { get; }
+}
+
+public sealed class ServerTaskRow
+{
+    public ServerTaskRow(TaskInfo task) => Task = task;
+
+    public TaskInfo Task { get; }
+    public string Name => Task.Name ?? "(task)";
+    public string Id => Task.Id;
+    public string State => Task.State.ToString();
+    public bool IsRunning => Task.State.ToString().Contains("Running", StringComparison.OrdinalIgnoreCase);
+    public string Progress => Task.CurrentProgressPercentage is { } p ? $"{p:0}%" : string.Empty;
+    public string LastRun => Task.LastExecutionResult?.StartTimeUtc is { } start
+        ? PresentationFormat.DateTime(start.LocalDateTime)
+        : "Never";
+    public string Category => Task.Category ?? "General";
+    public string Description => Task.Description ?? string.Empty;
+}
+
+public sealed class ServerLogRow
+{
+    public ServerLogRow(LogFile file) => File = file;
+    public LogFile File { get; }
+    public string Name => File.Name ?? "(log)";
+    public string Size => File.Size is { } size ? $"{size / 1024.0:0.0} KB" : string.Empty;
+    public string Modified => File.DateModified is { } date ? PresentationFormat.DateTime(date.LocalDateTime) : string.Empty;
+}
+
+public sealed class ActivityRow
+{
+    public ActivityRow(ActivityLogEntry entry) => Entry = entry;
+    public ActivityLogEntry Entry { get; }
+    public string Time => Entry.Date is { } date ? PresentationFormat.Time(date.LocalDateTime) : "—";
+    public string Name => Entry.Name ?? Entry.Type ?? "Activity";
+    public string Overview => Entry.ShortOverview ?? Entry.Overview ?? string.Empty;
+    public string Severity => Entry.Severity.ToString();
+}
+
+/// <summary>One library checkbox on the home-screen preferences.</summary>
+public sealed class LibraryVisibility : ObservableObject
+{
+    private readonly BaseItemDto _view;
+    private readonly HomeScreenSettings _settings;
+    private readonly SettingsManager _manager;
+
+    public LibraryVisibility(BaseItemDto view, HomeScreenSettings settings, SettingsManager manager)
+    {
+        _view = view;
+        _settings = settings;
+        _manager = manager;
+    }
+
+    public string Id => _view.Id ?? string.Empty;
+    public string Name => _view.Name ?? "(library)";
+    public string Kind => _view.CollectionType is { } type ? ItemTile.FriendlyCollection(type) : "Library";
+
+    public bool IsVisible
+    {
+        get => !string.IsNullOrEmpty(Id) && !_settings.HiddenLibraryIds.Contains(Id);
+        set
+        {
+            if (string.IsNullOrEmpty(Id) || IsVisible == value) return;
+            _settings.HiddenLibraryIds ??= new List<string>();
+            _settings.HiddenLibraryIds.Remove(Id);
+            if (!value) _settings.HiddenLibraryIds.Add(Id);
+            _manager.Save();
+            OnPropertyChanged();
+        }
+    }
+}
+
+/// <summary>
+/// The settings center. Local preferences live in <see cref="AppSettings"/>;
+/// server operations go through <see cref="ServerAdministrationService"/> and
+/// are only shown as available when the server grants the required permission.
+/// </summary>
+public sealed class SettingsViewModel : ObservableObject
+{
+    private readonly MainViewModel _main;
+    private SettingsNavItem? _selectedNav;
+    private string _localSaveStatus = string.Empty;
+    private string _serverStatus = string.Empty;
+    private string _serverError = string.Empty;
+    private bool _isServerLoading;
+    private bool _isServerBusy;
+
+    private ServerDashboardInfo? _serverDashboard;
+    private ServerConfiguration? _serverConfiguration;
+    private string _serverNameEdit = string.Empty;
+    private string _logText = string.Empty;
+    private string _logFilter = string.Empty;
+    private string? _selectedLogName;
+    private string _newUserName = string.Empty;
+    private string _newUserPassword = string.Empty;
+    private string _newLibraryName = string.Empty;
+    private string _newLibraryType = "movies";
+    private string _newLibraryPath = string.Empty;
+    private string _newLibraryMetadataLanguage = "en";
+    private string _profileNameEdit = string.Empty;
+
+    public SettingsViewModel(MainViewModel main)
+    {
+        _main = main;
+        Navigation = BuildNavigation();
+        _selectedNav = Navigation.FirstOrDefault();
+        SectionOrder = new ObservableCollection<string>(
+            _main.Settings.Current.HomeScreen.SectionOrder ?? new List<string>());
+        Languages = new[] { "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "hi-IN", "bn-BD", "ja-JP", "pt-BR", "ru-RU", "zh-CN" };
+        RefreshCommand = new RelayCommand(async _ => await LoadSectionAsync(SelectedSectionKey));
+        SaveCommand = new RelayCommand(_ => Save());
+        ResetSectionCommand = new RelayCommand(_ => ResetCurrentSection());
+        SaveServerNameCommand = new RelayCommand(async _ => await SaveServerNameAsync());
+        AddUserCommand = new RelayCommand(async _ => await AddUserAsync());
+        DeleteUserCommand = new RelayCommand(async obj => { if (obj is ServerUserRow row) await DeleteUserAsync(row); });
+        ToggleAdminCommand = new RelayCommand(async obj => { if (obj is ServerUserRow row) await ToggleAdminAsync(row); });
+        AddLibraryCommand = new RelayCommand(async _ => await AddLibraryAsync());
+        RemoveLibraryCommand = new RelayCommand(async obj => { if (obj is ServerLibraryRow row) await RemoveLibraryAsync(row); });
+        ScanLibrariesCommand = new RelayCommand(async _ => await ScanLibrariesAsync());
+        StartTaskCommand = new RelayCommand(async obj => { if (obj is ServerTaskRow row) await RunTaskAsync(row, start: true); });
+        StopTaskCommand = new RelayCommand(async obj => { if (obj is ServerTaskRow row) await RunTaskAsync(row, start: false); });
+        LoadLogCommand = new RelayCommand(async obj => { if (obj is ServerLogRow row) await LoadLogAsync(row); });
+        FilterLogCommand = new RelayCommand(_ => ApplyLogFilter());
+        SaveProfileNameCommand = new RelayCommand(async _ => await SaveProfileNameAsync());
+        MoveSectionUpCommand = new RelayCommand(obj => MoveSection(obj as string, -1));
+        MoveSectionDownCommand = new RelayCommand(obj => MoveSection(obj as string, +1));
+        RefreshHomeLibrariesCommand = new RelayCommand(async _ => await LoadHomeLibraryOptionsAsync());
+    }
+
+    // ----------------------------------------------------------- navigation
+
+    public ObservableCollection<SettingsNavItem> Navigation { get; }
+
+    public SettingsNavItem? SelectedNav
+    {
+        get => _selectedNav;
+        set
+        {
+            if (!Set(ref _selectedNav, value) || value is null) return;
+            OnPropertyChanged(nameof(SelectedSectionKey));
+            OnPropertyChanged(nameof(SelectedSectionTitle));
+            OnPropertyChanged(nameof(IsServerSectionSelected));
+            _ = LoadSectionAsync(value.Key);
+        }
+    }
+
+    public string SelectedSectionKey => SelectedNav?.Key ?? SettingsSections.General;
+    public string SelectedSectionTitle => SelectedNav?.Label ?? "Settings";
+    public bool IsServerSectionSelected => SelectedSectionKey.StartsWith("server-", StringComparison.Ordinal);
+
+    private static ObservableCollection<SettingsNavItem> BuildNavigation()
+    {
+        var items = new List<SettingsNavItem>();
+        void Add(string group, params (string Key, string Label, string Icon)[] entries)
+        {
+            for (var i = 0; i < entries.Length; i++)
+                items.Add(new SettingsNavItem(entries[i].Key, entries[i].Label, entries[i].Icon, group, i == 0));
+        }
+
+        Add("EMBY WEB SETTINGS",
+            (SettingsSections.General, "General", "⚙"),
+            (SettingsSections.PlaybackApp, "Playback", "▶"),
+            (SettingsSections.Keyboard, "Keyboard & Remote", "⌨"));
+        Add("USER PREFERENCES",
+            (SettingsSections.Display, "Display", "▦"),
+            (SettingsSections.HomeScreen, "Home Screen", "⌂"),
+            (SettingsSections.PlaybackUser, "Playback", "▶"),
+            (SettingsSections.Subtitles, "Subtitles", "CC"),
+            (SettingsSections.Profile, "Profile", "◉"),
+            (SettingsSections.Notifications, "Notifications", "🔔"));
+        Add("EMBY SERVER SETTINGS",
+            (SettingsSections.Dashboard, "Dashboard", "◈"),
+            (SettingsSections.ServerGeneral, "General", "⚙"),
+            (SettingsSections.Users, "Users", "👥"),
+            (SettingsSections.Premiere, "Emby Premiere", "★"),
+            (SettingsSections.Library, "Library", "▤"),
+            (SettingsSections.LiveTv, "Live TV", "📺"),
+            (SettingsSections.Network, "Network", "⇄"),
+            (SettingsSections.Transcoding, "Transcoding", "⧉"),
+            (SettingsSections.Database, "Database", "▣"),
+            (SettingsSections.Conversions, "Conversions", "↻"),
+            (SettingsSections.Tasks, "Scheduled Tasks", "⏱"),
+            (SettingsSections.Logs, "Logs", "≡"));
+        return new ObservableCollection<SettingsNavItem>(items);
+    }
+
+    // ------------------------------------------------------- local settings
+
+    public AppSettings Settings => _main.Settings.Current;
+    public GeneralSettings General => _main.Settings.Current.General;
+    public DisplaySettings Display => _main.Settings.Current.Display;
+    public HomeScreenSettings HomeScreen => _main.Settings.Current.HomeScreen;
+    public PlaybackPreferences PlaybackPrefs => _main.Settings.Current.Playback;
+    public SubtitlePreferences SubtitlePrefs => _main.Settings.Current.Subtitles;
+    public NotificationPreferences NotificationPrefs => _main.Settings.Current.Notifications;
+    public KeyboardSettings KeyboardPrefs => _main.Settings.Current.Keyboard;
+    public PlayerSettings Players => _main.Settings.Current.Players;
+
+    public Array ThemeModes => Enum.GetValues<ThemeMode>();
+    public string[] Languages { get; }
+    public Array PlayerChoices => Enum.GetValues<PreferredPlayer>();
+    public Array PlaybackModes => Enum.GetValues<PlaybackMode>();
+    public string[] LandingPages => new[] { "Home", "Libraries", "Search", "Settings" };
+    public string[] QualityChoices => new[] { "Auto", "Original", "1080p", "720p", "480p" };
+    public string[] SubtitlePositions => new[] { "Bottom", "Top", "Center" };
+    public string[] SubtitleSources => new[] { "Embedded", "External", "Automatic" };
+    public string[] LibraryTypes => new[] { "movies", "tvshows", "music", "musicvideos", "homevideos", "books", "photos", "mixed" };
+
+    public string LocalSaveStatus { get => _localSaveStatus; set => Set(ref _localSaveStatus, value); }
+
+    public void Save()
+    {
+        _main.Settings.Save();
+        LocalSaveStatus = "Saved " + DateTime.Now.ToString("HH:mm:ss") + " · local preferences";
+    }
+
+    private void ResetCurrentSection()
+    {
+        var defaults = new AppSettings();
+        switch (SelectedSectionKey)
+        {
+            case SettingsSections.General:
+                _main.Settings.Current.General = defaults.General;
+                OnPropertyChanged(nameof(General));
+                break;
+            case SettingsSections.PlaybackApp:
+            case SettingsSections.PlaybackUser:
+                _main.Settings.Current.Playback = defaults.Playback;
+                OnPropertyChanged(nameof(PlaybackPrefs));
+                break;
+            case SettingsSections.Keyboard:
+                _main.Settings.Current.Keyboard = defaults.Keyboard;
+                OnPropertyChanged(nameof(KeyboardPrefs));
+                break;
+            case SettingsSections.Display:
+                _main.Settings.Current.Display = defaults.Display;
+                OnPropertyChanged(nameof(Display));
+                break;
+            case SettingsSections.HomeScreen:
+                _main.Settings.Current.HomeScreen = defaults.HomeScreen;
+                OnPropertyChanged(nameof(HomeScreen));
+                break;
+            case SettingsSections.Subtitles:
+                _main.Settings.Current.Subtitles = defaults.Subtitles;
+                OnPropertyChanged(nameof(SubtitlePrefs));
+                break;
+            case SettingsSections.Notifications:
+                _main.Settings.Current.Notifications = defaults.Notifications;
+                OnPropertyChanged(nameof(NotificationPrefs));
+                break;
+            default:
+                LocalSaveStatus = "This section is served by Emby and cannot be reset locally.";
+                return;
+        }
+        Save();
+        LocalSaveStatus = "Section reset to defaults.";
+    }
+
+    // ------------------------------------------------------- server state
+
+    public ServerAdministrationService? Admin => _main.Connection.Api is { } api
+        ? new ServerAdministrationService(api, _main.Logger)
+        : null;
+
+    public bool IsAdmin => _main.Connection.IsAdministrator;
+    public string PermissionNote => _main.Connection.Api is null
+        ? "Not connected to a server."
+        : IsAdmin
+            ? "Signed in as an administrator: server settings are available."
+            : "This account is not a server administrator. Administrative controls will report a permission error from Emby.";
+
+    public ServerDashboardInfo? ServerDashboard { get => _serverDashboard; private set => Set(ref _serverDashboard, value); }
+    public ServerConfiguration? ServerConfiguration { get => _serverConfiguration; private set => Set(ref _serverConfiguration, value); }
+    public string ServerNameEdit { get => _serverNameEdit; set => Set(ref _serverNameEdit, value); }
+    public string ServerStatus { get => _serverStatus; private set => Set(ref _serverStatus, value); }
+    public string ServerError { get => _serverError; private set { if (Set(ref _serverError, value)) OnPropertyChanged(nameof(HasServerError)); } }
+    public bool HasServerError => !string.IsNullOrWhiteSpace(ServerError);
+    public bool IsServerLoading { get => _isServerLoading; private set => Set(ref _isServerLoading, value); }
+    public bool IsServerBusy { get => _isServerBusy; private set => Set(ref _isServerBusy, value); }
+
+    public ObservableCollection<ServerUserRow> ServerUsers { get; } = new();
+    public ObservableCollection<ServerLibraryRow> ServerLibraries { get; } = new();
+    public ObservableCollection<ServerTaskRow> ServerTasks { get; } = new();
+    public ObservableCollection<ServerLogRow> ServerLogs { get; } = new();
+    public ObservableCollection<ActivityRow> ServerActivity { get; } = new();
+
+    public string LogText { get => _logText; private set => Set(ref _logText, value); }
+    public string LogFilter { get => _logFilter; set => Set(ref _logFilter, value); }
+    public string? SelectedLogName { get => _selectedLogName; private set => Set(ref _selectedLogName, value); }
+
+    public string NewUserName { get => _newUserName; set => Set(ref _newUserName, value); }
+    public string NewUserPassword { get => _newUserPassword; set => Set(ref _newUserPassword, value); }
+    public string NewLibraryName { get => _newLibraryName; set => Set(ref _newLibraryName, value); }
+    public string NewLibraryType { get => _newLibraryType; set => Set(ref _newLibraryType, value); }
+    public string NewLibraryPath { get => _newLibraryPath; set => Set(ref _newLibraryPath, value); }
+    public string NewLibraryMetadataLanguage { get => _newLibraryMetadataLanguage; set => Set(ref _newLibraryMetadataLanguage, value); }
+
+    // profile
+    public ObservableCollection<KeyValuePair<string, string>> ProfileRows { get; } = new();
+    public string ProfileImageUrl { get; private set; } = string.Empty;
+    public string ProfileNameEdit { get => _profileNameEdit; set => Set(ref _profileNameEdit, value); }
+    public string ProfileSummary { get; private set; } = string.Empty;
+
+    // home screen helpers
+    public ObservableCollection<string> SectionOrder { get; }
+    public ObservableCollection<LibraryVisibility> HomeLibraryOptions { get; } = new();
+
+    // server capability text
+    public SystemInfo? ServerInfo => _main.Connection.ServerInfo;
+    public string TranscodingTempPathText => ServerInfo?.TranscodingTempPath ?? "Not reported";
+    public string HardwareAccelerationText => ServerInfo?.HardwareAccelerationRequiresPremiere switch
+    {
+        true => "Hardware acceleration requires Emby Premiere on this server.",
+        false => "Hardware acceleration does not require Emby Premiere on this server.",
+        null => "Not reported by the server."
+    };
+    public string ServerAddressText => _main.Connection.Api?.BaseUrl ?? "Not connected";
+
+    private void MoveSection(string? key, int delta)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        var index = SectionOrder.IndexOf(key);
+        var target = index + delta;
+        if (index < 0 || target < 0 || target >= SectionOrder.Count) return;
+        SectionOrder.Move(index, target);
+        HomeScreen.SectionOrder = SectionOrder.ToList();
+        _main.Settings.Save();
+    }
+
+    public async Task LoadHomeLibraryOptionsAsync()
+    {
+        var api = _main.Connection.Api;
+        if (api is null) return;
+        try
+        {
+            var views = await api.GetUserViewsAsync();
+            HomeLibraryOptions.Clear();
+            foreach (var view in views?.Items ?? new List<BaseItemDto>())
+                HomeLibraryOptions.Add(new LibraryVisibility(view, HomeScreen, _main.Settings));
+        }
+        catch (Exception ex)
+        {
+            ServerError = "Libraries could not be loaded: " + ex.Message;
+        }
+    }
+
+    // ------------------------------------------------------------- commands
+
+    public RelayCommand RefreshCommand { get; }
+    public RelayCommand SaveCommand { get; }
+    public RelayCommand ResetSectionCommand { get; }
+    public RelayCommand SaveServerNameCommand { get; }
+    public RelayCommand AddUserCommand { get; }
+    public RelayCommand DeleteUserCommand { get; }
+    public RelayCommand ToggleAdminCommand { get; }
+    public RelayCommand AddLibraryCommand { get; }
+    public RelayCommand RemoveLibraryCommand { get; }
+    public RelayCommand ScanLibrariesCommand { get; }
+    public RelayCommand StartTaskCommand { get; }
+    public RelayCommand StopTaskCommand { get; }
+    public RelayCommand LoadLogCommand { get; }
+    public RelayCommand FilterLogCommand { get; }
+    public RelayCommand SaveProfileNameCommand { get; }
+    public RelayCommand MoveSectionUpCommand { get; }
+    public RelayCommand MoveSectionDownCommand { get; }
+    public RelayCommand RefreshHomeLibrariesCommand { get; }
+
+    // ------------------------------------------------------------ loaders
+
+    public async Task LoadSectionAsync(string key)
+    {
+        ServerError = string.Empty;
+        try
+        {
+            switch (key)
+            {
+                case SettingsSections.Profile: await LoadProfileAsync(); break;
+                case SettingsSections.HomeScreen: await LoadHomeLibraryOptionsAsync(); break;
+                case SettingsSections.Dashboard: await LoadDashboardAsync(); break;
+                case SettingsSections.ServerGeneral:
+                case SettingsSections.Network:
+                case SettingsSections.Transcoding:
+                case SettingsSections.Database:
+                    await LoadConfigurationAsync(); break;
+                case SettingsSections.Users: await LoadUsersAsync(); break;
+                case SettingsSections.Library: await LoadLibrariesAsync(); break;
+                case SettingsSections.Tasks: await LoadTasksAsync(); break;
+                case SettingsSections.Logs: await LoadLogFilesAsync(); break;
+                case SettingsSections.Conversions: await LoadConversionsAsync(); break;
+                case SettingsSections.LiveTv: await LoadLiveTvAsync(); break;
+                case SettingsSections.Premiere: await LoadPremiereAsync(); break;
+            }
+        }
+        catch (Exception ex)
+        {
+            ServerError = "This section could not be loaded: " + ex.Message;
+            _main.Logger.Warning("Settings", ServerError);
+        }
+    }
+
+    private void Report(ApiResultBase result, string success)
+    {
+        if (result.Success) { ServerStatus = success; ServerError = string.Empty; }
+        else
+        {
+            ServerError = result.Message;
+            ServerStatus = string.Empty;
+            if (NotificationPrefs.ServerStatusNotifications)
+                _main.ShowToast("Emby server: " + result.Message);
+        }
+    }
+
+    private async Task LoadDashboardAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            ServerDashboard = await admin.GetDashboardAsync();
+            ServerStatus = "Dashboard refreshed " + DateTime.Now.ToString("HH:mm:ss");
+            ServerActivity.Clear();
+            var activity = await admin.GetActivityLogAsync(40);
+            if (activity.Success && activity.Value is not null)
+                foreach (var entry in activity.Value) ServerActivity.Add(new ActivityRow(entry));
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private async Task LoadConfigurationAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            var config = await admin.GetConfigurationAsync();
+            if (!config.Success || config.Value is null) { ServerError = config.Message; return; }
+            ServerConfiguration = config.Value;
+            ServerNameEdit = config.Value.ServerName ?? string.Empty;
+            ServerStatus = "Configuration loaded from the server.";
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private async Task SaveServerNameAsync()
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        IsServerBusy = true;
+        try
+        {
+            var result = await admin.SaveServerNameAsync(ServerNameEdit);
+            Report(result, "Server name saved to Emby.");
+            if (result.Success) await LoadConfigurationAsync();
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task LoadUsersAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            var result = await admin.GetUsersAsync();
+            ServerUsers.Clear();
+            if (!result.Success || result.Value is null) { ServerError = result.Message; return; }
+            foreach (var user in result.Value)
+                ServerUsers.Add(new ServerUserRow(user, admin.GetUserImageUrl(user)));
+            ServerStatus = $"{ServerUsers.Count} user(s) loaded.";
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private async Task AddUserAsync()
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        IsServerBusy = true;
+        try
+        {
+            var result = await admin.CreateUserAsync(NewUserName, NewUserPassword);
+            Report(result, $"User '{result.Value?.Name}' created.");
+            if (result.Success) { NewUserName = string.Empty; NewUserPassword = string.Empty; await LoadUsersAsync(); }
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task DeleteUserAsync(ServerUserRow row)
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        var confirm = System.Windows.MessageBox.Show(
+            $"Delete the Emby user '{row.Name}'? This cannot be undone.",
+            "Confirm user deletion", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning);
+        if (confirm != System.Windows.MessageBoxResult.Yes) return;
+        IsServerBusy = true;
+        try
+        {
+            var result = await admin.DeleteUserAsync(row.Id);
+            Report(result, $"User '{row.Name}' deleted.");
+            await LoadUsersAsync();
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task ToggleAdminAsync(ServerUserRow row)
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        IsServerBusy = true;
+        try
+        {
+            var result = await admin.SetUserAdministratorAsync(row.Id, !row.IsAdmin);
+            Report(result, $"Permissions updated for '{row.Name}'.");
+            await LoadUsersAsync();
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task LoadProfileAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            var result = await admin.GetActiveUserAsync();
+            ProfileRows.Clear();
+            if (!result.Success || result.Value is null) { ServerError = result.Message; return; }
+            var user = result.Value;
+            ProfileImageUrl = admin.GetUserImageUrl(user, 160);
+            ProfileNameEdit = user.Name ?? string.Empty;
+            ProfileSummary = $"{(user.Policy?.IsAdministrator == true ? "Administrator" : "User")} · {(user.HasPassword == true ? "password protected" : "no password")}";
+            ProfileRows.Add(new("Username", user.Name ?? "—"));
+            ProfileRows.Add(new("User ID", user.Id ?? "—"));
+            ProfileRows.Add(new("Server", user.ServerName ?? _main.Connection.ServerInfo?.ServerName ?? "—"));
+            ProfileRows.Add(new("Server ID", user.ServerId ?? _main.Connection.ServerId ?? "—"));
+            ProfileRows.Add(new("Last login", user.LastLoginDate is { } login ? PresentationFormat.DateTime(login.LocalDateTime) : "Not reported"));
+            ProfileRows.Add(new("Last activity", user.LastActivityDate is { } activity ? PresentationFormat.DateTime(activity.LocalDateTime) : "Not reported"));
+            ProfileRows.Add(new("Administrator", (user.Policy?.IsAdministrator == true).ToString()));
+            ProfileRows.Add(new("Media playback", (user.Policy?.EnableMediaPlayback == true).ToString()));
+            ProfileRows.Add(new("Live TV access", (user.Policy?.EnableLiveTvAccess == true).ToString()));
+            ProfileRows.Add(new("Content deletion", (user.Policy?.EnableContentDeletion == true).ToString()));
+            OnPropertyChanged(nameof(ProfileImageUrl));
+            OnPropertyChanged(nameof(ProfileSummary));
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private async Task SaveProfileNameAsync()
+    {
+        var admin = Admin;
+        var userId = _main.Connection.Api?.UserId;
+        if (admin is null || string.IsNullOrWhiteSpace(userId)) return;
+        IsServerBusy = true;
+        try
+        {
+            var result = await admin.SaveUserNameAsync(userId, ProfileNameEdit);
+            Report(result, "Account name saved.");
+            if (result.Success)
+            {
+                await _main.Connection.SelectUserAsync(userId);
+                await LoadProfileAsync();
+            }
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task LoadLibrariesAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            var result = await admin.GetLibrariesAsync();
+            ServerLibraries.Clear();
+            if (!result.Success || result.Value is null) { ServerError = result.Message; return; }
+            foreach (var folder in result.Value) ServerLibraries.Add(new ServerLibraryRow(folder));
+            ServerStatus = $"{ServerLibraries.Count} server library(ies).";
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private async Task AddLibraryAsync()
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        var paths = NewLibraryPath.Split(new[] { ';', '\r', '\n' },
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        IsServerBusy = true;
+        try
+        {
+            var result = await admin.AddLibraryAsync(
+                NewLibraryName, NewLibraryType, paths, NewLibraryMetadataLanguage);
+            Report(result, $"Library '{NewLibraryName}' created on the server.");
+            if (result.Success) { NewLibraryName = string.Empty; NewLibraryPath = string.Empty; await LoadLibrariesAsync(); }
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task RemoveLibraryAsync(ServerLibraryRow row)
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        var confirm = System.Windows.MessageBox.Show(
+            $"Remove the library '{row.Name}' from the server? Media files are not deleted, but the library and its metadata are.",
+            "Confirm library removal", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning);
+        if (confirm != System.Windows.MessageBoxResult.Yes) return;
+        IsServerBusy = true;
+        try
+        {
+            var result = await admin.RemoveLibraryAsync(row.Name);
+            Report(result, $"Library '{row.Name}' removed.");
+            await LoadLibrariesAsync();
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task ScanLibrariesAsync()
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        IsServerBusy = true;
+        try
+        {
+            var result = await admin.RefreshLibraryAsync();
+            Report(result, "Library scan requested. Progress appears in the library list.");
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task LoadTasksAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            var result = await admin.GetTasksAsync();
+            ServerTasks.Clear();
+            if (!result.Success || result.Value is null) { ServerError = result.Message; return; }
+            foreach (var task in result.Value.OrderBy(t => t.Category).ThenBy(t => t.Name))
+                ServerTasks.Add(new ServerTaskRow(task));
+            ServerStatus = $"{ServerTasks.Count} scheduled task(s).";
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private async Task RunTaskAsync(ServerTaskRow row, bool start)
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        IsServerBusy = true;
+        try
+        {
+            var result = start ? await admin.StartTaskAsync(row.Id) : await admin.StopTaskAsync(row.Id);
+            Report(result, $"Task '{row.Name}' {(start ? "started" : "stopped")}.");
+            await LoadTasksAsync();
+        }
+        finally { IsServerBusy = false; }
+    }
+
+    private async Task LoadLogFilesAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            var result = await admin.GetLogFilesAsync();
+            ServerLogs.Clear();
+            if (!result.Success || result.Value is null) { ServerError = result.Message; return; }
+            foreach (var log in result.Value.OrderByDescending(l => l.DateModified)) ServerLogs.Add(new ServerLogRow(log));
+            ServerStatus = $"{ServerLogs.Count} log file(s). Select one to read it.";
+            if (ServerLogs.Count > 0 && SelectedLogName is null) await LoadLogAsync(ServerLogs[0]);
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private async Task LoadLogAsync(ServerLogRow row)
+    {
+        var admin = Admin;
+        if (admin is null) return;
+        IsServerLoading = true;
+        try
+        {
+            var result = await admin.GetLogLinesAsync(row.Name);
+            if (!result.Success || result.Value is null) { ServerError = result.Message; return; }
+            SelectedLogName = row.Name;
+            _logLines = result.Value;
+            ApplyLogFilter();
+            ServerStatus = $"{row.Name} · {result.Value.Count} lines.";
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private List<string> _logLines = new();
+
+    private void ApplyLogFilter()
+    {
+        var filter = LogFilter?.Trim() ?? string.Empty;
+        var lines = string.IsNullOrWhiteSpace(filter)
+            ? _logLines
+            : _logLines.Where(l => l.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
+        // Never surface credentials that a server log might contain.
+        LogText = string.Join(Environment.NewLine, lines.Select(AppLogger.Redact));
+    }
+
+    private async Task LoadConversionsAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            var result = await admin.GetSyncJobsAsync();
+            if (!result.Success) { ServerError = result.Message; return; }
+            ConversionsText = result.Value is { Count: > 0 }
+                ? string.Join(Environment.NewLine, result.Value.Select(j =>
+                    $"{j.Id} · {j.Status} · {j.Progress}%"))
+                : "No conversion jobs on this server.";
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private string _conversionsText = "Open this section to load conversion jobs.";
+    public string ConversionsText { get => _conversionsText; private set => Set(ref _conversionsText, value); }
+
+    private async Task LoadLiveTvAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        IsServerLoading = true;
+        try
+        {
+            var info = await admin.GetLiveTvInfoAsync();
+            var tuners = await admin.GetTunerHostsAsync();
+            LiveTvText = info.Success && info.Value is not null
+                ? $"Live TV enabled: {info.Value.IsEnabled}. {(info.Value.EnabledUsers?.Count ?? 0)} enabled user(s). " +
+                  $"Tuners: {tuners.Value?.Count ?? 0}."
+                : "Live TV information is not available: " + info.Message;
+        }
+        finally { IsServerLoading = false; }
+    }
+
+    private string _liveTvText = "Open this section to query Live TV.";
+    public string LiveTvText { get => _liveTvText; private set => Set(ref _liveTvText, value); }
+
+    private async Task LoadPremiereAsync()
+    {
+        var admin = Admin;
+        if (admin is null) { ServerError = "Connect to a server first."; return; }
+        var dashboard = await admin.GetDashboardAsync();
+        PremiereText =
+            "The Emby API used by this client does not expose a verified Emby Premiere subscription record. " +
+            "Nothing is assumed here." + Environment.NewLine + Environment.NewLine +
+            $"Server: {dashboard.ServerName} · Emby {dashboard.Version}" + Environment.NewLine +
+            $"Hardware acceleration may require Premiere: {_main.Connection.ServerInfo?.HardwareAccelerationRequiresPremiere}";
+    }
+
+    private string _premiereText = "Open this section to query Premiere information.";
+    public string PremiereText { get => _premiereText; private set => Set(ref _premiereText, value); }
+}

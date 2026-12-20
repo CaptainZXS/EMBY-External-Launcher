@@ -79,7 +79,9 @@ public sealed class PlaybackManager : IDisposable
             var adapter = PlayerFactory.Create(kind, _settings.Current.Players);
             adapter.Exited += (_, _) => Message?.Invoke(this, "External player exited.");
 
-            var startTicks = item.UserData?.PlaybackPositionTicks ?? 0;
+            var startTicks = _settings.Current.Playback.ResumePlayback
+                ? item.UserData?.PlaybackPositionTicks ?? 0
+                : 0;
             if (!await adapter.PlayAsync(resolution.PathOrUrl, startTicks, ct).ConfigureAwait(false))
             {
                 Message?.Invoke(this, "The external player could not be started.");
@@ -105,7 +107,8 @@ public sealed class PlaybackManager : IDisposable
             RaiseState("Playing", startTicks);
             _logger.Info("Playback", $"Started '{item.Name}' via {PlayerFactory.DisplayName(kind)} ({resolution.Kind}).");
 
-            if (_settings.Current.Players.MonitorPlayback && adapter.CanControl)
+            if (_settings.Current.Players.MonitorPlayback && adapter.CanControl &&
+                _settings.Current.Playback.SyncProgress)
             {
                 _reportCts = new CancellationTokenSource();
                 _reportTask = ReportLoopAsync(_reportCts.Token);
@@ -146,7 +149,7 @@ public sealed class PlaybackManager : IDisposable
                     {
                         ItemId = _checkIn.ItemId,
                         MediaSourceId = _checkIn.MediaSourceId,
-                        PositionTicks = _checkIn.PositionTicks,
+                        PositionTicks = _settings.Current.Playback.RememberPosition ? _checkIn.PositionTicks : 0,
                         PlaySessionId = _checkIn.PlaySessionId
                     }, ct).ConfigureAwait(false);
                 }
@@ -261,6 +264,7 @@ public sealed class PlaybackManager : IDisposable
 
     private async void WsOnCommandReceived(object? sender, WsCommandEventArgs e)
     {
+        if (!_settings.Current.Keyboard.RemoteControlEnabled) return;
         try
         {
             switch (e.MessageType)

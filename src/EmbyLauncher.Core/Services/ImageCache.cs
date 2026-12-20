@@ -12,7 +12,9 @@ public sealed class ImageCache
     private readonly EmbyApiClient _api;
     private readonly AppLogger _logger;
     private readonly string _folder;
-    private readonly ConcurrentDictionary<string, Task<string?>> _inFlight = new();
+    // Shared across ImageCache instances: the home page, library and details
+    // views each create one, and must not download the same artwork twice.
+    private static readonly ConcurrentDictionary<string, Task<string?>> InFlight = new();
 
     public ImageCache(EmbyApiClient api, AppLogger logger)
     {
@@ -41,28 +43,45 @@ public sealed class ImageCache
             _ => item.PrimaryImageTag
         };
 
-        var cached = GetCachedPath(item.Id!, imageType, tag);
-        if (cached is not null) return Task.FromResult<string?>(cached);
+        var file = Path.Combine(_folder, SafeName(item.Id!) + "-" + imageType + "-" + SafeName(tag ?? "none") + ".jpg");
+        if (File.Exists(file)) return Task.FromResult<string?>(file);
 
-        var key = item.Id + "|" + imageType + "|" + (tag ?? string.Empty);
-        return _inFlight.GetOrAdd(key, _ => DownloadAsync(item, imageType, tag, width, height));
+        return InFlight.GetOrAdd(file, _ => DownloadAsync(item, imageType, tag, width, height, file));
     }
 
-    private async Task<string?> DownloadAsync(BaseItemDto item, string imageType, string? tag, int width, int height)
+    private async Task<string?> DownloadAsync(BaseItemDto item, string imageType, string? tag,
+        int width, int height, string file)
     {
         try
         {
             var bytes = await _api.GetImageBytesAsync(
                 item.Id!, imageType, tag, width, height > 0 ? height : null);
             if (bytes is null) return null;
-            var file = Path.Combine(_folder, SafeName(item.Id!) + "-" + imageType + "-" + SafeName(tag ?? "none") + ".jpg");
-            await File.WriteAllBytesAsync(file, bytes);
-            return file;
+
+            // Write to a unique temp file first, then publish atomically. Two
+            // views (or two cache instances) may race for the same artwork;
+            // the loser simply reuses the file the winner published.
+            var temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            await File.WriteAllBytesAsync(temp, bytes);
+            try
+            {
+                if (!File.Exists(file)) File.Move(temp, file);
+                else File.Delete(temp);
+            }
+            catch (IOException)
+            {
+                try { File.Delete(temp); } catch { /* best effort */ }
+            }
+            return File.Exists(file) ? file : null;
         }
         catch (Exception ex)
         {
             _logger.Debug("Images", $"Could not load {imageType} for '{item.Name}': {ex.Message}");
             return null;
+        }
+        finally
+        {
+            InFlight.TryRemove(file, out _);
         }
     }
 

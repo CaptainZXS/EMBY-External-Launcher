@@ -10,6 +10,15 @@ namespace EmbyLauncher.Core.Models;
 
 public sealed class ItemQuery
 {
+    /// <summary>Default field set: everything the Emby UI reads from a list item.</summary>
+    public const string DefaultFields =
+        "Path,MediaSources,RunTimeTicks,PrimaryImageAspectRatio,Container,Size,Overview," +
+        "Genres,CommunityRating,CriticRating,OfficialRating,ProductionYear,PremiereDate,People," +
+        "Studios,ProviderIds,DateCreated,ChildCount,RecursiveItemCount,SeriesName,SeasonName," +
+        "IndexNumber,ParentIndexNumber,ImageTags,BackdropImageTags,ParentThumbItemId," +
+        "ParentThumbImageTag,PrimaryImageTag,MediaStreams,UserData,Status,Taglines," +
+        "OriginalTitle,EndDate,Album,AlbumId,AlbumPrimaryImageTag,Artists,ArtistItems,AlbumArtists";
+
     public string? ParentId { get; set; }
     public string? SearchTerm { get; set; }
     public int StartIndex { get; set; }
@@ -17,9 +26,17 @@ public sealed class ItemQuery
     public string? SortBy { get; set; }
     public string? SortOrder { get; set; }
     public string? IncludeItemTypes { get; set; }
+    public string? ExcludeItemTypes { get; set; }
+    public string? MediaTypes { get; set; }
     public string? Filters { get; set; }
+    public string? Genres { get; set; }
+    public string? Years { get; set; }
+    public string? Studios { get; set; }
+    public string? Person { get; set; }
+    public bool? IsFavorite { get; set; }
+    public bool? IsPlayed { get; set; }
     public bool Recursive { get; set; }
-    public string? Fields { get; set; } = "Path,MediaSources,RunTimeTicks,PrimaryImageAspectRatio,Container,Size";
+    public string? Fields { get; set; } = DefaultFields;
 }
 
 // ---------------------------------------------------------------- WebSocket

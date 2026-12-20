@@ -8,79 +8,121 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Shared.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+
+            <DataTemplate x:Key="HomeSectionTemplate">
+                <StackPanel Margin="0,0,0,22">
+                    <Grid Margin="0,0,0,6">
+                        <TextBlock Text="{Binding Title}" Style="{StaticResource Subheading}"/>
+                        <TextBlock Text="{Binding Items.Count, StringFormat={}{0} items}" Style="{StaticResource Muted}"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Muted}"
+                               Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVis}}" Margin="2,2,0,6"/>
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                  Visibility="{Binding HasItems, Converter={StaticResource BoolToVis}}">
+                        <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource PosterTile}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                  Visibility="{Binding HasLibraryItems, Converter={StaticResource BoolToVis}}">
+                        <ItemsControl ItemsSource="{Binding LibraryItems}" ItemTemplate="{StaticResource LibraryTile}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </StackPanel>
+            </DataTemplate>
         </ResourceDictionary>
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="32,26,32,50">
-            <TextBlock Text="Welcome back" Style="{StaticResource Subheading}" Foreground="{StaticResource AccentBrush}"/>
-            <TextBlock Text="Your server at a glance" Style="{StaticResource Muted}" Margin="0,2,0,18"/>
+        <StackPanel Margin="32,24,32,50">
 
-            <Grid Margin="0,0,0,26">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <Border Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,10,0"
-                        ctx:ContextMenuBehavior.Kind="ConnectionInfo">
-                    <StackPanel>
-                        <TextBlock Text="SERVER" Style="{StaticResource Muted}" FontSize="10"/>
-                        <TextBlock Text="{Binding ServerName}" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0"
-                                   ctx:ContextMenuBehavior.Kind="Text"/>
-                        <TextBlock Text="{Binding Version}" Style="{StaticResource Muted}" Margin="0,2,0,0"
-                                   ctx:ContextMenuBehavior.Kind="Text"/>
+            <!-- Welcome header -->
+            <Grid Margin="0,0,0,18">
+                <StackPanel Orientation="Horizontal">
+                    <Border Width="52" Height="52" CornerRadius="26" Background="{StaticResource AccentBrush}">
+                        <TextBlock Text="{Binding UserInitial}" Foreground="White" FontSize="22" FontWeight="Bold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Margin="16,2,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding UserName, StringFormat='Welcome back, {0}'}" Style="{StaticResource Heading}" FontSize="24"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                            <Ellipse Width="8" Height="8" Fill="{StaticResource SuccessBrush}" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding ServerName}" Style="{StaticResource Muted}" Margin="7,0,0,0"/>
+                            <TextBlock Text="{Binding Version, StringFormat=· Emby {0}}" Style="{StaticResource Muted}" Margin="6,0,0,0"/>
+                            <TextBlock Text="{Binding Summary, StringFormat=· {0}}" Style="{StaticResource Muted}" Margin="6,0,0,0"/>
+                        </StackPanel>
                     </StackPanel>
-                </Border>
-                <Border Grid.Column="1" Style="{StaticResource Card}" Margin="5,0,5,0"
-                        ctx:ContextMenuBehavior.Kind="ConnectionInfo">
-                    <StackPanel>
-                        <TextBlock Text="USER" Style="{StaticResource Muted}" FontSize="10"/>
-                        <TextBlock Text="{Binding UserName}" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0"
-                                   ctx:ContextMenuBehavior.Kind="Text"/>
-                        <TextBlock Text="Authenticated session" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
-                    </StackPanel>
-                </Border>
-                <Border Grid.Column="2" Style="{StaticResource Card}" Margin="5,0,5,0">
-                    <StackPanel>
-                        <TextBlock Text="LIBRARIES" Style="{StaticResource Muted}" FontSize="10"/>
-                        <TextBlock Text="{Binding Libraries.Count}" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0"/>
-                        <TextBlock Text="{Binding Summary}" Style="{StaticResource Muted}" Margin="0,2,0,0"
-                                   TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
-                </Border>
-                <Border Grid.Column="3" Style="{StaticResource Card}" Margin="10,0,0,0">
-                    <StackPanel>
-                        <TextBlock Text="PLAYER" Style="{StaticResource Muted}" FontSize="10"/>
-                        <TextBlock Text="External" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0"/>
-                        <TextBlock Text="MPC-HC · VLC · mpv" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
-                    </StackPanel>
-                </Border>
+                </StackPanel>
+                <Button Content="↻ Refresh" Style="{StaticResource GhostButton}" HorizontalAlignment="Right"
+                        VerticalAlignment="Center" Command="{Binding RefreshCommand}"/>
             </Grid>
 
-            <TextBlock Text="Libraries" Style="{StaticResource Subheading}" Margin="0,0,0,8"/>
-            <ItemsControl ItemsSource="{Binding Libraries}" ItemTemplate="{StaticResource PosterTile}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <WrapPanel/>
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-            </ItemsControl>
+            <!-- Error state: never silently show an empty library -->
+            <Border Background="#33F85149" BorderBrush="{StaticResource ErrorBrush}" BorderThickness="1"
+                    CornerRadius="8" Padding="14" Margin="0,0,0,16"
+                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                    <TextBlock Text="Some home data could not be loaded" FontWeight="SemiBold"
+                               Foreground="{StaticResource ErrorBrush}"/>
+                    <TextBlock Text="{Binding ErrorText}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="12"/>
+                    <Button Content="Retry" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
+                            Margin="0,8,0,0" Command="{Binding RefreshCommand}"/>
+                </StackPanel>
+            </Border>
 
-            <TextBlock Text="Continue watching" Style="{StaticResource Subheading}" Margin="0,24,0,8"/>
-            <ItemsControl ItemsSource="{Binding ContinueWatching}" ItemTemplate="{StaticResource PosterTile}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-            </ItemsControl>
+            <!-- Explicit user selection for server-level credentials (API key) -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16"
+                    Visibility="{Binding NeedsUserSelection, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                    <TextBlock Text="Choose an Emby user" Style="{StaticResource Subheading}"/>
+                    <TextBlock Text="The API key is valid, but it is a server-level credential and does not identify a user. Pick the account whose libraries and watch state you want to browse."
+                               Style="{StaticResource Muted}" Margin="0,4,0,10" MaxWidth="720" HorizontalAlignment="Left"/>
+                    <ItemsControl ItemsSource="{Binding AvailableUsers}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                        Command="{Binding DataContext.SelectUserCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Border Width="24" Height="24" CornerRadius="12" Background="{StaticResource AccentBrush}">
+                                            <TextBlock Text="{Binding Initial}" Foreground="White" FontWeight="Bold"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Text="{Binding Name}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
 
-            <TextBlock Text="Recently added" Style="{StaticResource Subheading}" Margin="0,24,0,8"/>
-            <ItemsControl ItemsSource="{Binding RecentlyAdded}" ItemTemplate="{StaticResource PosterTile}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-            </ItemsControl>
+            <TextBlock Text="Loading your media…" Style="{StaticResource Muted}" Margin="2,4,0,10"
+                       Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>
+
+            <ItemsControl ItemsSource="{Binding Sections}" ItemTemplate="{StaticResource HomeSectionTemplate}"/>
+
+            <TextBlock Text="No sections are enabled. Turn sections on in Settings → Home Screen." Margin="2,8,0,0">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasSections}" Value="False">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
         </StackPanel>
     </ScrollViewer>
 </UserControl>
