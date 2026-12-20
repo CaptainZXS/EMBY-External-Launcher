@@ -20,19 +20,57 @@
                                Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVis}}" Margin="2,2,0,6"/>
                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                   Visibility="{Binding HasItems, Converter={StaticResource BoolToVis}}">
-                        <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource PosterTile}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                        </ItemsControl>
+                        <ListBox ItemsSource="{Binding Items}" ItemTemplate="{StaticResource PosterTile}"
+                                 Height="320" Background="Transparent" BorderThickness="0"
+                                 SelectionMode="Single" Focusable="False"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                 ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                 VirtualizingPanel.IsVirtualizing="True"
+                                 VirtualizingPanel.VirtualizationMode="Recycling">
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel Orientation="Horizontal" VirtualizationMode="Recycling"/>
+                                </ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Background" Value="Transparent"/>
+                                    <Setter Property="BorderThickness" Value="0"/>
+                                    <Setter Property="Padding" Value="0"/>
+                                    <Setter Property="Margin" Value="0"/>
+                                    <Setter Property="Focusable" Value="False"/>
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                        </ListBox>
                     </ScrollViewer>
                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                   Visibility="{Binding HasLibraryItems, Converter={StaticResource BoolToVis}}">
-                        <ItemsControl ItemsSource="{Binding LibraryItems}" ItemTemplate="{StaticResource LibraryTile}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                        </ItemsControl>
+                        <ListBox ItemsSource="{Binding LibraryItems}" ItemTemplate="{StaticResource LibraryTile}"
+                                 Height="320" Background="Transparent" BorderThickness="0"
+                                 SelectionMode="Single" Focusable="False"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                 ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                 VirtualizingPanel.IsVirtualizing="True"
+                                 VirtualizingPanel.VirtualizationMode="Recycling">
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel Orientation="Horizontal" VirtualizationMode="Recycling"/>
+                                </ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Background" Value="Transparent"/>
+                                    <Setter Property="BorderThickness" Value="0"/>
+                                    <Setter Property="Padding" Value="0"/>
+                                    <Setter Property="Margin" Value="0"/>
+                                    <Setter Property="Focusable" Value="False"/>
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                        </ListBox>
                     </ScrollViewer>
                 </StackPanel>
             </DataTemplate>
@@ -62,6 +100,36 @@
                 <Button Content="↻ Refresh" Style="{StaticResource GhostButton}" HorizontalAlignment="Right"
                         VerticalAlignment="Center" Command="{Binding RefreshCommand}"/>
             </Grid>
+
+            <!-- Featured media: real resume / recently-added content -->
+            <Border Height="300" CornerRadius="14" Margin="0,0,0,20" ClipToBounds="True"
+                    BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1"
+                    Visibility="{Binding HasFeatured, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Image Source="{Binding FeaturedBackdropPath}" Stretch="UniformToFill"/>
+                    <Border Background="#B0080D14"/>
+                    <Border Background="#E0080D14" Width="520" HorizontalAlignment="Left" Padding="26,20">
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="FEATURED" Style="{StaticResource Muted}" FontWeight="SemiBold"
+                                       Foreground="{StaticResource AccentBrush}" Margin="0,0,0,8"/>
+                            <TextBlock Text="{Binding FeaturedTitle}" Foreground="{StaticResource TextBrush}"
+                                       FontSize="32" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding FeaturedMeta}" Foreground="{StaticResource AccentBrush}"
+                                       Margin="0,6,0,0" FontSize="13"/>
+                            <TextBlock Text="{Binding FeaturedOverview}" Foreground="{StaticResource TextBrush}"
+                                       Opacity="0.85" TextWrapping="Wrap" MaxHeight="96" Margin="0,12,0,0"
+                                       FontSize="13"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,20,0,0">
+                                <Button Content="▶  Play" Command="{Binding FeaturedPlayCommand}"
+                                        Background="{StaticResource AccentBrush}" Foreground="White"
+                                        BorderThickness="0" Padding="20,9" FontWeight="SemiBold" Cursor="Hand"/>
+                                <Button Content="ⓘ  Details" Style="{StaticResource GhostButton}"
+                                        Command="{Binding FeaturedDetailsCommand}" Margin="12,0,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
 
             <!-- Error state: never silently show an empty library -->
             <Border Background="#33F85149" BorderBrush="{StaticResource ErrorBrush}" BorderThickness="1"
@@ -106,8 +174,13 @@
                 </StackPanel>
             </Border>
 
-            <TextBlock Text="Loading your media…" Style="{StaticResource Muted}" Margin="2,4,0,10"
-                       Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>
+            <StackPanel Orientation="Horizontal" Margin="2,4,0,10"
+                        Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}">
+                <ProgressBar Width="110" Height="3" IsIndeterminate="True" Margin="0,0,8,0"
+                             Foreground="{StaticResource AccentBrush}" Background="Transparent"
+                             BorderThickness="0"/>
+                <TextBlock Text="Loading your media…" Style="{StaticResource Muted}"/>
+            </StackPanel>
 
             <ItemsControl ItemsSource="{Binding Sections}" ItemTemplate="{StaticResource HomeSectionTemplate}"/>
 

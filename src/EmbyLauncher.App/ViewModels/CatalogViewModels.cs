@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Windows.Input;
 using EmbyLauncher.App.Services;
@@ -9,10 +10,20 @@ namespace EmbyLauncher.App.ViewModels;
 
 public sealed class ItemTile : ObservableObject
 {
+    private bool _isImageLoading;
+
     public BaseItemDto Item { get; }
     public string Name => Item.Name ?? "(untitled)";
     public string Subtitle { get; private set; } = string.Empty;
     public string? ImagePath { get; private set; }
+
+    /// <summary>True while artwork is queued/downloading, so the template can show a placeholder.</summary>
+    public bool IsImageLoading { get => _isImageLoading; private set => Set(ref _isImageLoading, value); }
+    /// <summary>True once artwork has been published to disk.</summary>
+    public bool HasImage => ImagePath is not null;
+    /// <summary>True once loading has finished and no artwork was available (shows a glyph).</summary>
+    public bool NoImage => !_isImageLoading && ImagePath is null;
+
     public bool IsFolder => Item.IsFolder == true;
     public bool Played => Item.UserData?.Played == true;
     public bool Favorite => Item.UserData?.IsFavorite == true;
@@ -57,11 +68,25 @@ public sealed class ItemTile : ObservableObject
 
     public async Task LoadImageAsync(ImageCache cache)
     {
-        var type = Item.Type == "Episode" ? "Thumb" : "Primary";
-        ImagePath = await cache.GetImageAsync(Item, type, 320, type == "Thumb" ? 180 : 0);
-        if (ImagePath is null && type != "Primary")
-            ImagePath = await cache.GetImageAsync(Item, "Primary", 320);
-        OnPropertyChanged(nameof(ImagePath));
+        // Signal the placeholder synchronously so tiles show something useful
+        // while their (throttled) image request is queued in ImageCache.
+        IsImageLoading = true;
+        OnPropertyChanged(nameof(HasImage));
+        OnPropertyChanged(nameof(NoImage));
+        try
+        {
+            var type = Item.Type == "Episode" ? "Thumb" : "Primary";
+            ImagePath = await cache.GetImageAsync(Item, type, 320, type == "Thumb" ? 180 : 0);
+            if (ImagePath is null && type != "Primary")
+                ImagePath = await cache.GetImageAsync(Item, "Primary", 320);
+        }
+        finally
+        {
+            IsImageLoading = false;
+            OnPropertyChanged(nameof(ImagePath));
+            OnPropertyChanged(nameof(HasImage));
+            OnPropertyChanged(nameof(NoImage));
+        }
     }
 
     /// <summary>Update the local user-data flags after a favorite/played change.</summary>
@@ -127,6 +152,16 @@ public sealed class ItemTile : ObservableObject
     };
 }
 
+/// <summary>Builds an ImageCache wired to the current performance tunables.</summary>
+internal static class ImageCacheFactory
+{
+    public static ImageCache Create(EmbyApiClient api, MainViewModel main)
+    {
+        var perf = main.Settings.Current.Performance;
+        return new ImageCache(api, main.Logger, perf.ConcurrentImageRequests, perf.ImageCacheLimitMb);
+    }
+}
+
 /// <summary>One configurable block on the home page.</summary>
 public sealed class HomeSection : ObservableObject
 {
@@ -181,7 +216,16 @@ public sealed class DashboardViewModel : ObservableObject
     private bool _isLoaded;
     private bool _needsUserSelection;
 
+    // TTL + in-flight dedupe. Navigation (and OnConnectedAsync) both call
+    // LoadAsync(); without this gate the same Emby queries would run twice.
+    private readonly object _loadSync = new();
+    private Task? _inFlightLoad;
+    private DateTime _lastLoadedUtc;
+    private bool _hasLoaded;
+
     public DashboardViewModel(MainViewModel main) => _main = main;
+
+    private int HomeCacheSeconds => Math.Max(0, _main.Settings.Current.Performance?.HomeCacheSeconds ?? 30);
 
     public ObservableCollection<HomeSection> Sections { get; } = new();
     public ObservableCollection<UserOption> AvailableUsers { get; } = new();
@@ -198,6 +242,32 @@ public sealed class DashboardViewModel : ObservableObject
     public bool NeedsUserSelection { get => _needsUserSelection; set => Set(ref _needsUserSelection, value); }
     public bool HasSections => Sections.Count > 0;
 
+    // Cinematic hero: always built from real resume / recently-added data.
+    private BaseItemDto? _featured;
+    private string _featuredTitle = string.Empty;
+    private string _featuredOverview = string.Empty;
+    private string _featuredMeta = string.Empty;
+    private string? _featuredBackdrop;
+    public BaseItemDto? FeaturedItem
+    {
+        get => _featured;
+        private set { if (Set(ref _featured, value)) OnPropertyChanged(nameof(HasFeatured)); }
+    }
+    public string FeaturedTitle { get => _featuredTitle; private set => Set(ref _featuredTitle, value); }
+    public string FeaturedOverview { get => _featuredOverview; private set => Set(ref _featuredOverview, value); }
+    public string FeaturedMeta { get => _featuredMeta; private set => Set(ref _featuredMeta, value); }
+    public string? FeaturedBackdropPath { get => _featuredBackdrop; private set => Set(ref _featuredBackdrop, value); }
+    public bool HasFeatured => FeaturedItem is not null;
+
+    public ICommand FeaturedPlayCommand => new RelayCommand(async _ =>
+    {
+        if (FeaturedItem is not null) await _main.PlayItemAsync(FeaturedItem);
+    });
+    public ICommand FeaturedDetailsCommand => new RelayCommand(_ =>
+    {
+        if (FeaturedItem is not null) _main.ShowDetails(FeaturedItem);
+    });
+
     public ICommand OpenLibraryCommand => new RelayCommand(obj =>
     {
         if (obj is not ItemTile tile) return;
@@ -211,7 +281,7 @@ public sealed class DashboardViewModel : ObservableObject
     public ICommand PlayCommand => new RelayCommand(async obj =>
     {
         if (obj is ItemTile tile && _main.Connection.Playback is not null)
-            await _main.Connection.Playback.StartAsync(tile.Item);
+            await _main.PlayItemAsync(tile.Item);
     });
     public ICommand ToggleFavoriteCommand => new RelayCommand(async obj =>
     {
@@ -232,12 +302,53 @@ public sealed class DashboardViewModel : ObservableObject
         var id = obj is UserOption option ? option.Id : obj as string;
         if (string.IsNullOrWhiteSpace(id)) return;
         var result = await _main.Connection.SelectUserAsync(id);
-        if (result.Success) await LoadAsync();
+        if (result.Success) await RefreshAsync(force: true);
         else ErrorText = result.Error ?? "Could not select the user.";
     });
-    public ICommand RefreshCommand => new RelayCommand(async _ => await LoadAsync());
+    public ICommand RefreshCommand => new RelayCommand(async _ => await RefreshAsync(force: true));
 
-    public async Task LoadAsync()
+    /// <summary>Navigation-safe entry point. Cheap repeat calls within the TTL
+    /// window are served from the existing sections instead of hitting Emby.</summary>
+    public Task LoadAsync() => LoadInternalAsync(force: false);
+
+    /// <summary>Alias kept for callers that want the navigation-safe semantics explicitly.</summary>
+    public Task LoadIfStaleAsync() => LoadInternalAsync(force: false);
+
+    /// <summary>Forced path used by manual refresh and user switching.</summary>
+    public Task RefreshAsync(bool force = true) => LoadInternalAsync(force);
+
+    private Task LoadInternalAsync(bool force)
+    {
+        if (!force && _hasLoaded &&
+            DateTime.UtcNow - _lastLoadedUtc < TimeSpan.FromSeconds(HomeCacheSeconds))
+            return Task.CompletedTask;
+
+        lock (_loadSync)
+        {
+            // A load already running: join it rather than starting a second
+            // set of queries. (Covers simultaneous navigation events.)
+            if (_inFlightLoad is not null && !_inFlightLoad.IsCompleted)
+                return _inFlightLoad;
+            _inFlightLoad = LoadCoreAsync(force);
+            return _inFlightLoad;
+        }
+    }
+
+    private void MarkLoaded()
+    {
+        _lastLoadedUtc = DateTime.UtcNow;
+        _hasLoaded = true;
+        IsLoaded = true;
+    }
+
+    private static async Task<QueryResultBaseItemDto?> QuerySafeAsync(
+        Func<Task<QueryResultBaseItemDto?>> query, string errorPrefix, ConcurrentBag<string> errors)
+    {
+        try { return await query(); }
+        catch (Exception ex) { errors.Add(errorPrefix + " " + ex.Message); return null; }
+    }
+
+    private async Task LoadCoreAsync(bool force)
     {
         var api = _main.Connection.Api;
         if (api is null)
@@ -264,45 +375,51 @@ public sealed class DashboardViewModel : ObservableObject
                 foreach (var user in _main.Connection.AvailableUsers)
                     AvailableUsers.Add(new UserOption(user));
                 Summary = "The API key is valid. Choose which Emby user to browse as.";
+                MarkLoaded();
                 return;
             }
 
             var prefs = _main.Settings.Current.HomeScreen;
-            var errors = new List<string>();
-            QueryResultBaseItemDto? views = null, resume = null, recent = null, favorites = null, watched = null;
+            var errors = new ConcurrentBag<string>();
+            var limit = Math.Max(1, prefs.ItemLimit);
 
-            try { views = await api.GetUserViewsAsync(); }
-            catch (Exception ex) { errors.Add("Libraries could not be loaded: " + ex.Message); }
-
+            // These sections are independent of each other: run them in
+            // parallel and capture each failure locally so one bad section
+            // cannot abort the rest of the home page.
+            var viewsTask = QuerySafeAsync(() => api.GetUserViewsAsync(),
+                "Libraries could not be loaded:", errors);
+            Task<QueryResultBaseItemDto?>? resumeTask = null, recentTask = null,
+                favoritesTask = null, watchedTask = null;
             if (prefs.ShowContinueWatching)
-            {
-                try { resume = await api.GetResumeItemsAsync(Math.Max(1, prefs.ItemLimit)); }
-                catch (Exception ex) { errors.Add("Continue Watching could not be loaded: " + ex.Message); }
-            }
+                resumeTask = QuerySafeAsync(() => api.GetResumeItemsAsync(limit),
+                    "Continue Watching could not be loaded:", errors);
             if (prefs.ShowRecentlyAdded)
-            {
-                try { recent = await api.GetLatestItemsAsync(Math.Max(1, prefs.ItemLimit)); }
-                catch (Exception ex) { errors.Add("Recently Added could not be loaded: " + ex.Message); }
-            }
+                recentTask = QuerySafeAsync(() => api.GetLatestItemsAsync(limit),
+                    "Recently Added could not be loaded:", errors);
             if (prefs.ShowFavorites)
-            {
-                try { favorites = await api.GetFavoritesAsync(Math.Max(1, prefs.ItemLimit)); }
-                catch (Exception ex) { errors.Add("Favorites could not be loaded: " + ex.Message); }
-            }
+                favoritesTask = QuerySafeAsync(() => api.GetFavoritesAsync(limit),
+                    "Favorites could not be loaded:", errors);
             if (prefs.ShowRecommended)
-            {
-                try
+                watchedTask = QuerySafeAsync(() => api.GetItemsAsync(new ItemQuery
                 {
-                    watched = await api.GetItemsAsync(new ItemQuery
-                    {
-                        Recursive = true, IsPlayed = true, Limit = Math.Max(1, prefs.ItemLimit),
-                        SortBy = "DatePlayed", SortOrder = "Descending", MediaTypes = "Video,Audio"
-                    });
-                }
-                catch (Exception ex) { errors.Add("Recently Watched could not be loaded: " + ex.Message); }
-            }
+                    Recursive = true, IsPlayed = true, Limit = limit,
+                    SortBy = "DatePlayed", SortOrder = "Descending", MediaTypes = "Video,Audio"
+                }), "Recently Watched could not be loaded:", errors);
 
-            var cache = new ImageCache(api, _main.Logger);
+            var pending = new List<Task> { viewsTask };
+            if (resumeTask is not null) pending.Add(resumeTask);
+            if (recentTask is not null) pending.Add(recentTask);
+            if (favoritesTask is not null) pending.Add(favoritesTask);
+            if (watchedTask is not null) pending.Add(watchedTask);
+            await Task.WhenAll(pending);
+
+            var views = await viewsTask;
+            var resume = resumeTask is null ? null : await resumeTask;
+            var recent = recentTask is null ? null : await recentTask;
+            var favorites = favoritesTask is null ? null : await favoritesTask;
+            var watched = watchedTask is null ? null : await watchedTask;
+
+            var cache = ImageCacheFactory.Create(api, _main);
             var hidden = new HashSet<string>(prefs.HiddenLibraryIds ?? new List<string>());
             var libraryItems = (views?.Items ?? new List<BaseItemDto>())
                 .Where(v => v.Id is null || !hidden.Contains(v.Id)).ToList();
@@ -338,11 +455,29 @@ public sealed class DashboardViewModel : ObservableObject
                 }
             }
 
+            var featured = resume?.Items?.FirstOrDefault()
+                           ?? recent?.Items?.FirstOrDefault()
+                           ?? watched?.Items?.FirstOrDefault();
+            FeaturedItem = featured;
+            if (featured is not null)
+            {
+                FeaturedTitle = featured.Name ?? "Featured";
+                FeaturedOverview = featured.Overview ?? string.Empty;
+                FeaturedMeta = string.Join(" · ", new[]
+                {
+                    featured.Type ?? string.Empty,
+                    featured.ProductionYear?.ToString() ?? string.Empty,
+                    featured.CommunityRating is { } rating ? $"★ {rating:0.0}" : string.Empty
+                }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                FeaturedBackdropPath = await cache.GetImageAsync(featured, "Backdrop",
+                    _main.Settings.Current.Performance.BackdropRequestWidth);
+            }
+
             var mediaCount = views?.Items.Sum(v => v.RecursiveItemCount ?? v.ChildCount ?? 0) ?? 0;
             Summary = $"{libraryItems.Count} libraries · {mediaCount} items indexed";
             ErrorText = errors.Count == 0 ? string.Empty : string.Join(Environment.NewLine, errors);
             OnPropertyChanged(nameof(HasSections));
-            IsLoaded = true;
+            MarkLoaded();
         }
         catch (Exception ex)
         {
@@ -403,6 +538,7 @@ public sealed class LibraryViewModel : ObservableObject
         _isGrid = !main.Settings.Current.Display.ListViewByDefault;
         var preferredSort = main.Settings.Current.HomeScreen.DefaultSort;
         if (!string.IsNullOrWhiteSpace(preferredSort)) _sortBy = preferredSort;
+        _pageSize = Math.Max(1, main.Settings.Current.Performance?.LibraryPageSize ?? 60);
     }
 
     public ObservableCollection<ItemTile> Libraries { get; } = new();
@@ -449,8 +585,33 @@ public sealed class LibraryViewModel : ObservableObject
     public ICommand PlayCommand => new RelayCommand(async obj =>
     {
         if (obj is ItemTile tile && _main.Connection.Playback is not null)
-            await _main.Connection.Playback.StartAsync(tile.Item);
+            await _main.PlayItemAsync(tile.Item);
     });
+
+    /// <summary>Play all audio tracks in the current folder/album in the dedicated music player.</summary>
+    public ICommand PlayAllCommand => new RelayCommand(async _ =>
+    {
+        var api = _main.Connection.Api;
+        if (api is null) return;
+        var tracks = Items.Where(t => string.Equals(t.Item.MediaType, "Audio", StringComparison.OrdinalIgnoreCase))
+                          .Select(t => t.Item).ToList();
+        if (tracks.Count == 0 && _currentFolder?.Id is not null)
+        {
+            try
+            {
+                var result = await api.GetItemsAsync(new ItemQuery
+                {
+                    ParentId = _currentFolder.Id, Recursive = true, IncludeItemTypes = "Audio",
+                    Limit = Math.Max(20, _main.Settings.Current.Performance.LibraryPageSize * 8),
+                    SortBy = "IndexNumber", SortOrder = "Ascending"
+                });
+                tracks = result?.Items?.ToList() ?? new List<BaseItemDto>();
+            }
+            catch (Exception ex) { _main.Logger.Warning("Audio", $"Could not load tracks: {ex.Message}"); }
+        }
+        if (tracks.Count > 0) await _main.PlayAudioQueueAsync(tracks);
+    });
+
     public ICommand ToggleFavoriteCommand => new RelayCommand(async obj =>
     {
         if (obj is not ItemTile tile || tile.Item.Id is null || _main.Connection.Api is null) return;
@@ -542,11 +703,12 @@ public sealed class LibraryViewModel : ObservableObject
         {
             var views = await api.GetUserViewsAsync();
             Libraries.Clear();
+            var viewCache = ImageCacheFactory.Create(api, _main);
             foreach (var view in views?.Items ?? new List<BaseItemDto>())
             {
                 var tile = new ItemTile(view);
                 Libraries.Add(tile);
-                _ = tile.LoadImageAsync(new ImageCache(api, _main.Logger));
+                _ = tile.LoadImageAsync(viewCache);
             }
             _viewsLoaded = true;
             if (_path.Count == 0 && Libraries.Count > 0)
@@ -637,7 +799,7 @@ public sealed class LibraryViewModel : ObservableObject
 
             var result = await api.GetItemsAsync(query);
             Items.Clear();
-            var cache = new ImageCache(api, _main.Logger);
+            var cache = ImageCacheFactory.Create(api, _main);
             if (result is not null)
             {
                 _totalItems = result.TotalRecordCount ?? result.Items.Count;
@@ -783,9 +945,10 @@ public sealed class DetailsViewModel : ObservableObject
         {
             var full = await api.GetItemAsync(item.Id!) ?? item;
             Item = full;
-            var cache = new ImageCache(api, _main.Logger);
-            PosterPath = await cache.GetImageAsync(full, "Primary", 500);
-            BackdropPath = await cache.GetImageAsync(full, "Backdrop", 1280);
+            var cache = ImageCacheFactory.Create(api, _main);
+            var perf = _main.Settings.Current.Performance;
+            PosterPath = await cache.GetImageAsync(full, "Primary", Math.Max(1, perf.PosterRequestWidth));
+            BackdropPath = await cache.GetImageAsync(full, "Backdrop", Math.Max(1, perf.BackdropRequestWidth));
 
             var source = full.MediaSources?.FirstOrDefault();
             var video = source?.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Video)
@@ -893,8 +1056,7 @@ public sealed class DetailsViewModel : ObservableObject
     private async Task PlayAsync(bool transcode)
     {
         var api = _main.Connection.Api;
-        var playback = _main.Connection.Playback;
-        if (api is null || playback is null || Item?.Id is null) return;
+        if (api is null || Item?.Id is null) return;
 
         if (_main.Settings.Current.Playback.ConfirmBeforePlay)
         {
@@ -905,14 +1067,12 @@ public sealed class DetailsViewModel : ObservableObject
         }
 
         var item = await api.GetItemAsync(Item.Id) ?? Item;
-        if (transcode)
+        if (string.Equals(item.MediaType, "Audio", StringComparison.OrdinalIgnoreCase))
         {
-            var resolver = new MediaResolver(api, _main.Settings.Current, _main.Logger);
-            var url = resolver.GetTranscodeUrl(item);
-            await playback.StartWithUrlAsync(item, url);
+            await _main.PlayAudioQueueAsync(new[] { item });
             return;
         }
-        await playback.StartAsync(item);
+        await _main.PlayVideoAsync(item, transcode);
     }
 
     private static string BuildMetadata(BaseItemDto item)
@@ -962,7 +1122,7 @@ public sealed class SearchViewModel : ObservableObject
     public ICommand PlayCommand => new RelayCommand(async obj =>
     {
         if (obj is ItemTile tile && _main.Connection.Playback is not null)
-            await _main.Connection.Playback.StartAsync(tile.Item);
+            await _main.PlayItemAsync(tile.Item);
     });
     public ICommand ToggleFavoriteCommand => new RelayCommand(async obj =>
     {
@@ -992,7 +1152,7 @@ public sealed class SearchViewModel : ObservableObject
         {
             var result = await api.SearchAsync(Term.Trim());
             Results.Clear();
-            var cache = new ImageCache(api, _main.Logger);
+            var cache = ImageCacheFactory.Create(api, _main);
             foreach (var item in result?.Items ?? new List<BaseItemDto>())
             {
                 var tile = new ItemTile(item);

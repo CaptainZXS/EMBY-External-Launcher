@@ -89,6 +89,9 @@ public sealed class EmbyApiClient : IDisposable
     public event EventHandler<string>? Unauthorized;
 
     public string BaseUrl => _baseUrl;
+
+    /// <summary>URL-escaped session token for server-provided relative stream URLs.</summary>
+    public string TokenForUrl => Uri.EscapeDataString(_token ?? string.Empty);
     public string? Token => _token;
     public string? UserId => _userId;
     public string? SessionId => _sessionId;
@@ -833,6 +836,24 @@ public sealed class EmbyApiClient : IDisposable
         };
         AddIf(q, "MediaSourceId", mediaSourceId);
         return BuildUrl($"Items/{Esc(itemId)}/Stream.mkv?{ToQuery(q)}");
+    }
+
+    /// <summary>
+    /// External subtitle stream URL for an internal player. Only used when the
+    /// server reports a subtitle stream with an external delivery method.
+    /// </summary>
+    public string GetSubtitleUrl(string itemId, string? mediaSourceId, int streamIndex, string? codec)
+    {
+        var extension = string.IsNullOrWhiteSpace(codec) ? "srt" : codec.ToLowerInvariant() switch
+        {
+            "subrip" or "srt" => "srt",
+            "webvtt" or "vtt" => "vtt",
+            "ass" or "ssa" => "ass",
+            _ => codec.ToLowerInvariant()
+        };
+        var q = new Dictionary<string, string?> { ["api_key"] = _token };
+        AddIf(q, "MediaSourceId", mediaSourceId);
+        return BuildUrl($"Videos/{Esc(itemId)}/{Esc(mediaSourceId ?? string.Empty)}/Subtitles/{streamIndex}/Stream.{extension}?{ToQuery(q)}");
     }
 
     // ------------------------------------------------------------- playback

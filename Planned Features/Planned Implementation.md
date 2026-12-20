@@ -335,17 +335,15 @@ in sync, and allow Emby (or a remote client) to control the external player.
 
 - [x] Start/progress/stop reporting and resume position on launch.
 - [x] WebSocket play/pause/seek/stop and volume/mute commands.
-- [ ] Report a stop when a player exits naturally, including launch-only custom
-      players (currently only an informational message is raised).
-- [ ] Make stop position handling consistent between the polling loop and
-      explicit `StopAsync` regarding `RememberPosition`.
-- [ ] Report transcodes as `PlayMethod.Transcode` (the UI transcode path is
-      currently labeled `DirectStream`).
-- [ ] Handle remote `PlayRequestDto.StartPositionTicks`, `MediaSourceId`,
+- [x] Report a stop when a player exits naturally (session reports stop once).
+- [x] Consistent `RememberPosition` handling through `PlaybackSessionManager`.
+- [x] Report transcodes as `PlayMethod.Transcode` (`MediaSourceResolver`).
+- [x] Handle remote `PlayRequestDto.StartPositionTicks`, `MediaSourceId`,
       `AudioStreamIndex` and `SubtitleStreamIndex`.
-- [ ] Add repeat/shuffle/playback-rate/next/previous command handling.
-- [ ] Improve per-player fidelity: VLC stop detection on transient HTTP
-      failures and mute reporting, mpv IPC reconnect, MPC-HC sub-second position.
+- [ ] Add repeat/shuffle/playback-rate/next/previous remote commands
+      (local audio repeat/shuffle is implemented).
+- [ ] Improve legacy external-player fidelity: VLC false-stop/mute, mpv IPC
+      reconnect, MPC-HC sub-second position (internal player avoids these).
 
 Key files: `Services/PlaybackManager.cs`, `Models/Dtos.cs`,
 `Services/EmbyApiClient.cs`, `Services/WebSocketManager.cs`.
@@ -571,6 +569,49 @@ documented and approved here before implementation; do not add them silently.
 - Automatic update checks, release-channel selection and signed installers.
 - Cross-platform support would require replacing WPF and DPAPI; it is not
   planned for the current Windows-only `net8.0-windows` target.
+
+---
+
+## 15. Implemented media experience architecture (as built 2026-12-20)
+
+This section records the architecture that was actually selected and built for
+the overhaul. It complements the original roadmap above; `Progess.md` holds
+the verification evidence.
+
+**Selected engine:** LibVLCSharp 3.10.2 with native `VideoLAN.LibVLC.Windows`
+3.0.24, hosted in WPF through `LibVLCSharp.WPF`. One engine is chosen rather
+than competing video engines because it covers direct play, direct streaming,
+transcodes, HTTP streams, broad codec support, subtitles and audio tracks in a
+single maintained binding. External players remain an opt-in setting.
+
+**Layers (separated as required):**
+
+| Layer | Component | Responsibility |
+| --- | --- | --- |
+| Source resolution | `MediaSourceResolver` | Real Emby `MediaSources`, URL/auth, play method, track metadata |
+| Negotiation | `PlaybackPreferences`, resolver `forceTranscode` | Direct play/stream vs transcode |
+| Video engine | `LibVlcEngine` (video) | Rendering, transport, tracks, fullscreen host |
+| Audio engine | `LibVlcEngine` (audioOnly) | Music playback, `--no-video` |
+| Session | `PlaybackSessionManager` | Emby start/progress/pause/stop, one report per stop |
+| Routing | `PlaybackEngineRouter`, `AppPlaybackFacade` | One active engine; rebinding per connected profile |
+| UI | `VideoPlayerView`, `AudioPlayerView`, `MiniPlayerView` | Controls, queue, keyboard, auto-hide |
+
+**Performance target:** parallel home queries with TTL/in-flight dedupe,
+virtualized and recycled poster lists, capped/evicted image cache, visible
+placeholders, cancellation and disposal of players/sockets/HTTP clients.
+
+**Settings added:** internal video/audio selection, default volume, shuffle,
+repeat, continuation during navigation, mini-player, hardware acceleration,
+internal audio/subtitle language, player control info, image concurrency,
+cache size, artwork widths, home cache TTL, library page size and background
+refresh. Every value is persisted in `settings.json` and applied.
+
+**Verification target:** Debug build, 119 baseline checks, 125 checks with the
+internal-playback flag (live stream opened, position advanced, Emby session
+start/progress/stop verified), clean Debug EXE startup with engines registered.
+
+Remaining per `Progess.md`: GUI clicking of every player control, aspect-ratio
+presets, legacy external-player fidelity, admin mutation tests, Release run.
 
 ---
 

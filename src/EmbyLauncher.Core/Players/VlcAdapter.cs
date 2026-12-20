@@ -90,6 +90,12 @@ public sealed class VlcAdapter : ProcessPlayerBase
         return SendAsync("volume", value.ToString(), ct);
     }
 
+    public override void Dispose()
+    {
+        _http.Dispose();
+        base.Dispose();
+    }
+
     public override async Task<PlayerStatus> GetStatusAsync(CancellationToken ct = default)
     {
         if (!IsRunning) return StoppedStatus();

@@ -170,6 +170,37 @@
                         <CheckBox Content="Confirm before closing the application" Style="{StaticResource Toggle}" IsChecked="{Binding General.ConfirmBeforeExit}"/>
                         <TextBlock Text="Theme, poster size and metadata visibility are applied the next time the application starts."
                                    Style="{StaticResource Hint}" MaxWidth="620" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+
+                        <TextBlock Text="Performance &amp; library caching" Style="{StaticResource GroupTitle}"/>
+                        <TextBlock Text="Home cache lifetime (seconds)" Style="{StaticResource Label}"/>
+                        <TextBox Style="{StaticResource Field}" Text="{Binding PerformanceHomeCacheSeconds, Mode=TwoWay}"/>
+                        <TextBlock Text="How long the home-screen result set is reused before it is fetched again."
+                                   Style="{StaticResource Hint}"/>
+                        <TextBlock Text="Library page size" Style="{StaticResource Label}"/>
+                        <TextBox Style="{StaticResource Field}" Text="{Binding PerformanceLibraryPageSize, Mode=TwoWay}"/>
+                        <TextBlock Text="Number of items requested per library page. Larger pages are faster but use more memory."
+                                   Style="{StaticResource Hint}"/>
+                        <TextBlock Text="Concurrent image requests" Style="{StaticResource Label}"/>
+                        <TextBox Style="{StaticResource Field}" Text="{Binding PerformanceConcurrentImageRequests, Mode=TwoWay}"/>
+                        <TextBlock Text="Maximum number of artwork downloads running at once."
+                                   Style="{StaticResource Hint}"/>
+                        <TextBlock Text="Poster request width (pixels)" Style="{StaticResource Label}"/>
+                        <TextBox Style="{StaticResource Field}" Text="{Binding PerformancePosterRequestWidth, Mode=TwoWay}"/>
+                        <TextBlock Text="Width asked of Emby for poster images; smaller values reduce bandwidth."
+                                   Style="{StaticResource Hint}"/>
+                        <TextBlock Text="Backdrop request width (pixels)" Style="{StaticResource Label}"/>
+                        <TextBox Style="{StaticResource Field}" Text="{Binding PerformanceBackdropRequestWidth, Mode=TwoWay}"/>
+                        <TextBlock Text="Width asked of Emby for backdrop images; smaller values reduce bandwidth."
+                                   Style="{StaticResource Hint}"/>
+                        <TextBlock Text="Image cache limit (MB)" Style="{StaticResource Label}"/>
+                        <TextBox Style="{StaticResource Field}" Text="{Binding PerformanceImageCacheLimitMb, Mode=TwoWay}"/>
+                        <TextBlock Text="Maximum disk space reserved for downloaded artwork before older images are evicted."
+                                   Style="{StaticResource Hint}"/>
+                        <CheckBox Content="Refresh library data in the background" Style="{StaticResource Toggle}"
+                                  IsChecked="{Binding PerformanceBackgroundRefresh, Mode=TwoWay}"/>
+                        <TextBlock Text="When enabled, library metadata is refreshed quietly without interrupting playback."
+                                   Style="{StaticResource Hint}"/>
+
                         <TextBlock Text="{Binding LocalSaveStatus}" Style="{StaticResource Hint}" Margin="0,10,0,0"/>
                     </StackPanel>
 
@@ -191,6 +222,25 @@
                                   IsChecked="{Binding PlaybackPrefs.ConfirmBeforePlay}"/>
                         <CheckBox Content="Monitor playback and report progress to Emby" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding Players.MonitorPlayback}"/>
+
+                         <TextBlock Text="Internal player (LibVLC)" Style="{StaticResource GroupTitle}"/>
+                         <CheckBox Content="Use the internal video player" Style="{StaticResource Toggle}"
+                                   IsChecked="{Binding PlaybackUseInternalVideoPlayer, Mode=TwoWay}"/>
+                         <TextBlock Text="The internal player uses LibVLC; external players remain available in the Players settings."
+                                    Style="{StaticResource Hint}"/>
+                         <CheckBox Content="Enable hardware acceleration" Style="{StaticResource Toggle}"
+                                   IsChecked="{Binding PlaybackHardwareAcceleration, Mode=TwoWay}"/>
+                         <TextBlock Text="Uses hardware decoding where the playback engine supports it. Disable it if video stutters."
+                                    Style="{StaticResource Hint}"/>
+                         <CheckBox Content="Show player controls information" Style="{StaticResource Toggle}"
+                                   IsChecked="{Binding PlaybackShowPlayerControlsInfo, Mode=TwoWay}"/>
+                         <TextBlock Text="Shows track and codec details in the in-app player controls."
+                                    Style="{StaticResource Hint}"/>
+                         <TextBlock Text="Preferred subtitle language for the internal player" Style="{StaticResource Label}"/>
+                         <TextBox Style="{StaticResource Field}" Text="{Binding PlaybackInternalSubtitleLanguage, Mode=TwoWay}"/>
+                         <TextBlock Text="ISO language code such as eng, or auto to follow the general subtitle preference."
+                                    Style="{StaticResource Hint}"/>
+
                         <TextBlock Text="These preferences are stored locally by the launcher. Server capabilities such as transcoding are controlled by Emby and are shown under Server Settings → Transcoding."
                                    Style="{StaticResource Hint}" Margin="0,14,0,0" MaxWidth="620" HorizontalAlignment="Left"/>
                     </StackPanel>
@@ -288,6 +338,42 @@
                         <TextBox Style="{StaticResource Field}" Text="{Binding PlaybackPrefs.AudioLanguage}"/>
                         <TextBlock Text="Preferred subtitle language (for example eng, or auto)" Style="{StaticResource Label}"/>
                         <TextBox Style="{StaticResource Field}" Text="{Binding PlaybackPrefs.SubtitleLanguage}"/>
+
+                         <TextBlock Text="Internal audio player" Style="{StaticResource GroupTitle}"/>
+                         <CheckBox Content="Use the internal audio player" Style="{StaticResource Toggle}"
+                                   IsChecked="{Binding PlaybackUseInternalAudioPlayer, Mode=TwoWay}"/>
+                         <TextBlock Text="Plays music with the in-app LibVLC engine; external players remain available in the Players settings."
+                                    Style="{StaticResource Hint}"/>
+                         <TextBlock Text="Preferred audio language for the internal player" Style="{StaticResource Label}"/>
+                         <TextBox Style="{StaticResource Field}" Text="{Binding PlaybackInternalAudioLanguage, Mode=TwoWay}"/>
+                         <TextBlock Text="ISO language code such as eng, or auto to follow the general audio preference."
+                                    Style="{StaticResource Hint}"/>
+
+                         <TextBlock Text="Listening preferences" Style="{StaticResource GroupTitle}"/>
+                         <TextBlock Text="Default volume" Style="{StaticResource Label}"/>
+                         <Slider Width="260" HorizontalAlignment="Left" Minimum="0" Maximum="1"
+                                 SmallChange="0.05" LargeChange="0.1"
+                                 Value="{Binding PlaybackDefaultVolume, Mode=TwoWay}"/>
+                         <TextBlock Text="Starting volume (0 = muted, 1 = full) for both the internal and external players."
+                                    Style="{StaticResource Hint}"/>
+                         <CheckBox Content="Shuffle" Style="{StaticResource Toggle}"
+                                   IsChecked="{Binding PlaybackShuffle, Mode=TwoWay}"/>
+                         <TextBlock Text="Start playlists in a random order."
+                                    Style="{StaticResource Hint}"/>
+                         <TextBlock Text="Repeat mode" Style="{StaticResource Label}"/>
+                         <ComboBox Width="260" HorizontalAlignment="Left" ItemsSource="{Binding RepeatModes}"
+                                   SelectedItem="{Binding PlaybackRepeat, Mode=TwoWay}"/>
+                         <TextBlock Text="Repeat the current item, the whole queue, or nothing when playback ends."
+                                    Style="{StaticResource Hint}"/>
+                         <CheckBox Content="Continue audio while navigating" Style="{StaticResource Toggle}"
+                                   IsChecked="{Binding PlaybackContinueAudioWhileNavigating, Mode=TwoWay}"/>
+                         <TextBlock Text="Keeps music playing in the background while you browse the library."
+                                    Style="{StaticResource Hint}"/>
+                         <CheckBox Content="Show mini player" Style="{StaticResource Toggle}"
+                                   IsChecked="{Binding PlaybackShowMiniPlayer, Mode=TwoWay}"/>
+                         <TextBlock Text="Displays a compact now-playing bar while audio continues in the background."
+                                    Style="{StaticResource Hint}"/>
+
                     </StackPanel>
 
                     <!-- ================================================ SUBTITLES -->

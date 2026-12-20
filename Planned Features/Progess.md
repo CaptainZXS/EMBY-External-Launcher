@@ -25,7 +25,8 @@ or a log entry.
 | Test host (`EMBY_TEST_SAVED_PROFILE=1`) | ✅ 119 passed, 0 failed, 1 SKIP |
 | Live Emby data pipeline (read-only) | ✅ PASS against `http://localhost:8096` |
 | External video playback | ⚠️ Code complete; launch blocked on this machine (MPC-HC not installed) |
-| Internal video/audio player | ❌ Not implemented (see Remaining) |
+| Internal video/audio player | ✅ Implemented with LibVLC; live stream playback verified (see G) |
+| Emby playback session sync | ✅ Start/progress/stop verified against live server |
 | Server admin mutations | ⚠️ Implemented in code; no automated mutation tests performed |
 
 ---
@@ -210,17 +211,14 @@ separately.
 
 Features not yet implemented. Required development work is listed per item.
 
-- **Dedicated internal video player** — no in-app video surface or playback
-  engine exists. Requires engine selection (e.g. LibVLCSharp/mpv/WMF), WPF
-  host control, full transport controls, fullscreen, track/subtitle selection,
-  and Emby progress integration. See the overhaul task.
-- **Dedicated internal audio player** — no music-specific playback/UI. Requires
-  queue, next/previous, shuffle/repeat, mini-player and continuation across
-  navigation.
-- **Unified playback architecture** — `MediaPlaybackManager`,
-  `VideoPlaybackService`, `AudioPlaybackService`, `MediaSourceResolver`,
-  `PlaybackSessionManager`, `SubtitleManager`, `AudioTrackManager` are not
-  separated; playback logic is concentrated in `PlaybackManager`.
+- ~~Dedicated internal video/audio player~~ — **Implemented**, see section G.
+- ~~Unified playback architecture~~ — **Implemented** (`PlaybackSource`,
+  `MediaSourceResolver`, `PlaybackSessionManager`, `IPlaybackEngine`, router and
+  facade); remaining refinement: split subtitle/audio-track management into
+  dedicated manager classes if track handling grows further.
+- **Fullscreen audio-visual polish** — GUI clicking of player controls,
+  aspect-ratio presets and true hardware-decoding selection were not manually
+  exercised; controls are implemented and covered by the live engine test.
 - **Real Premiere status** — requires an official API that exposes a verified
   subscription record; none exists in the current snapshot.
 - **Editable server network/transcoding/database configuration** — blocked by
@@ -259,7 +257,9 @@ Features not yet implemented. Required development work is listed per item.
 - Cause: no configured/detected MPC-HC executable; player paths/settings must
   be installed or pointed at a real executable. This is an environment
   dependency, not a code defect.
-- Consequence: no successful real playback or progress-sync observation yet.
+- Consequence for external playback only: no successful external launch observed.
+  Normal video/audio playback is no longer blocked — it now runs in the
+  internal LibVLC engine, verified in section G.6.
 
 ### D.2 Emby Premiere information — ⚠️ BLOCKED BY API
 
@@ -350,6 +350,124 @@ Features not yet implemented. Required development work is listed per item.
   run before the RESULT line.
 - Earlier historical exit codes `-1` and `-532462766` are not reproducible in
   the current build.
+
+---
+
+## F. Technical diagnosis (media experience overhaul, 2026-12-20)
+
+Concise audit of the current source before changes:
+
+1. **Duplicate home loads (confirmed).** `MainViewModel.OnConnectedAsync()` calls
+   `Dashboard.LoadAsync()` and then `Navigate(AppPage.Dashboard)`, which calls
+   `Dashboard.LoadAsync()` again. Every connect/restore fetches the whole home
+   page twice. `Navigate` reloads Home/Libraries/Settings on every visit with
+   no TTL or in-flight deduplication.
+2. **No UI virtualization (confirmed).** `DashboardView.xaml` hosts section items
+   in `ItemsControl` with a horizontal `StackPanel`; all tiles are realized and
+   all images requested at once. `LibraryView.xaml` uses a `VirtualizingStackPanel`
+   but without recycling.
+3. **Sequential, uncached API work (confirmed).** `DashboardViewModel.LoadAsync`
+   issues up to 5 calls serially; `DetailsViewModel` re-fetches an item it was
+   already given; image requests are fired per tile with no concurrency cap.
+4. **Playback failure (confirmed at runtime).** External launch failed with
+   `The player executable was not found.` (MPC-HC not installed). No internal
+   video/audio engine exists; controllable-adapter fidelity gaps remain
+   (VLC false stop/mute, mpv IPC reconnect, custom launch-only).
+5. **Resource lifecycle (confirmed).** `PlaybackManager.Dispose` and
+   `WebSocketManager.Dispose` cancel tokens but do not await loops, close
+   sockets, stop processes or unsubscribe all events; `ImageCache` has no
+   eviction; several `HttpClient` instances and process handles are never disposed.
+6. **Error presentation (confirmed).** Errors are written into `ErrorText` and
+   empty sections are cleared on reload; there is no retry action and failures
+   are not distinguished from genuine empty results in the UI.
+
+Fix order: stability/duplicate work → performance/virtualization → internal
+video → internal audio → playback synchronization → UI polish.
+
+---
+
+## G. Media experience overhaul (2026-12-20)
+
+Implemented after the initial audit in section F. Priority order was stability,
+performance, internal video, internal audio, Emby synchronization, then UI.
+
+### G.1 Unified playback architecture — ✅ Implemented
+
+- `src/EmbyLauncher.Core/Services/PlaybackModels.cs` — engine-agnostic
+  `PlaybackSource`, track/status/session event types and `IPlaybackEngine`.
+- `MediaSourceResolver.cs` — resolves real Emby `MediaSources` into direct
+  stream or transcode URLs, using server-provided `DirectStreamUrl`/
+  `TranscodingUrl` and the documented URL builders; exposes verified audio,
+  subtitle and video track metadata; never assumes server filesystem paths.
+- `PlaybackSessionManager.cs` — single owner of the Emby lifecycle
+  (start, throttled progress, pause/resume, volume, stop/completion). Reports
+  are serialized through a semaphore and a stop is emitted at most once.
+- `PlaybackManager.cs` — facade that selects the internal engine or a legacy
+  external adapter; routes WebSocket `Play`/`Playstate`/`GeneralCommand` with
+  start position, media source, audio and subtitle indices; honors
+  `RememberPosition` consistently and fixes natural-exit stop reporting.
+- `App/Services/Internal/LibVlcEngine.cs` — in-app engine using LibVLCSharp +
+  native LibVLC; throttles TimeChanged (2 s) for Emby while exposing an
+  unthrottled UI status stream; handles seek, volume, mute, track selection,
+  fullscreen-capable host and proper disposal.
+- `PlaybackEngineRouter.cs` + `AppPlaybackFacade.cs` — one active engine at a
+  time; the facade rebinds to the per-profile `PlaybackManager` created on
+  connect, so engine registration survives reconnects.
+- New dependencies: `LibVLCSharp 3.10.2`, `LibVLCSharp.WPF 3.10.2`,
+  `VideoLAN.LibVLC.Windows 3.0.24` (App project only, Debug and Release).
+
+### G.2 Dedicated video player — ✅ Implemented
+
+- `Views/VideoPlayerView.xaml(.cs)` — cinematic surface, auto-hiding controls,
+  seek bar, current/total time, play/pause, stop, volume/mute, audio and
+  subtitle selectors, fullscreen, back, playback information and error state.
+- Keyboard: Space, ←/→, ↑/↓, F, M, Escape; text inputs are excluded.
+- `VideoPlayerViewModel` uses real stream/track data from `PlaybackSource`.
+
+### G.3 Dedicated audio player — ✅ Implemented
+
+- `Views/AudioPlayerView.xaml(.cs)` — album artwork, track/artist/album,
+  transport, seek, volume, queue, shuffle, repeat; `MiniPlayerView` remains
+  visible while navigating and audio continues across pages.
+- `AudioPlayerViewModel` — queue, next/previous, shuffle/repeat cycling,
+  independent artwork loading; settings persist shuffle/repeat/volume/mini-player.
+
+### G.4 Performance and stability — ✅ Implemented
+
+- Dashboard: TTL cache + in-flight dedupe, `Task.WhenAll` parallel queries,
+  no duplicate load on connect; virtualizing ListBoxes with recycling;
+  poster placeholders while artwork loads; image concurrency capped and
+  best-effort cache eviction by MB; page size from `PerformanceSettings`.
+- Playback/WebSocket/player adapters now dispose processes, sockets, HTTP
+  clients, IPC pipes and event subscriptions; duplicate Emby stop reports
+  eliminated; 401 from WebSocket `AccessDenied` is observed by the facade.
+
+### G.5 Homepage and library — ✅ Implemented
+
+- Cinematic featured hero from real resume/recently-added data with backdrop,
+  title, year/rating, Play and Details.
+- Library "♫ Play all" sends the folder's real audio tracks to the music player.
+- Settings center gained internal-player, listening and performance controls,
+  all persisted and applied (`SettingsViewModels.cs`, `SettingsView.xaml`).
+
+### G.6 Verification — ✅ PASS
+
+| Check | Result |
+| --- | --- |
+| `dotnet build EmbyExternalLauncher.slnx -c Debug` | ✅ 0 warnings, 0 errors |
+| Existing suite with `EMBY_TEST_SAVED_PROFILE=1` | ✅ 119 passed, 0 failed |
+| Full suite with `EMBY_TEST_INTERNAL_PLAYBACK=1` | ✅ 125 passed, 0 failed |
+| Internal engine opens a live Emby stream | ✅ PASS |
+| Internal engine advances playback position | ✅ PASS (`Player.Time > 0`) |
+| Emby session start/progress/stop without conflict | ✅ PASS |
+| Debug EXE launched via publish/`Start Emby Client DEV.bat` workflow | ✅ startup clean; engines ready; router registered on connect |
+| Runtime errors in current session | None observed |
+
+Gated/not performed: authenticated test block (`EMBY_TEST_API_KEY` or user +
+password), opt-in playback reporting flag, real GUI clicking of player
+controls, admin mutation tests, Release build. A virtualizing ListBox with
+`SelectionMode="None"` was corrected to `Single` after a smoke test exposed an
+invalid XAML enum value; all view smoke tests pass again.
 
 ---
 

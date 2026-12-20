@@ -2,6 +2,7 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
+using Emby.ApiClient.Model;
 using EmbyLauncher.Core.Models;
 using EmbyLauncher.Core.Services;
 
@@ -39,7 +40,11 @@ public sealed class RelayCommand : ICommand
     public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 }
 
-public enum AppPage { Setup, Dashboard, Libraries, Details, Search, Server, Players, Diagnostics, Settings }
+public enum AppPage
+{
+    Setup, Dashboard, Libraries, Details, Search, Server, Players, Diagnostics, Settings,
+    VideoPlayer, AudioPlayer
+}
 
 public sealed class MainViewModel : ObservableObject
 {
@@ -68,6 +73,68 @@ public sealed class MainViewModel : ObservableObject
     public PlayersViewModel Players { get; }
     public DiagnosticsViewModel Diagnostics { get; }
     public SettingsViewModel SettingsVm { get; }
+
+    // Dedicated in-app players (attached during startup; see App.xaml.cs).
+    public VideoPlayerViewModel? VideoPlayerVm { get; private set; }
+    public AudioPlayerViewModel? AudioPlayerVm { get; private set; }
+    public object? VideoPlayerView { get; private set; }
+    public object? AudioPlayerView { get; private set; }
+    public object? MiniPlayer { get; private set; }
+
+    private bool _isMiniPlayerVisible;
+    public bool IsMiniPlayerVisible
+    {
+        get => _isMiniPlayerVisible;
+        private set => Set(ref _isMiniPlayerVisible, value);
+    }
+
+    public void AttachPlayers(VideoPlayerViewModel videoVm, AudioPlayerViewModel audioVm,
+        object videoView, object audioView, object miniView)
+    {
+        VideoPlayerVm = videoVm;
+        AudioPlayerVm = audioVm;
+        VideoPlayerView = videoView;
+        AudioPlayerView = audioView;
+        MiniPlayer = miniView;
+        audioVm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(AudioPlayerViewModel.IsMiniPlayerVisible))
+                IsMiniPlayerVisible = audioVm.IsMiniPlayerVisible;
+        };
+    }
+
+    /// <summary>Play a video in the internal player, or with the configured external player.</summary>
+    public async Task PlayVideoAsync(BaseItemDto item, bool transcode = false)
+    {
+        if (_settings.Current.Playback.UseInternalVideoPlayer && VideoPlayerVm is not null)
+        {
+            await VideoPlayerVm.OpenAsync(item, transcode);
+            Navigate(AppPage.VideoPlayer);
+        }
+        else if (_connection.Playback is not null)
+        {
+            var ok = await _connection.Playback.StartWithOptionsAsync(item, null, null, null, null, transcode);
+            if (!ok) ShowToast("The external player could not be started.");
+        }
+        else ShowToast("Connect to a server before playing media.");
+    }
+
+    /// <summary>Route an item to the correct internal player based on its media type.</summary>
+    public Task PlayItemAsync(BaseItemDto item, bool transcode = false) =>
+        string.Equals(item.MediaType, "Audio", StringComparison.OrdinalIgnoreCase)
+            ? PlayAudioQueueAsync(new[] { item })
+            : PlayVideoAsync(item, transcode);
+
+    /// <summary>Start a music queue in the dedicated audio player.</summary>
+    public async Task PlayAudioQueueAsync(IReadOnlyList<BaseItemDto> tracks, int startIndex = 0)
+    {
+        if (AudioPlayerVm is null) return;
+        await AudioPlayerVm.OpenQueueAsync(tracks, startIndex);
+        if (_settings.Current.Playback.UseInternalAudioPlayer)
+        {
+            Navigate(AppPage.AudioPlayer);
+        }
+    }
 
     public object? CurrentView
     {
@@ -246,6 +313,12 @@ public sealed class MainViewModel : ObservableObject
                 CurrentView = GetView<Views.SettingsView>();
                 _ = SettingsVm.LoadSectionAsync(SettingsVm.SelectedSectionKey);
                 break;
+            case AppPage.VideoPlayer:
+                CurrentView = VideoPlayerView ?? GetView<Views.DetailsView>();
+                break;
+            case AppPage.AudioPlayer:
+                CurrentView = AudioPlayerView ?? GetView<Views.PlayersView>();
+                break;
         }
         PageTitle = page switch
         {
@@ -257,6 +330,8 @@ public sealed class MainViewModel : ObservableObject
             AppPage.Server => "Server information",
             AppPage.Players => "Player settings",
             AppPage.Settings => "Settings",
+            AppPage.VideoPlayer => "Video player",
+            AppPage.AudioPlayer => "Music player",
             _ => "Diagnostics"
         };
 

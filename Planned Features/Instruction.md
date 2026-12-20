@@ -78,6 +78,20 @@ whether it is a new feature, a bug fix, or documentation.
 17. **Do not remove planned features without documenting the reason.** If a
     feature is abandoned, record the decision, the technical reason and its
     new status in `Progess.md` and adjust `Planned Implementation.md`.
+18. **Use the internal playback architecture for normal playback.** The
+    in-app LibVLC engine is the primary video/audio player; external players
+    are opt-in. Keep URL/auth decisions in `MediaSourceResolver` and Emby
+    lifecycle reporting in `PlaybackSessionManager` — never in a player view.
+    Only one engine is active at a time via `PlaybackEngineRouter`, and the
+    `AppPlaybackFacade` rebinds it when a new per-profile manager is created.
+19. **Verify real playback, not just a compiled player.** Use
+    `EMBY_TEST_SAVED_PROFILE=1 EMBY_TEST_INTERNAL_PLAYBACK=1` with the test
+    host to open a live Emby stream in LibVLC, confirm the position advances,
+    and confirm start/progress/stop are reported once each. Record the result.
+20. **Keep playback resources owned and disposed.** Processes, HTTP clients,
+    named pipes, WebSockets, LibVLC handles, event subscriptions and the
+    progress loop must be released when a session ends or a page closes. Never
+    let a page hold a stale `PlaybackManager` after reconnect.
 
 ---
 

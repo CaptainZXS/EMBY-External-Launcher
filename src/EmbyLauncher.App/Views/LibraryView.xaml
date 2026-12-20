@@ -32,6 +32,8 @@
                         Command="{Binding HomeCommand}"/>
                 <Button Content="↻ Refresh" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
                         Command="{Binding RefreshCommand}"/>
+                <Button Content="♫ Play all" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
+                        Command="{Binding PlayAllCommand}" ToolTip="Play all tracks in this folder in the music player"/>
             </StackPanel>
         </Grid>
 
@@ -78,17 +80,48 @@
         <Grid Grid.Row="3">
             <ScrollViewer VerticalScrollBarVisibility="Auto"
                           Visibility="{Binding IsGrid, Converter={StaticResource BoolToVis}}">
-                <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource PosterTile}">
-                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                </ItemsControl>
+                <ListBox ItemsSource="{Binding Items}" ItemTemplate="{StaticResource PosterTile}"
+                         Background="Transparent" BorderThickness="0" SelectionMode="Single" Focusable="False"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.CanContentScroll="True">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="BorderThickness" Value="0"/>
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Margin" Value="0"/>
+                            <Setter Property="Focusable" Value="False"/>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                </ListBox>
             </ScrollViewer>
             <ScrollViewer VerticalScrollBarVisibility="Auto"
                           Visibility="{Binding IsGrid, Converter={StaticResource InverseBool}}">
-                <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource ListTile}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                </ItemsControl>
+                <ListBox ItemsSource="{Binding Items}" ItemTemplate="{StaticResource ListTile}"
+                         Background="Transparent" BorderThickness="0" SelectionMode="Single" Focusable="False"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.CanContentScroll="True">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel VirtualizationMode="Recycling"/>
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="BorderThickness" Value="0"/>
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Margin" Value="0"/>
+                            <Setter Property="Focusable" Value="False"/>
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                </ListBox>
             </ScrollViewer>
             <TextBlock Text="Loading…" Style="{StaticResource Muted}" VerticalAlignment="Top" Margin="4"
                        Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>

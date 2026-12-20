@@ -12,11 +12,21 @@ public sealed class ImageCache
     private readonly EmbyApiClient _api;
     private readonly AppLogger _logger;
     private readonly string _folder;
+
     // Shared across ImageCache instances: the home page, library and details
     // views each create one, and must not download the same artwork twice.
-    private static readonly ConcurrentDictionary<string, Task<string?>> InFlight = new();
+    private static readonly ConcurrentDictionary<string, Lazy<Task<string?>>> InFlight = new();
 
-    public ImageCache(EmbyApiClient api, AppLogger logger)
+    // The download cap is global: every view creates its own ImageCache, so a
+    // per-instance semaphore would still allow hundreds of parallel requests.
+    private static readonly object StaticLock = new();
+    private static SemaphoreSlim? _requestGate;
+    private static int _configuredConcurrency = 6;
+    private static int _cacheLimitMb = 512;
+    private static DateTime _lastEvictionUtc;
+
+    public ImageCache(EmbyApiClient api, AppLogger logger,
+        int maxConcurrent = 6, int cacheLimitMb = 512)
     {
         _api = api;
         _logger = logger;
@@ -24,6 +34,20 @@ public sealed class ImageCache
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Emby External Launcher", "ImageCache");
         Directory.CreateDirectory(_folder);
+
+        maxConcurrent = Math.Max(1, maxConcurrent);
+        lock (StaticLock)
+        {
+            _cacheLimitMb = Math.Max(0, cacheLimitMb);
+            if (_requestGate is null || _configuredConcurrency != maxConcurrent)
+            {
+                // Don't dispose the old gate: downloads already holding it still
+                // need to release it. A stale semaphore is harmless.
+                _requestGate = new SemaphoreSlim(maxConcurrent, maxConcurrent);
+                _configuredConcurrency = maxConcurrent;
+            }
+        }
+        MaybeEvictInBackground();
     }
 
     public string? GetCachedPath(string itemId, string imageType, string? tag)
@@ -46,7 +70,11 @@ public sealed class ImageCache
         var file = Path.Combine(_folder, SafeName(item.Id!) + "-" + imageType + "-" + SafeName(tag ?? "none") + ".jpg");
         if (File.Exists(file)) return Task.FromResult<string?>(file);
 
-        return InFlight.GetOrAdd(file, _ => DownloadAsync(item, imageType, tag, width, height, file));
+        // Lazy guarantees the download starts exactly once even when several
+        // tiles race for the same artwork on their first request.
+        return InFlight.GetOrAdd(file, key => new Lazy<Task<string?>>(
+            () => DownloadAsync(item, imageType, tag, width, height, key),
+            LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
     private async Task<string?> DownloadAsync(BaseItemDto item, string imageType, string? tag,
@@ -54,25 +82,34 @@ public sealed class ImageCache
     {
         try
         {
-            var bytes = await _api.GetImageBytesAsync(
-                item.Id!, imageType, tag, width, height > 0 ? height : null);
-            if (bytes is null) return null;
-
-            // Write to a unique temp file first, then publish atomically. Two
-            // views (or two cache instances) may race for the same artwork;
-            // the loser simply reuses the file the winner published.
-            var temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            await File.WriteAllBytesAsync(temp, bytes);
+            var gate = _requestGate!;
+            await gate.WaitAsync();
             try
             {
-                if (!File.Exists(file)) File.Move(temp, file);
-                else File.Delete(temp);
+                var bytes = await _api.GetImageBytesAsync(
+                    item.Id!, imageType, tag, width, height > 0 ? height : null);
+                if (bytes is null) return null;
+
+                // Write to a unique temp file first, then publish atomically. Two
+                // views (or two cache instances) may race for the same artwork;
+                // the loser simply reuses the file the winner published.
+                var temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                await File.WriteAllBytesAsync(temp, bytes);
+                try
+                {
+                    if (!File.Exists(file)) File.Move(temp, file);
+                    else File.Delete(temp);
+                }
+                catch (IOException)
+                {
+                    try { File.Delete(temp); } catch { /* best effort */ }
+                }
+                return File.Exists(file) ? file : null;
             }
-            catch (IOException)
+            finally
             {
-                try { File.Delete(temp); } catch { /* best effort */ }
+                gate.Release();
             }
-            return File.Exists(file) ? file : null;
         }
         catch (Exception ex)
         {
@@ -82,6 +119,51 @@ public sealed class ImageCache
         finally
         {
             InFlight.TryRemove(file, out _);
+        }
+    }
+
+    /// <summary>Best-effort size cap. Runs off the UI thread and at most once a
+    /// minute so frequent ImageCache construction does not thrash the disk.</summary>
+    private void MaybeEvictInBackground()
+    {
+        int limitMb;
+        lock (StaticLock)
+        {
+            limitMb = _cacheLimitMb;
+            if (DateTime.UtcNow - _lastEvictionUtc < TimeSpan.FromMinutes(1)) return;
+            _lastEvictionUtc = DateTime.UtcNow;
+        }
+        if (limitMb <= 0) return;
+
+        _ = Task.Run(() =>
+        {
+            try { EvictToLimit(limitMb); }
+            catch (Exception ex) { _logger.Debug("Images", $"Image cache eviction skipped: {ex.Message}"); }
+        });
+    }
+
+    private void EvictToLimit(int limitMb)
+    {
+        var files = Directory.EnumerateFiles(_folder, "*.jpg")
+            .Select(f => new FileInfo(f))
+            .Where(f => f.Exists)
+            .ToList();
+        var total = files.Sum(f => f.Length);
+        var maxBytes = (long)limitMb * 1024 * 1024;
+        if (total <= maxBytes) return;
+
+        // Oldest last-write time first; stop as soon as we are under the cap.
+        foreach (var file in files.OrderBy(f => f.LastWriteTimeUtc))
+        {
+            if (total <= maxBytes) break;
+            try
+            {
+                var length = file.Length;
+                file.Delete();
+                total -= length;
+            }
+            catch (IOException) { /* best effort: file may be in use */ }
+            catch (UnauthorizedAccessException) { /* best effort */ }
         }
     }
 

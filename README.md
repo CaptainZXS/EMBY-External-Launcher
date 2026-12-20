@@ -73,6 +73,21 @@ build never touches the Release build.
 - **Settings** – a three-group settings center (Emby web settings, user
   preferences, Emby server settings) with a secondary sidebar.
 
+## Playback
+
+Normal video and audio playback runs **inside the application** through a
+single LibVLC engine (`LibVLCSharp` 3.10.2 with `VideoLAN.LibVLC.Windows`
+3.0.24). The video player offers seek, volume/mute, audio/subtitle track
+selection, fullscreen and keyboard controls; the music player offers a queue,
+shuffle/repeat and a compact mini-player that keeps playing while you browse.
+External players (MPC-HC, VLC, mpv, custom) remain available as an opt-in
+setting.
+
+Playback is split into `MediaSourceResolver` (verified Emby URLs and track
+metadata), `PlaybackSessionManager` (start/progress/stop reporting) and
+`IPlaybackEngine`/`PlaybackEngineRouter` (one active in-app engine). See
+`Planned Features/Planned Implementation.md` §15 and `Progess.md` §G.
+
 ## Emby API client
 
 All REST calls go through the official Emby C# client
@@ -127,10 +142,13 @@ preferences in the Settings UI.
 dotnet run --project tests\EmbyLauncher.Tests\EmbyLauncher.Tests.csproj -c Debug
 ```
 
-Against a live server on `http://localhost:8096` the suite also runs the
+Against a live server on `http://127.0.0.1:8096` (override with `EMBY_TEST_URL`)
+the suite also runs the
 read-only data pipeline checks. Set `EMBY_TEST_SAVED_PROFILE=1` to use the
 credential already stored by the desktop app (never printed), or
 `EMBY_TEST_API_KEY` / `EMBY_TEST_USER` + `EMBY_TEST_PASSWORD` to supply one.
+Set `EMBY_TEST_INTERNAL_PLAYBACK=1` with a saved profile to open a real Emby
+stream in the internal LibVLC engine and verify playback plus progress sync.
 
 ## Notes
 

@@ -23,6 +23,13 @@ public sealed class MpvAdapter : ProcessPlayerBase
 
     public MpvAdapter(PlayerSettings settings) => _settings = settings;
 
+    public override void Dispose()
+    {
+        DisconnectIpc();
+        _ipcLock.Dispose();
+        base.Dispose();
+    }
+
     public override async Task<bool> PlayAsync(string media, long startTicks, CancellationToken ct = default)
     {
         try

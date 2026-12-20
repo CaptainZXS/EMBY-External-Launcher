@@ -116,6 +116,7 @@ public sealed class AppSettings
     public int HttpTimeoutSeconds { get; set; } = 20;
     public bool RememberCredentials { get; set; } = true;
     public bool MinimizeToTray { get; set; } = false;
+    public PerformanceSettings Performance { get; set; } = new();
 
     // ---- local application preferences (persisted in settings.json) ----
     public GeneralSettings General { get; set; } = new();
@@ -125,6 +126,18 @@ public sealed class AppSettings
     public SubtitlePreferences Subtitles { get; set; } = new();
     public NotificationPreferences Notifications { get; set; } = new();
     public KeyboardSettings Keyboard { get; set; } = new();
+}
+
+/// <summary>Tunables for large libraries. Every value is persisted and applied.</summary>
+public sealed class PerformanceSettings
+{
+    public int HomeCacheSeconds { get; set; } = 30;
+    public int LibraryPageSize { get; set; } = 60;
+    public int ConcurrentImageRequests { get; set; } = 6;
+    public int PosterRequestWidth { get; set; } = 300;
+    public int BackdropRequestWidth { get; set; } = 1280;
+    public bool BackgroundRefresh { get; set; } = true;
+    public int ImageCacheLimitMb { get; set; } = 512;
 }
 
 public enum ThemeMode { Dark, Light, System }
@@ -162,8 +175,26 @@ public sealed class HomeScreenSettings
     public List<string> HiddenLibraryIds { get; set; } = new();
 }
 
+public enum RepeatMode { None, One, All }
+
 public sealed class PlaybackPreferences
 {
+    /// <summary>Use the in-app LibVLC engine for video instead of an external process.</summary>
+    public bool UseInternalVideoPlayer { get; set; } = true;
+    /// <summary>Use the in-app LibVLC engine for music.</summary>
+    public bool UseInternalAudioPlayer { get; set; } = true;
+    public float DefaultVolume { get; set; } = 0.8f;
+    public bool Shuffle { get; set; }
+    public RepeatMode Repeat { get; set; } = RepeatMode.None;
+    public bool ContinueAudioWhileNavigating { get; set; } = true;
+    public bool ShowMiniPlayer { get; set; } = true;
+    /// <summary>Hardware decoding where supported by the playback engine.</summary>
+    public bool HardwareAcceleration { get; set; } = true;
+    /// <summary>Preferred audio/subtitle language codes (ISO 639-2/3 where possible).</summary>
+    public string InternalAudioLanguage { get; set; } = "auto";
+    public string InternalSubtitleLanguage { get; set; } = "auto";
+    public bool ShowPlayerControlsInfo { get; set; } = true;
+
     public bool ResumePlayback { get; set; } = true;
     public bool RememberPosition { get; set; } = true;
     public bool ConfirmBeforePlay { get; set; } = false;

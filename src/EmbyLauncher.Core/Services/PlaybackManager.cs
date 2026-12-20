@@ -1,20 +1,15 @@
 using System.Text.Json;
+using Emby.ApiClient.Model;
 using EmbyLauncher.Core.Models;
 using EmbyLauncher.Core.Players;
 
 namespace EmbyLauncher.Core.Services;
 
-public sealed class PlaybackStateEventArgs : EventArgs
-{
-    public BaseItemDto? Item { get; set; }
-    public string State { get; set; } = string.Empty;
-    public long PositionTicks { get; set; }
-}
-
 /// <summary>
-/// Owns one active playback session: launches an external player, reports
-/// start/progress/stop to Emby and applies remote control commands received
-/// over the WebSocket.
+/// Single owner of playback for the application. It resolves Emby media,
+/// selects either an in-app engine or a legacy external player adapter, and
+/// delegates all start/progress/stop reporting to <see cref="PlaybackSessionManager"/>.
+/// Only one primary session is active at a time.
 /// </summary>
 public sealed class PlaybackManager : IDisposable
 {
@@ -23,21 +18,23 @@ public sealed class PlaybackManager : IDisposable
     private readonly AppLogger _logger;
     private readonly SettingsManager _settings;
     private readonly MediaResolver _resolver;
+    private readonly MediaSourceResolver _sourceResolver;
 
-    private IPlayerAdapter? _player;
+    private IPlayerAdapter? _externalPlayer;
+    private IPlaybackEngine? _engine;
     private BaseItemDto? _item;
-    private PlaybackStartInfo? _checkIn;
-    private CancellationTokenSource? _reportCts;
-    private Task? _reportTask;
-    private string _playSessionId = Guid.NewGuid().ToString("N");
-    private string _resolutionNote = string.Empty;
+    private PlaybackSource? _source;
+    private bool _disposed;
 
     public event EventHandler<PlaybackStateEventArgs>? StateChanged;
     public event EventHandler<string>? Message;
 
+    public PlaybackSessionManager Session { get; }
     public BaseItemDto? CurrentItem => _item;
-    public bool IsPlaying => _player?.IsRunning == true;
-    public string ResolutionNote => _resolutionNote;
+    public PlaybackSource? ActiveSource => _source;
+    public bool IsPlaying => Session.HasSession && (_engine?.IsPlaying ?? _externalPlayer?.IsRunning ?? false);
+    public string ResolutionNote => _source?.DisplayNote ?? string.Empty;
+    public bool HasInternalEngine => _engine is not null;
 
     public PlaybackManager(EmbyApiClient api, WebSocketManager ws, AppLogger logger, SettingsManager settings)
     {
@@ -46,74 +43,108 @@ public sealed class PlaybackManager : IDisposable
         _logger = logger;
         _settings = settings;
         _resolver = new MediaResolver(api, settings.Current, logger);
+        _sourceResolver = new MediaSourceResolver(api, logger);
+        Session = new PlaybackSessionManager(api, logger, settings);
+        Session.StateChanged += OnSessionStateChanged;
         ws.CommandReceived += WsOnCommandReceived;
     }
 
-    public Task<bool> StartAsync(BaseItemDto item, CancellationToken ct = default) =>
-        StartCoreAsync(item, _resolver.Resolve(item, _settings.Current.Players.PlaybackMode), ct);
-
-    /// <summary>Play an explicitly chosen Emby URL (direct stream or transcode).</summary>
-    public Task<bool> StartWithUrlAsync(BaseItemDto item, string url, CancellationToken ct = default) =>
-        StartCoreAsync(item, new MediaResolution
+    /// <summary>Register the internal video/audio engine (called by the app at startup).</summary>
+    public void RegisterEngine(IPlaybackEngine engine)
+    {
+        if (_engine is not null)
         {
-            Kind = MediaResolutionKind.HttpDirectStream,
+            _engine.StatusChanged -= OnEngineStatusChanged;
+            _engine.Error -= OnEngineError;
+        }
+        _engine = engine;
+        engine.StatusChanged += OnEngineStatusChanged;
+        engine.Error += OnEngineError;
+        _logger.Info("Playback", $"Internal playback engine registered: {engine.GetType().Name}.");
+    }
+
+    public void UnregisterEngine(IPlaybackEngine engine)
+    {
+        if (!ReferenceEquals(_engine, engine)) return;
+        engine.StatusChanged -= OnEngineStatusChanged;
+        engine.Error -= OnEngineError;
+        _engine = null;
+    }
+
+    public Task<bool> StartAsync(BaseItemDto item, CancellationToken ct = default) =>
+        StartWithOptionsAsync(item, null, null, null, null, false, ct);
+
+    /// <summary>Play an explicitly chosen Emby URL (legacy external transcode path).</summary>
+    public Task<bool> StartWithUrlAsync(BaseItemDto item, string url, CancellationToken ct = default) =>
+        StartExternalAsync(item, new MediaResolution
+        {
+            Kind = MediaResolutionKind.HttpTranscode,
             PathOrUrl = url,
             Display = url,
             CanControlPlayback = false
-        }, ct);
+        }, ResumeTicks(item), ct);
 
-    private async Task<bool> StartCoreAsync(BaseItemDto item, MediaResolution resolution, CancellationToken ct)
+    /// <summary>Start playback with options supplied by a remote Play command or resume UI.</summary>
+    public async Task<bool> StartWithOptionsAsync(
+        BaseItemDto item,
+        long? startTicks,
+        string? mediaSourceId,
+        int? audioStreamIndex,
+        int? subtitleStreamIndex,
+        bool forceTranscode,
+        CancellationToken ct = default)
     {
         try
         {
             await StopAsync(ct).ConfigureAwait(false);
-
-            _resolutionNote = resolution.Error ?? resolution.Display;
-            if (string.IsNullOrWhiteSpace(resolution.PathOrUrl))
-            {
-                Message?.Invoke(this, "No playable source was found for this item.");
-                return false;
-            }
-
-            var kind = ResolveKind(_settings.Current.Players.DefaultPlayer, resolution);
-            var adapter = PlayerFactory.Create(kind, _settings.Current.Players);
-            adapter.Exited += (_, _) => Message?.Invoke(this, "External player exited.");
-
-            var startTicks = _settings.Current.Playback.ResumePlayback
-                ? item.UserData?.PlaybackPositionTicks ?? 0
-                : 0;
-            if (!await adapter.PlayAsync(resolution.PathOrUrl, startTicks, ct).ConfigureAwait(false))
-            {
-                Message?.Invoke(this, "The external player could not be started.");
-                return false;
-            }
-
-            _player = adapter;
+            var resume = startTicks ?? ResumeTicks(item);
             _item = item;
-            _playSessionId = Guid.NewGuid().ToString("N");
-            _checkIn = new PlaybackStartInfo
-            {
-                ItemId = item.Id,
-                MediaSourceId = item.MediaSources?.FirstOrDefault()?.Id,
-                PlayMethod = resolution.Kind == MediaResolutionKind.HttpDirectStream
-                    ? PlayMethod.DirectStream
-                    : PlayMethod.DirectPlay,
-                CanSeek = adapter.CanSeek,
-                PositionTicks = startTicks,
-                PlaySessionId = _playSessionId
-            };
 
-            await _api.ReportPlaybackStartAsync(_checkIn, ct).ConfigureAwait(false);
-            RaiseState("Playing", startTicks);
-            _logger.Info("Playback", $"Started '{item.Name}' via {PlayerFactory.DisplayName(kind)} ({resolution.Kind}).");
-
-            if (_settings.Current.Players.MonitorPlayback && adapter.CanControl &&
-                _settings.Current.Playback.SyncProgress)
+            if (_engine is not null)
             {
-                _reportCts = new CancellationTokenSource();
-                _reportTask = ReportLoopAsync(_reportCts.Token);
+                var source = await _sourceResolver.ResolveAsync(
+                    item, _settings.Current.Playback, forceTranscode, mediaSourceId, ct).ConfigureAwait(false);
+                if (source is null || string.IsNullOrWhiteSpace(source.Url))
+                {
+                    Message?.Invoke(this, "No playable source was found for this item.");
+                    return false;
+                }
+
+                if (audioStreamIndex.HasValue || subtitleStreamIndex.HasValue)
+                {
+                    // Selection is applied after the engine opens the stream so the
+                    // track indices are known to the engine, not guessed here.
+                    _pendingAudio = audioStreamIndex;
+                    _pendingSubtitle = subtitleStreamIndex;
+                }
+
+                _source = source;
+                if (!await _engine.PlayAsync(source, resume, ct).ConfigureAwait(false))
+                {
+                    Message?.Invoke(this, "The internal player could not start playback.");
+                    return false;
+                }
+                await Session.StartAsync(item, source, resume, null, ct).ConfigureAwait(false);
+                _logger.Info("Playback", $"Started '{item.Name}' internally ({source.Method}).");
+                ApplyPendingTracks();
+                return true;
             }
-            return true;
+
+            var mode = forceTranscode ? PlaybackMode.HttpStream : _settings.Current.Players.PlaybackMode;
+            var resolution = _resolver.Resolve(item, mode);
+            var fallback = new PlaybackSource
+            {
+                Url = resolution.PathOrUrl,
+                ItemId = item.Id ?? string.Empty,
+                MediaSourceId = item.MediaSources?.FirstOrDefault()?.Id ?? string.Empty,
+                CanSeek = true,
+                Method = resolution.Kind == MediaResolutionKind.DirectFile ||
+                         resolution.Kind == MediaResolutionKind.NetworkShare
+                    ? PlayMethod.DirectPlay
+                    : PlayMethod.DirectStream,
+                DisplayNote = resolution.Display
+            };
+            return await StartExternalAsync(item, resolution, resume, ct, fallback).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -123,144 +154,168 @@ public sealed class PlaybackManager : IDisposable
         }
     }
 
+    private int? _pendingAudio;
+    private int? _pendingSubtitle;
+
+    private void ApplyPendingTracks()
+    {
+        if (_engine is null) return;
+        if (_pendingAudio is not null) _ = _engine.SelectAudioTrackAsync(_pendingAudio.Value);
+        if (_pendingSubtitle is not null) _ = _engine.SelectSubtitleTrackAsync(_pendingSubtitle.Value);
+        _pendingAudio = null;
+        _pendingSubtitle = null;
+    }
+
+    private async Task<bool> StartExternalAsync(
+        BaseItemDto item, MediaResolution resolution, long startTicks, CancellationToken ct,
+        PlaybackSource? source = null)
+    {
+        if (string.IsNullOrWhiteSpace(resolution.PathOrUrl))
+        {
+            Message?.Invoke(this, "No playable source was found for this item.");
+            return false;
+        }
+
+        var kind = ResolveKind(_settings.Current.Players.DefaultPlayer);
+        var adapter = PlayerFactory.Create(kind, _settings.Current.Players);
+        if (!await adapter.PlayAsync(resolution.PathOrUrl, startTicks, ct).ConfigureAwait(false))
+        {
+            Message?.Invoke(this, "The external player could not be started.");
+            return false;
+        }
+
+        _externalPlayer = adapter;
+        var playSource = source ?? new PlaybackSource
+        {
+            Url = resolution.PathOrUrl,
+            ItemId = item.Id ?? string.Empty,
+            MediaSourceId = item.MediaSources?.FirstOrDefault()?.Id ?? string.Empty,
+            CanSeek = adapter.CanSeek,
+            Method = resolution.Kind == MediaResolutionKind.DirectFile ||
+                     resolution.Kind == MediaResolutionKind.NetworkShare
+                ? PlayMethod.DirectPlay
+                : PlayMethod.DirectStream,
+            DisplayNote = resolution.Error ?? resolution.Display
+        };
+        _source = playSource;
+
+        adapter.Exited += (_, _) =>
+            _ = Session.PushStatusAsync(new PlaybackStatusSnapshot
+            {
+                State = PlaybackStateKind.Stopped,
+                PositionTicks = Session.PositionTicks
+            });
+
+        await Session.StartAsync(item, playSource, startTicks, _ => PollExternalAsync(adapter), ct).ConfigureAwait(false);
+        _logger.Info("Playback", $"Started '{item.Name}' via {PlayerFactory.DisplayName(kind)} ({resolution.Kind}).");
+        return true;
+    }
+
+    private async Task<PlaybackStatusSnapshot?> PollExternalAsync(IPlayerAdapter adapter)
+    {
+        var status = await adapter.GetStatusAsync(CancellationToken.None).ConfigureAwait(false);
+        var state = status.State switch
+        {
+            PlayerState.Playing => PlaybackStateKind.Playing,
+            PlayerState.Paused => PlaybackStateKind.Paused,
+            PlayerState.Stopped => PlaybackStateKind.Stopped,
+            _ => PlaybackStateKind.None
+        };
+        return new PlaybackStatusSnapshot
+        {
+            State = state,
+            PositionTicks = status.PositionTicks,
+            DurationTicks = status.DurationTicks,
+            VolumeLevel = status.VolumeLevel,
+            IsMuted = status.Muted,
+            CanSeek = adapter.CanSeek
+        };
+    }
+
+    private long ResumeTicks(BaseItemDto item) =>
+        _settings.Current.Playback.ResumePlayback ? item.UserData?.PlaybackPositionTicks ?? 0 : 0;
+
     public async Task StopAsync(CancellationToken ct = default)
     {
-        _reportCts?.Cancel();
-        if (_reportTask is not null)
-        {
-            try { await _reportTask.ConfigureAwait(false); }
-            catch (OperationCanceledException) { }
-        }
-        _reportCts?.Dispose();
-        _reportCts = null;
-        _reportTask = null;
+        var engine = _engine;
+        var external = _externalPlayer;
+        var position = Session.PositionTicks;
 
-        var player = _player;
-        var item = _item;
-        if (player is not null)
+        // Report the final position before disposing engine resources so a
+        // closing player cannot overwrite it with a zeroed snapshot.
+        await Session.StopAsync(position, false, ct).ConfigureAwait(false);
+
+        if (engine is not null)
         {
-            if (_checkIn is not null)
-            {
-                try
-                {
-                    var status = await player.GetStatusAsync(CancellationToken.None).ConfigureAwait(false);
-                    _checkIn.PositionTicks = status.PositionTicks > 0 ? status.PositionTicks : _checkIn.PositionTicks;
-                    await _api.ReportPlaybackStoppedAsync(new PlaybackStopInfo
-                    {
-                        ItemId = _checkIn.ItemId,
-                        MediaSourceId = _checkIn.MediaSourceId,
-                        PositionTicks = _settings.Current.Playback.RememberPosition ? _checkIn.PositionTicks : 0,
-                        PlaySessionId = _checkIn.PlaySessionId
-                    }, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    _logger.Warning("Playback", $"Stop check-in failed: {ex.Message}");
-                }
-            }
-            try { await player.StopAsync(ct).ConfigureAwait(false); }
+            try { await engine.StopAsync(ct).ConfigureAwait(false); }
+            catch (Exception ex) { _logger.Warning("Playback", $"Engine stop failed: {ex.Message}"); }
+        }
+        if (external is not null)
+        {
+            try { await external.StopAsync(ct).ConfigureAwait(false); }
             catch { /* player may already have exited */ }
+            external.Dispose();
         }
 
-        _player = null;
+        _externalPlayer = null;
+        _source = null;
         _item = null;
-        _checkIn = null;
-        if (item is not null) RaiseState("Stopped", 0);
     }
 
     public async Task SeekAsync(long ticks, CancellationToken ct = default)
     {
-        if (_player is not null && _checkIn is not null)
-        {
-            await _player.SeekAsync(ticks, ct).ConfigureAwait(false);
-            _checkIn.PositionTicks = ticks;
-            await ReportProgressAsync(ProgressEvent.TimeUpdate, ct).ConfigureAwait(false);
-        }
+        if (_engine is not null) await _engine.SeekAsync(ticks, ct).ConfigureAwait(false);
+        else if (_externalPlayer is not null) await _externalPlayer.SeekAsync(ticks, ct).ConfigureAwait(false);
+        else return;
+        await Session.SeekAsync(ticks, ct).ConfigureAwait(false);
     }
 
     public async Task SetPausedAsync(bool paused, CancellationToken ct = default)
     {
-        if (_player is null) return;
-        if (paused) await _player.PauseAsync(ct);
-        else await _player.UnpauseAsync(ct);
-        await ReportProgressAsync(paused ? ProgressEvent.Pause : ProgressEvent.Unpause, ct).ConfigureAwait(false);
-        RaiseState(paused ? "Paused" : "Playing", _checkIn?.PositionTicks ?? 0);
-    }
-
-    private async Task ReportLoopAsync(CancellationToken ct)
-    {
-        var started = false;
-        var previousPaused = false;
-        var interval = Math.Max(2, _settings.Current.ProgressIntervalSeconds);
-
-        while (!ct.IsCancellationRequested && _player is not null && _checkIn is not null)
+        if (_engine is not null)
         {
-            try
-            {
-                var status = await _player.GetStatusAsync(ct).ConfigureAwait(false);
-                if (status.State == PlayerState.Playing || status.State == PlayerState.Paused) started = true;
-
-                if (started && status.State == PlayerState.Stopped)
-                {
-                    await _api.ReportPlaybackStoppedAsync(new PlaybackStopInfo
-                    {
-                        ItemId = _checkIn.ItemId,
-                        MediaSourceId = _checkIn.MediaSourceId,
-                        PositionTicks = status.PositionTicks,
-                        PlaySessionId = _checkIn.PlaySessionId
-                    }, CancellationToken.None).ConfigureAwait(false);
-                    RaiseState("Stopped", status.PositionTicks);
-                    _logger.Info("Playback", "External player stopped; reported stop to Emby.");
-                    return;
-                }
-
-                if (started && status.State != PlayerState.None)
-                {
-                    _checkIn.PositionTicks = status.PositionTicks;
-                    _checkIn.IsPaused = status.State == PlayerState.Paused;
-                    _checkIn.IsMuted = status.Muted;
-                    _checkIn.VolumeLevel = status.VolumeLevel;
-                    _checkIn.CanSeek = _player.CanSeek;
-
-                    var paused = status.State == PlayerState.Paused;
-                    var eventName = paused != previousPaused
-                        ? (paused ? ProgressEvent.Pause : ProgressEvent.Unpause)
-                        : ProgressEvent.TimeUpdate;
-                    previousPaused = paused;
-                    await ReportProgressAsync(eventName, ct).ConfigureAwait(false);
-                    RaiseState(paused ? "Paused" : "Playing", status.PositionTicks);
-                }
-
-                await Task.Delay(TimeSpan.FromSeconds(interval), ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { return; }
-            catch (Exception ex)
-            {
-                _logger.Warning("Playback", $"Progress report error: {ex.Message}");
-                try { await Task.Delay(TimeSpan.FromSeconds(interval), ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return; }
-            }
+            if (paused) await _engine.PauseAsync(ct).ConfigureAwait(false);
+            else await _engine.ResumeAsync(ct).ConfigureAwait(false);
         }
+        else if (_externalPlayer is not null)
+        {
+            if (paused) await _externalPlayer.PauseAsync(ct).ConfigureAwait(false);
+            else await _externalPlayer.UnpauseAsync(ct).ConfigureAwait(false);
+        }
+        else return;
+        await Session.SetPausedAsync(paused, ct).ConfigureAwait(false);
     }
 
-    private async Task ReportProgressAsync(ProgressEvent eventName, CancellationToken ct = default)
+    public async Task SetVolumeAsync(int level, bool muted, CancellationToken ct = default)
     {
-        if (_checkIn is null) return;
-        var body = new PlaybackProgressInfo
+        if (_engine is not null) await _engine.SetVolumeAsync(level, muted, ct).ConfigureAwait(false);
+        else if (_externalPlayer is not null)
         {
-            ItemId = _checkIn.ItemId,
-            MediaSourceId = _checkIn.MediaSourceId,
-            PlayMethod = _checkIn.PlayMethod,
-            CanSeek = _checkIn.CanSeek,
-            IsPaused = _checkIn.IsPaused,
-            IsMuted = _checkIn.IsMuted,
-            PositionTicks = _checkIn.PositionTicks,
-            VolumeLevel = _checkIn.VolumeLevel,
-            PlaySessionId = _checkIn.PlaySessionId,
-            EventName = eventName
-        };
-        await _api.ReportPlaybackProgressAsync(body, ct).ConfigureAwait(false);
+            await _externalPlayer.SetVolumeAsync(level, ct).ConfigureAwait(false);
+            if (muted) await _externalPlayer.ToggleMuteAsync().ConfigureAwait(false);
+        }
+        else return;
+        await Session.SetVolumeAsync(level, muted, ct).ConfigureAwait(false);
     }
+
+    public Task SelectAudioTrackAsync(int index, CancellationToken ct = default) =>
+        _engine?.SelectAudioTrackAsync(index, ct) ?? Task.CompletedTask;
+
+    public Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default) =>
+        _engine?.SelectSubtitleTrackAsync(index, ct) ?? Task.CompletedTask;
+
+    private void OnEngineStatusChanged(object? sender, PlaybackStatusSnapshot status) =>
+        _ = Session.PushStatusAsync(status);
+
+    private void OnEngineError(object? sender, string message) => Message?.Invoke(this, message);
+
+    private void OnSessionStateChanged(object? sender, PlaybackSessionEventArgs e) =>
+        StateChanged?.Invoke(this, new PlaybackStateEventArgs
+        {
+            Item = e.Item,
+            State = e.State.ToString(),
+            PositionTicks = e.PositionTicks
+        });
 
     private async void WsOnCommandReceived(object? sender, WsCommandEventArgs e)
     {
@@ -275,7 +330,9 @@ public sealed class PlaybackManager : IDisposable
                     if (id is not null)
                     {
                         var item = await _api.GetItemAsync(id).ConfigureAwait(false);
-                        if (item is not null) await StartAsync(item).ConfigureAwait(false);
+                        if (item is not null)
+                            await StartWithOptionsAsync(item, play?.StartPositionTicks, play?.MediaSourceId,
+                                play?.AudioStreamIndex, play?.SubtitleStreamIndex, false).ConfigureAwait(false);
                     }
                     break;
 
@@ -285,9 +342,7 @@ public sealed class PlaybackManager : IDisposable
                     {
                         case "pause": await SetPausedAsync(true).ConfigureAwait(false); break;
                         case "unpause": await SetPausedAsync(false).ConfigureAwait(false); break;
-                        case "playpause":
-                            await SetPausedAsync(!(_checkIn?.IsPaused ?? false)).ConfigureAwait(false);
-                            break;
+                        case "playpause": await SetPausedAsync(!Session.IsPaused).ConfigureAwait(false); break;
                         case "stop": await StopAsync().ConfigureAwait(false); break;
                         case "seek":
                             if (state.SeekPositionTicks.HasValue)
@@ -298,12 +353,18 @@ public sealed class PlaybackManager : IDisposable
 
                 case "GeneralCommand":
                     var command = e.Data.Deserialize<GeneralCommandDto>();
-                    await ApplyGeneralCommandAsync(command).ConfigureAwait(false);
+                    if (command?.Name is "VolumeUp" or "VolumeDown" or "Mute" or "Unmute" or "ToggleMute")
+                    {
+                        var level = Math.Clamp(Session.VolumeLevel + (command.Name == "VolumeUp" ? 5 : -5), 0, 100);
+                        var muted = command.Name is "Mute" or "ToggleMute" ? !Session.IsMuted :
+                            command.Name == "Unmute" ? false : Session.IsMuted;
+                        await SetVolumeAsync(level, muted).ConfigureAwait(false);
+                    }
                     break;
 
                 case "SetVolume":
                     if (e.Data.ValueKind == JsonValueKind.Number)
-                        await SetVolumeAsync(e.Data.GetInt32()).ConfigureAwait(false);
+                        await SetVolumeAsync(e.Data.GetInt32(), Session.IsMuted).ConfigureAwait(false);
                     break;
             }
         }
@@ -313,60 +374,28 @@ public sealed class PlaybackManager : IDisposable
         }
     }
 
-    private async Task ApplyGeneralCommandAsync(GeneralCommandDto? command)
-    {
-        if (_player is null || string.IsNullOrWhiteSpace(command?.Name)) return;
-        var args = command.Arguments;
-        switch (command.Name)
-        {
-            case "VolumeUp": await _player.VolumeUpAsync(); break;
-            case "VolumeDown": await _player.VolumeDownAsync(); break;
-            case "Mute":
-            case "Unmute":
-            case "ToggleMute": await _player.ToggleMuteAsync(); break;
-            case "SetVolume":
-                if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("Volume", out var volume))
-                    await SetVolumeAsync(volume.GetInt32());
-                break;
-        }
-        await ReportProgressAsync(ProgressEvent.VolumeChange).ConfigureAwait(false);
-    }
-
-    private async Task SetVolumeAsync(int level)
-    {
-        if (_player is null) return;
-        await _player.SetVolumeAsync(level).ConfigureAwait(false);
-        if (_checkIn is not null) _checkIn.VolumeLevel = level;
-        await ReportProgressAsync(ProgressEvent.VolumeChange).ConfigureAwait(false);
-    }
-
-    private PlayerKind ResolveKind(PreferredPlayer preferred, MediaResolution resolution)
+    private PlayerKind ResolveKind(PreferredPlayer preferred)
     {
         if (preferred != PreferredPlayer.Automatic)
         {
-            var explicitKind = preferred switch
+            var kind = preferred switch
             {
                 PreferredPlayer.MpcHc => PlayerKind.MpcHc,
                 PreferredPlayer.Vlc => PlayerKind.Vlc,
                 PreferredPlayer.Mpv => PlayerKind.Mpv,
                 _ => PlayerKind.Custom
             };
-            EnsureExecutable(explicitKind);
-            return explicitKind;
+            EnsureExecutable(kind);
+            return kind;
         }
 
         var players = _settings.Current.Players;
         bool Available(PlayerKind kind) => !string.IsNullOrWhiteSpace(ConfiguredExecutable(kind))
                                            || PlayerFactory.DetectExecutable(kind) is not null;
-
-        // HTTP streams need a player that accepts a URL; local files prefer MPC-HC.
-        var order = resolution.Kind is MediaResolutionKind.HttpDirectStream or MediaResolutionKind.HttpTranscode
-            ? new[] { PlayerKind.Vlc, PlayerKind.Mpv, PlayerKind.Custom }
-            : new[] { PlayerKind.MpcHc, PlayerKind.Vlc, PlayerKind.Mpv, PlayerKind.Custom };
+        var order = new[] { PlayerKind.Vlc, PlayerKind.Mpv, PlayerKind.MpcHc, PlayerKind.Custom };
         var chosen = order.FirstOrDefault(Available);
         if (chosen == PlayerKind.Custom && string.IsNullOrWhiteSpace(players.CustomExecutable))
-            return PlayerKind.MpcHc; // fail with a clear "executable not found" message
-
+            return PlayerKind.MpcHc;
         EnsureExecutable(chosen);
         return chosen;
     }
@@ -399,20 +428,19 @@ public sealed class PlaybackManager : IDisposable
         _logger.Info("Players", $"Auto-detected {PlayerFactory.DisplayName(kind)} at {detected}");
     }
 
-    private void RaiseState(string state, long position)
-    {
-        StateChanged?.Invoke(this, new PlaybackStateEventArgs
-        {
-            Item = _item,
-            State = state,
-            PositionTicks = position
-        });
-    }
-
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _ws.CommandReceived -= WsOnCommandReceived;
-        _reportCts?.Cancel();
-        _reportCts?.Dispose();
+        Session.StateChanged -= OnSessionStateChanged;
+        if (_engine is not null)
+        {
+            _engine.StatusChanged -= OnEngineStatusChanged;
+            _engine.Error -= OnEngineError;
+        }
+        Session.Dispose();
+        _externalPlayer?.Dispose();
+        _externalPlayer = null;
     }
 }

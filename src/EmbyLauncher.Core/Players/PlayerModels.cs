@@ -13,7 +13,7 @@ public sealed class PlayerStatus
     public bool Muted { get; set; }
 }
 
-public interface IPlayerAdapter
+public interface IPlayerAdapter : IDisposable
 {
     PlayerKind Kind { get; }
     bool CanControl { get; }

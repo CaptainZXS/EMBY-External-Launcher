@@ -7,6 +7,16 @@
     <conv:NullToVisibleConverter x:Key="NullToVisibleConverter"/>
     <conv:StringToVisibilityConverter x:Key="StrToVis"/>
 
+    <!-- Lightweight artwork placeholder: shown only while the throttled image
+         request is queued; no network work happens in the template itself. -->
+    <Style x:Key="PosterPlaceholder" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+        <Setter Property="FontSize" Value="30"/>
+        <Setter Property="Opacity" Value="0.55"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
     <DataTemplate x:Key="PosterTile" DataType="{x:Type vm:ItemTile}">
         <Border Width="{DynamicResource PosterTileWidth}" Margin="6" Padding="8" Background="{StaticResource CardBrush}"
                 BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" CornerRadius="10"
@@ -20,7 +30,9 @@
                 <Border Height="204" CornerRadius="6" Background="{StaticResource InputBrush}" ClipToBounds="True">
                     <Grid>
                         <Image Source="{Binding ImagePath}" Stretch="UniformToFill"/>
-                        <TextBlock Text="{Binding Name}" Visibility="{Binding ImagePath, Converter={StaticResource NullToVisibleConverter}}"
+                        <TextBlock Text="⋯" Style="{StaticResource PosterPlaceholder}"
+                                   Visibility="{Binding IsImageLoading, Converter={StaticResource BoolToVis}}"/>
+                        <TextBlock Text="{Binding Name}" Visibility="{Binding NoImage, Converter={StaticResource BoolToVis}}"
                                    Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10"/>
                         <Border Background="#AA0D1117" CornerRadius="4" Padding="5,1" Margin="6"
@@ -81,7 +93,9 @@
                 <Border Height="204" CornerRadius="6" Background="{StaticResource InputBrush}" ClipToBounds="True">
                     <Grid>
                         <Image Source="{Binding ImagePath}" Stretch="UniformToFill"/>
-                        <TextBlock Text="{Binding Name}" Visibility="{Binding ImagePath, Converter={StaticResource NullToVisibleConverter}}"
+                        <TextBlock Text="⋯" Style="{StaticResource PosterPlaceholder}"
+                                   Visibility="{Binding IsImageLoading, Converter={StaticResource BoolToVis}}"/>
+                        <TextBlock Text="{Binding Name}" Visibility="{Binding NoImage, Converter={StaticResource BoolToVis}}"
                                    Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10"/>
                     </Grid>
@@ -113,7 +127,11 @@
                     <ColumnDefinition Width="180"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Image Source="{Binding ImagePath}" Width="40" Height="40" Stretch="UniformToFill"/>
+                <Grid Width="40" Height="40">
+                    <Image Source="{Binding ImagePath}" Stretch="UniformToFill"/>
+                    <TextBlock Text="⋯" Style="{StaticResource PosterPlaceholder}" FontSize="16"
+                               Visibility="{Binding IsImageLoading, Converter={StaticResource BoolToVis}}"/>
+                </Grid>
                 <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 <StackPanel Grid.Column="2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}"/>

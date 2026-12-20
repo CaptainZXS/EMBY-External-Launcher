@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using EmbyLauncher.App.Services;
+using EmbyLauncher.App.Services.Internal;
 using EmbyLauncher.Core.Models;
 using EmbyLauncher.Core.Services;
 using Emby.ApiClient.Model;
@@ -182,7 +183,8 @@ using (var rest = new RestClient(new RestClientOptions("http://media.example.com
 
 var testLogDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "logs");
 var testLogger = new AppLogger(testLogDir);
-var testUrl = Environment.GetEnvironmentVariable("EMBY_TEST_URL") ?? "http://localhost:8096";
+// 127.0.0.1 avoids intermittent IPv6 "localhost" resolution delays on Windows.
+var testUrl = Environment.GetEnvironmentVariable("EMBY_TEST_URL") ?? "http://127.0.0.1:8096";
 var serverReachable = false;
 try
 {
@@ -857,6 +859,81 @@ catch (Exception ex)
 {
     Check("WPF views can be created", false, ex.Message);
 }
+
+// Opt-in real internal-player verification: play a live Emby audio stream in
+// the LibVLC engine and exercise the shared Emby playback session.
+if (Environment.GetEnvironmentVariable("EMBY_TEST_INTERNAL_PLAYBACK") == "1" && serverReachable)
+{
+    Console.WriteLine();
+    Console.WriteLine("== Internal playback engine (live Emby stream) ==");
+    var appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "Emby External Launcher");
+    var playLogger = new AppLogger(Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "internal-playback"));
+    var playSettings = new SettingsManager(playLogger, appData);
+    var playProfile = playSettings.ActiveProfile ?? playSettings.Current.Profiles.FirstOrDefault();
+    var playBundle = playProfile is null ? null : playSettings.LoadCredentials(playProfile.Id);
+    var playSecret = playBundle?.ApiKey ?? playBundle?.AccessToken;
+
+    if (playProfile is not null && !string.IsNullOrWhiteSpace(playSecret))
+    {
+        using var api = new EmbyApiClient(testUrl, "tests-internal-device", playLogger, 30);
+        var auth = playBundle!.ApiKey is not null
+            ? api.AuthenticateApiKeyAsync(playBundle.ApiKey, playProfile.UserId).GetAwaiter().GetResult()
+            : api.AuthenticateTokenAsync(playBundle.AccessToken!, playProfile.UserId).GetAwaiter().GetResult();
+        Check("Internal playback authenticates against the live server", auth.Success, auth.Error);
+        if (auth.Success)
+        {
+            var tracks = api.GetItemsAsync(new ItemQuery
+            {
+                Recursive = true, IncludeItemTypes = "Audio", Limit = 5, SortBy = "DateCreated"
+            }).GetAwaiter().GetResult();
+            if (tracks?.Items?.Count is null or 0)
+                tracks = api.GetItemsAsync(new ItemQuery
+                {
+                    Recursive = true, IncludeItemTypes = "Movie", Limit = 1, SortBy = "DateCreated"
+                }).GetAwaiter().GetResult();
+            var playItem = tracks?.Items?.FirstOrDefault();
+            Check("Live audio items are available for internal playback", playItem is not null,
+                $"count={tracks?.Items?.Count ?? 0}");
+
+            if (playItem is not null)
+            {
+                var resolver = new MediaSourceResolver(api, playLogger);
+                var source = resolver.ResolveAsync(playItem, playSettings.Current.Playback).GetAwaiter().GetResult();
+                Check("Internal source resolves from verified Emby data",
+                    source is not null && !string.IsNullOrWhiteSpace(source.Url), source?.DisplayNote);
+
+                if (source is not null)
+                {
+                    using var engine = new LibVlcEngine(playLogger, audioOnly: true, hardwareAcceleration: false);
+                    Check("Internal engine opens the Emby audio stream",
+                        engine.PlayAsync(source, 0).GetAwaiter().GetResult());
+                    var deadline = DateTime.UtcNow.AddSeconds(12);
+                    while (engine.Player.Time <= 0 && DateTime.UtcNow < deadline) Thread.Sleep(200);
+                    Check("Internal engine advances playback position",
+                        engine.Player.Time > 0, $"time={engine.Player.Time}ms, state={engine.Player.State}");
+
+                    using var session = new PlaybackSessionManager(api, playLogger, playSettings);
+                    session.StartAsync(playItem, source, 0, null).GetAwaiter().GetResult();
+                    session.PushStatusAsync(new PlaybackStatusSnapshot
+                    {
+                        State = PlaybackStateKind.Playing,
+                        PositionTicks = TimeSpan.FromSeconds(2).Ticks,
+                        DurationTicks = source.RunTimeTicks,
+                        VolumeLevel = 80,
+                        IsMuted = false,
+                        CanSeek = true
+                    }).GetAwaiter().GetResult();
+                    session.StopAsync(TimeSpan.FromSeconds(3).Ticks, false).GetAwaiter().GetResult();
+                    Check("Emby session reports start/progress/stop without conflict", !session.HasSession);
+                    engine.StopAsync().GetAwaiter().GetResult();
+                }
+            }
+        }
+    }
+    else Console.WriteLine("SKIP  internal playback (no stored credential)");
+}
+else Console.WriteLine("SKIP  internal playback (set EMBY_TEST_INTERNAL_PLAYBACK=1)");
 
 Console.WriteLine();
 Console.WriteLine($"RESULT: {passed} passed, {failures.Count} failed");

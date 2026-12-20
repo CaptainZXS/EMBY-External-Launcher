@@ -3,6 +3,7 @@ using System.Windows.Input;
 using EmbyLauncher.App.Services;
 using EmbyLauncher.Core.Models;
 using EmbyLauncher.Core.Services;
+using RepeatMode = EmbyLauncher.Core.Models.RepeatMode;
 
 namespace EmbyLauncher.App.ViewModels;
 
@@ -283,6 +284,259 @@ public sealed class SettingsViewModel : ObservableObject
     public NotificationPreferences NotificationPrefs => _main.Settings.Current.Notifications;
     public KeyboardSettings KeyboardPrefs => _main.Settings.Current.Keyboard;
     public PlayerSettings Players => _main.Settings.Current.Players;
+    public PerformanceSettings Performance => _main.Settings.Current.Performance;
+
+    // ------------------------------------------- playback / performance bindings
+    // Auto-saving proxies for the newer tuning values. Each setter writes straight
+    // to the underlying model (mirroring LibraryVisibility.IsVisible) and persists
+    // immediately so these controls do not depend on the "Save local settings" button.
+
+    public bool PlaybackUseInternalVideoPlayer
+    {
+        get => PlaybackPrefs.UseInternalVideoPlayer;
+        set
+        {
+            if (PlaybackPrefs.UseInternalVideoPlayer == value) return;
+            PlaybackPrefs.UseInternalVideoPlayer = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public bool PlaybackUseInternalAudioPlayer
+    {
+        get => PlaybackPrefs.UseInternalAudioPlayer;
+        set
+        {
+            if (PlaybackPrefs.UseInternalAudioPlayer == value) return;
+            PlaybackPrefs.UseInternalAudioPlayer = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public float PlaybackDefaultVolume
+    {
+        get => PlaybackPrefs.DefaultVolume;
+        set
+        {
+            var volume = Math.Clamp(value, 0f, 1f);
+            if (Math.Abs(PlaybackPrefs.DefaultVolume - volume) < 0.0001f) return;
+            PlaybackPrefs.DefaultVolume = volume;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public bool PlaybackShuffle
+    {
+        get => PlaybackPrefs.Shuffle;
+        set
+        {
+            if (PlaybackPrefs.Shuffle == value) return;
+            PlaybackPrefs.Shuffle = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    /// <summary>User-facing repeat choices; mapped to/from the <see cref="RepeatMode"/> enum.</summary>
+    public string[] RepeatModes => Enum.GetValues<RepeatMode>().Select(m => m.ToString()).ToArray();
+
+    public string PlaybackRepeat
+    {
+        get => PlaybackPrefs.Repeat.ToString();
+        set
+        {
+            if (!Enum.TryParse<RepeatMode>(value, true, out var mode) || mode == PlaybackPrefs.Repeat) return;
+            PlaybackPrefs.Repeat = mode;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public bool PlaybackContinueAudioWhileNavigating
+    {
+        get => PlaybackPrefs.ContinueAudioWhileNavigating;
+        set
+        {
+            if (PlaybackPrefs.ContinueAudioWhileNavigating == value) return;
+            PlaybackPrefs.ContinueAudioWhileNavigating = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public bool PlaybackShowMiniPlayer
+    {
+        get => PlaybackPrefs.ShowMiniPlayer;
+        set
+        {
+            if (PlaybackPrefs.ShowMiniPlayer == value) return;
+            PlaybackPrefs.ShowMiniPlayer = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public bool PlaybackHardwareAcceleration
+    {
+        get => PlaybackPrefs.HardwareAcceleration;
+        set
+        {
+            if (PlaybackPrefs.HardwareAcceleration == value) return;
+            PlaybackPrefs.HardwareAcceleration = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public string PlaybackInternalAudioLanguage
+    {
+        get => PlaybackPrefs.InternalAudioLanguage;
+        set
+        {
+            if (PlaybackPrefs.InternalAudioLanguage == value) return;
+            PlaybackPrefs.InternalAudioLanguage = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public string PlaybackInternalSubtitleLanguage
+    {
+        get => PlaybackPrefs.InternalSubtitleLanguage;
+        set
+        {
+            if (PlaybackPrefs.InternalSubtitleLanguage == value) return;
+            PlaybackPrefs.InternalSubtitleLanguage = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public bool PlaybackShowPlayerControlsInfo
+    {
+        get => PlaybackPrefs.ShowPlayerControlsInfo;
+        set
+        {
+            if (PlaybackPrefs.ShowPlayerControlsInfo == value) return;
+            PlaybackPrefs.ShowPlayerControlsInfo = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public int PerformanceHomeCacheSeconds
+    {
+        get => Performance.HomeCacheSeconds;
+        set
+        {
+            if (Performance.HomeCacheSeconds == value) return;
+            Performance.HomeCacheSeconds = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public int PerformanceLibraryPageSize
+    {
+        get => Performance.LibraryPageSize;
+        set
+        {
+            if (Performance.LibraryPageSize == value) return;
+            Performance.LibraryPageSize = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public int PerformanceConcurrentImageRequests
+    {
+        get => Performance.ConcurrentImageRequests;
+        set
+        {
+            if (Performance.ConcurrentImageRequests == value) return;
+            Performance.ConcurrentImageRequests = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public int PerformancePosterRequestWidth
+    {
+        get => Performance.PosterRequestWidth;
+        set
+        {
+            if (Performance.PosterRequestWidth == value) return;
+            Performance.PosterRequestWidth = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public int PerformanceBackdropRequestWidth
+    {
+        get => Performance.BackdropRequestWidth;
+        set
+        {
+            if (Performance.BackdropRequestWidth == value) return;
+            Performance.BackdropRequestWidth = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public bool PerformanceBackgroundRefresh
+    {
+        get => Performance.BackgroundRefresh;
+        set
+        {
+            if (Performance.BackgroundRefresh == value) return;
+            Performance.BackgroundRefresh = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    public int PerformanceImageCacheLimitMb
+    {
+        get => Performance.ImageCacheLimitMb;
+        set
+        {
+            if (Performance.ImageCacheLimitMb == value) return;
+            Performance.ImageCacheLimitMb = value;
+            OnPropertyChanged();
+            _main.Settings.Save();
+        }
+    }
+
+    private void RaisePlaybackProxyChanges()
+    {
+        OnPropertyChanged(nameof(PlaybackUseInternalVideoPlayer));
+        OnPropertyChanged(nameof(PlaybackUseInternalAudioPlayer));
+        OnPropertyChanged(nameof(PlaybackDefaultVolume));
+        OnPropertyChanged(nameof(PlaybackShuffle));
+        OnPropertyChanged(nameof(PlaybackRepeat));
+        OnPropertyChanged(nameof(PlaybackContinueAudioWhileNavigating));
+        OnPropertyChanged(nameof(PlaybackShowMiniPlayer));
+        OnPropertyChanged(nameof(PlaybackHardwareAcceleration));
+        OnPropertyChanged(nameof(PlaybackInternalAudioLanguage));
+        OnPropertyChanged(nameof(PlaybackInternalSubtitleLanguage));
+        OnPropertyChanged(nameof(PlaybackShowPlayerControlsInfo));
+    }
+
+    private void RaisePerformanceProxyChanges()
+    {
+        OnPropertyChanged(nameof(Performance));
+        OnPropertyChanged(nameof(PerformanceHomeCacheSeconds));
+        OnPropertyChanged(nameof(PerformanceLibraryPageSize));
+        OnPropertyChanged(nameof(PerformanceConcurrentImageRequests));
+        OnPropertyChanged(nameof(PerformancePosterRequestWidth));
+        OnPropertyChanged(nameof(PerformanceBackdropRequestWidth));
+        OnPropertyChanged(nameof(PerformanceBackgroundRefresh));
+        OnPropertyChanged(nameof(PerformanceImageCacheLimitMb));
+    }
 
     public Array ThemeModes => Enum.GetValues<ThemeMode>();
     public string[] Languages { get; }
@@ -309,12 +563,15 @@ public sealed class SettingsViewModel : ObservableObject
         {
             case SettingsSections.General:
                 _main.Settings.Current.General = defaults.General;
+                _main.Settings.Current.Performance = defaults.Performance;
                 OnPropertyChanged(nameof(General));
+                RaisePerformanceProxyChanges();
                 break;
             case SettingsSections.PlaybackApp:
             case SettingsSections.PlaybackUser:
                 _main.Settings.Current.Playback = defaults.Playback;
                 OnPropertyChanged(nameof(PlaybackPrefs));
+                RaisePlaybackProxyChanges();
                 break;
             case SettingsSections.Keyboard:
                 _main.Settings.Current.Keyboard = defaults.Keyboard;

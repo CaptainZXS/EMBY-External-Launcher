@@ -1,0 +1,93 @@
+<UserControl x:Class="EmbyLauncher.App.Views.AudioPlayerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{StaticResource WindowBrush}">
+    <Grid Margin="28,22">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="320"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="300"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Now playing -->
+        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+            <Border Width="288" Height="288" CornerRadius="14" Background="{StaticResource CardBrush}"
+                    BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" HorizontalAlignment="Center">
+                <Image Source="{Binding ArtworkPath}" Stretch="UniformToFill" ClipToBounds="True"/>
+            </Border>
+            <TextBlock Text="{Binding Title}" Foreground="{StaticResource TextBrush}" FontSize="22"
+                       FontWeight="SemiBold" Margin="6,18,0,0" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{Binding Artist}" Style="{StaticResource Muted}" FontSize="14" Margin="6,4,0,0"
+                       TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{Binding Album}" Style="{StaticResource Muted}" Margin="6,2,0,0"
+                       TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+
+        <!-- Transport -->
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="30,0">
+            <TextBlock Text="NOW PLAYING" Style="{StaticResource Muted}" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" Margin="0,0,0,12"/>
+            <Slider x:Name="SeekBar" Minimum="0" Maximum="1" Height="24"
+                    Value="{Binding PositionFraction, Mode=OneWay}"
+                    Thumb.DragCompleted="OnSeekCompleted" PreviewMouseUp="OnSeekPreviewUp"
+                    Foreground="{StaticResource AccentBrush}"/>
+            <Grid Margin="0,2,0,20">
+                <TextBlock Text="{Binding PositionText}" Style="{StaticResource Muted}" HorizontalAlignment="Left"/>
+                <TextBlock Text="{Binding DurationText}" Style="{StaticResource Muted}" HorizontalAlignment="Right"/>
+            </Grid>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <Button Content="⏮" Style="{StaticResource GhostButton}" FontSize="18"
+                        Command="{Binding PreviousCommand}" ToolTip="Previous track"/>
+                <Button Content="{Binding PlayPauseLabel}" Style="{StaticResource GhostButton}" Width="110"
+                        Command="{Binding ToggleCommand}"/>
+                <Button Content="⏭" Style="{StaticResource GhostButton}" FontSize="18"
+                        Command="{Binding NextCommand}" ToolTip="Next track"/>
+                <Button Content="■" Style="{StaticResource GhostButton}" Command="{Binding StopCommand}"
+                        ToolTip="Stop" Margin="10,0,0,0"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
+                <Button Content="⇄ Shuffle" Style="{StaticResource GhostButton}" Command="{Binding ShuffleCommand}"/>
+                <Button Content="{Binding Repeat}" Style="{StaticResource GhostButton}" Command="{Binding RepeatCommand}"/>
+                <Slider Width="150" Minimum="0" Maximum="1" Value="{Binding VolumeFraction, Mode=OneWay}"
+                        PreviewMouseUp="OnVolumePreviewUp" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                <Button Content="Mute" Style="{StaticResource GhostButton}" Command="{Binding MuteCommand}"
+                        VerticalAlignment="Center" Margin="8,0,0,0"/>
+            </StackPanel>
+            <TextBlock Text="{Binding ErrorText}" Foreground="#FFFFB86B" TextWrapping="Wrap"
+                       HorizontalAlignment="Center" Margin="0,14,0,0"/>
+        </StackPanel>
+
+        <!-- Queue -->
+        <Border Grid.Column="2" Background="{StaticResource CardBrush}" CornerRadius="12"
+                BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" Padding="8">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <TextBlock Text="QUEUE" Style="{StaticResource Muted}" FontWeight="SemiBold" Margin="10,8"/>
+                <ListBox x:Name="QueueList" Grid.Row="1" ItemsSource="{Binding Queue}"
+                         SelectedIndex="{Binding CurrentIndex}" SelectionChanged="OnQueueSelectionChanged"
+                         Background="Transparent" BorderThickness="0">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="6,5" Orientation="Horizontal">
+                                <Border Width="34" Height="34" CornerRadius="4" Background="{StaticResource PanelBrush}">
+                                    <Image Source="{Binding ImagePath}" Stretch="UniformToFill"/>
+                                </Border>
+                                <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Title}" Foreground="{StaticResource TextBrush}"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="170"/>
+                                    <TextBlock Text="{Binding Artist}" Style="{StaticResource Muted}" FontSize="11"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="170"/>
+                                </StackPanel>
+                                <TextBlock Text="{Binding Duration}" Style="{StaticResource Muted}" FontSize="11"
+                                           VerticalAlignment="Center" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

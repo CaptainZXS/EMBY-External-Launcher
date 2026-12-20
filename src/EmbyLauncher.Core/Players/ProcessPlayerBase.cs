@@ -88,6 +88,25 @@ public abstract class ProcessPlayerBase : IPlayerAdapter
 
     protected PlayerStatus StoppedStatus() => new() { State = PlayerState.Stopped };
 
+    /// <summary>Releases the process handle when a player session is discarded.</summary>
+    public virtual void Dispose()
+    {
+        lock (ProcessLock)
+        {
+            if (Process is not null)
+            {
+                try
+                {
+                    Process.EnableRaisingEvents = false;
+                    if (!Process.HasExited) Process.CloseMainWindow();
+                }
+                catch { /* best effort */ }
+                Process.Dispose();
+                Process = null;
+            }
+        }
+    }
+
     /// <summary>Splits a command-line template into arguments, honouring quotes.</summary>
     protected static List<string> SplitArguments(string template)
     {

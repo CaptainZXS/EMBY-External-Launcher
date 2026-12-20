@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Threading;
 using EmbyLauncher.App.Services;
+using EmbyLauncher.App.Services.Internal;
 using EmbyLauncher.App.ViewModels;
 using EmbyLauncher.App.Views;
 using EmbyLauncher.Core.Models;
@@ -15,6 +16,8 @@ public partial class App : Application
     public static SettingsManager Settings { get; private set; } = null!;
     public static ConnectionManager Connection { get; private set; } = null!;
     public static MainViewModel MainVm { get; private set; } = null!;
+    private static LibVlcEngine? _videoEngine;
+    private static LibVlcEngine? _audioEngine;
 
 #if DEBUG
     private const bool IsDebugBuild = true;
@@ -76,6 +79,31 @@ public partial class App : Application
             Views.OfType<DiagnosticsView>().First(),
             Views.OfType<SettingsView>().First(),
             Views.OfType<SearchView>().First());
+
+        // Dedicated internal playback: both engines are created once, routed
+        // through a single facade and disposed on exit. External players remain
+        // available as an opt-in setting.
+        try
+        {
+            var playbackPrefs = Settings.Current.Playback;
+            _videoEngine = new LibVlcEngine(Logger, audioOnly: false, playbackPrefs.HardwareAcceleration);
+            _audioEngine = new LibVlcEngine(Logger, audioOnly: true, hardwareAcceleration: false);
+            var router = new PlaybackEngineRouter();
+            var facade = new AppPlaybackFacade(Connection, router);
+
+            var videoVm = new VideoPlayerViewModel(facade, router, _videoEngine, MainVm, Logger);
+            var audioVm = new AudioPlayerViewModel(facade, router, _audioEngine, MainVm, Logger);
+            var videoView = new Views.VideoPlayerView(videoVm);
+            var audioView = new Views.AudioPlayerView(audioVm);
+            var miniView = new Views.MiniPlayerView { DataContext = audioVm };
+            MainVm.AttachPlayers(videoVm, audioVm, videoView, audioView, miniView);
+            Logger.Info("Playback", "Internal video and audio engines are ready.");
+        }
+        catch (Exception ex)
+        {
+            // A playback engine failure must not prevent the rest of the app.
+            Logger.Warning("Playback", "Internal playback engine unavailable: " + ex);
+        }
 
         var window = new MainWindow { DataContext = MainVm };
         MainWindow = window;
@@ -207,6 +235,8 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         Logger.Info("Startup", $"Application exiting with code {e.ApplicationExitCode}.");
+        _videoEngine?.Dispose();
+        _audioEngine?.Dispose();
         Connection?.Dispose();
         base.OnExit(e);
     }

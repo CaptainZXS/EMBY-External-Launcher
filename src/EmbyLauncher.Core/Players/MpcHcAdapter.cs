@@ -84,6 +84,12 @@ public sealed class MpcHcAdapter : ProcessPlayerBase
     public override Task<bool> VolumeDownAsync(CancellationToken ct = default) => PostCommandAsync(CmdVolumeDown, ct: ct);
     public override Task<bool> ToggleMuteAsync(CancellationToken ct = default) => PostCommandAsync(CmdMute, ct: ct);
 
+    public override void Dispose()
+    {
+        _http.Dispose();
+        base.Dispose();
+    }
+
     public override async Task<PlayerStatus> GetStatusAsync(CancellationToken ct = default)
     {
         if (!IsRunning)
