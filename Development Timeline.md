@@ -488,6 +488,13 @@ playback and live UI controls); listed unverified items remain.
 
 **Final Status:** IMPLEMENTED / VERIFIED (code-level automated tests, XAML/WPF smoke, Windows Debug publish, Android Debug APK build); native live input/device gestures unverified by design/instruction.
 
+### Development Entry - 2026-12-21 - Signed Android Release APK (Author Credentials)
+
+- Generated persistent author release keystore (`CN=CaptainZXS`, alias `emby-release`, RSA 2048) kept outside git in `android/keystore/` with local backup in `%USERPROFILE%\.android\`; passwords stored only in gitignored `android/keystore.properties`.
+- Updated `android/app/build.gradle.kts` with conditional `release` signing config (properties or `EMBY_RELEASE_*` env vars, unsigned fallback only when credentials are absent); added example properties and gitignore rules; documented signing in `android/README.md`.
+- `gradle --offline --no-daemon clean assembleDebug assembleRelease`: BUILD SUCCESSFUL; `app-release.apk` (875,752 bytes) verified with `apksigner` (v2 signature, signer `CN=CaptainZXS`, cert SHA-256 `32961903217e8ba209d3a20028e879bc878ee5199637fa33185e34468c6bf792`); debug APK 1,199,863 bytes; icon verification ALL MATCH for both.
+- GitHub Release `v1.0.0`: `EmbyRemote.apk` replaced with signed Release APK; `EmbyRemote-release.apk` added; old unsigned asset removed; release notes updated.
+
 ### Development Entry - 2026-12-21 - Synchronized Live Video Background + Glass UI
 
 - Added Windows receiver low-resolution preview endpoints (`GET /api/live/info`, `GET /api/live/frame`) backed by `IRemoteLivePreview` / `LiveVideoPreviewService`: actual internal LibVLC player snapshots and a muted synchronized external-player preview renderer driven by `RemoteLivePreviewSync` (reload on media change, pause/resume, seek on drift, idle release, no duplicate Emby playback session). Frames are 480px JPEG at 2 fps with item/position/frame headers, auth, rate limiting and CORS expose headers.

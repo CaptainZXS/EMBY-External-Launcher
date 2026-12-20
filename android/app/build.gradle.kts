@@ -1,7 +1,33 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+// Release signing credentials are kept out of git. Configure them in
+// android/keystore.properties (gitignored) or through environment variables:
+// EMBY_RELEASE_KEYSTORE, EMBY_RELEASE_STORE_PASSWORD,
+// EMBY_RELEASE_KEY_ALIAS, EMBY_RELEASE_KEY_PASSWORD.
+val releaseStoreFile = keystoreProperties.getProperty("storeFile")
+    ?: System.getenv("EMBY_RELEASE_KEYSTORE")
+val releaseStorePassword = keystoreProperties.getProperty("storePassword")
+    ?: System.getenv("EMBY_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")
+    ?: System.getenv("EMBY_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")
+    ?: System.getenv("EMBY_RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.mediaremote.app"
@@ -15,12 +41,24 @@ android {
         versionName = "1.0.0"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
         }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

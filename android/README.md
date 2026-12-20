@@ -100,8 +100,31 @@ are generated from that source file (unmodified); adaptive XML uses
   - `node tests/RemoteLibraryTests/live_background.test.js` (9 checks for sync, pause/resume/seek/media changes, failures, opacity persistence)
   - `node tests/RemoteLibraryTests/live_background_ui.test.js` (3 UI-level checks of the real WebView scripts)
 - APK outputs: `android/app/build/outputs/apk/debug/app-debug.apk` and
-  `android/app/build/outputs/apk/release/app-release-unsigned.apk` (release is
-  unsigned as configured); copies in `artifacts/apk/`.
+  `android/app/build/outputs/apk/release/app-release.apk` (signed release when
+  signing credentials are configured, otherwise `app-release-unsigned.apk`);
+  copies in `artifacts/apk/`.
+
+## Release signing (author credentials)
+
+- Release APKs are signed with the author release key (`CN=CaptainZXS,
+  OU=Emby External Launcher, O=CaptainZXS, C=US`, alias `emby-release`,
+  RSA 2048, certificate SHA-256
+  `32961903217e8ba209d3a20028e879bc878ee5199637fa33185e34468c6bf792`).
+  Gradle uses APK Signature Scheme v2; verified with `apksigner verify --verbose
+  --print-certs`.
+- Signing configuration (`android/app/build.gradle.kts`) reads
+  `android/keystore.properties` (gitignored) or environment variables
+  `EMBY_RELEASE_KEYSTORE`, `EMBY_RELEASE_STORE_PASSWORD`,
+  `EMBY_RELEASE_KEY_ALIAS`, `EMBY_RELEASE_KEY_PASSWORD`. Copy
+  `android/keystore.properties.example` to `android/keystore.properties` and
+  point `storeFile` at the release keystore. The keystore and passwords are
+  never committed to git; `android/keystore/` and `keystore.properties` are
+  gitignored. Local backups are kept in
+  `%USERPROFILE%\.android\emby-launcher-release.jks` and
+  `%USERPROFILE%\.android\emby-launcher-release.properties`.
+- Without signing credentials a release build still produces an unsigned APK
+  (for CI/build checks only); attach only the signed `app-release.apk` to a
+  public release.
 
 ## Integration
 
@@ -131,13 +154,17 @@ $env:JAVA_HOME = 'C:\Users\DELL\Tools\jdk21\jdk-21.0.13.1+2'
 $env:ANDROID_HOME = 'C:\Users\DELL\Tools\android-sdk'
 $env:ANDROID_SDK_ROOT = 'C:\Users\DELL\Tools\android-sdk'
 cd android
-gradle --offline --no-daemon assembleDebug
+gradle --offline --no-daemon assembleDebug assembleRelease
 ```
 
-Output:
+Outputs:
 
-`android/app/build/outputs/apk/debug/app-debug.apk`
+- `android/app/build/outputs/apk/debug/app-debug.apk` (debug-signed)
+- `android/app/build/outputs/apk/release/app-release.apk` (author-signed
+  release with `android/keystore.properties`)
 
-The repository integration build is copied to:
+Repository integration copies:
 
-`artifacts/apk/EmbyRemote-debug.apk`
+- `artifacts/apk/EmbyRemote-debug.apk`
+- `artifacts/apk/EmbyRemote-release.apk` (signed release; also published as
+  `EmbyRemote.apk` in the GitHub release)
