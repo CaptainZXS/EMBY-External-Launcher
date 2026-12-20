@@ -18,7 +18,13 @@ public enum AuthIssue
     WrongAddress,
     HttpError,
     InvalidResponse,
-    NetworkError
+    NetworkError,
+    /// <summary>The address answered, but it did not identify as an Emby Server.</summary>
+    NotEmbyServer,
+    /// <summary>The TLS/HTTPS handshake or certificate validation failed.</summary>
+    TlsError,
+    /// <summary>The Emby Connect account is not linked to (or has no access to) this server.</summary>
+    ServerNotLinked
 }
 
 /// <summary>Outcome of verifying a saved API key or access token against a server.</summary>

@@ -58,10 +58,36 @@ Double-click `Start Emby Client DEV.bat` (or run it from a terminal). It:
 Debug and Release outputs are kept in separate directories. Producing a Debug
 build never touches the Release build.
 
+## Connecting to Emby
+
+- **Emby Connect** (default when no server is saved): sign in with the Emby Connect
+  username/email and password. The launcher queries `connect.emby.media` for the
+  Emby Servers linked to the account, probes each server address, and connects
+  directly to the chosen Emby Server by exchanging the server's Emby Connect key
+  (`GET /Connect/Exchange`) for a local access token. Media, library, metadata and
+  artwork traffic always goes directly to the Emby Server; Emby Connect is never
+  used as a media proxy.
+- **Manual server**: enter an IP/hostname (bare host, `host:port`, or a complete
+  `http://…`/`https://…` URL), optional base path and HTTP/HTTPS, or use **Find
+  servers** to broadcast the documented Emby LAN discovery probe
+  (`who is EmbyServer?`, UDP port 7359). The endpoint is verified as a real Emby
+  Server (`System/Info/Public`) before any credential is sent. Sign in with
+  username/password, an API key, or an access token. Localhost and private LAN
+  HTTP addresses are accepted automatically; remote HTTP requires explicit
+  approval. TLS/certificate, DNS, timeout, refused, not-an-Emby-server,
+  invalid-credential and not-authorized failures are reported distinctly.
+- Saved servers can be added, edited, duplicated, removed, reconnected, switched
+  and set as default, with optional remembered sign-in. API keys, passwords,
+  access tokens and Emby Connect tokens are stored only in the Windows DPAPI
+  encrypted `secrets.dat` store; `settings.json` never contains secrets.
+
 ## Application sections
 
-- **Home** – welcome header, My Libraries, Continue Watching, Recently Added,
-  Favorites and Recently Watched. Every section can be toggled and reordered.
+- **Home** – welcome header and server-provided home sections (`Users/{userId}/HomeSections`
+  and `Users/{userId}/Sections/{id}/Items` on Emby Server 4.10.0.4+, which is how
+  Continue Watching, My Media, Latest Movies, Next Up and other server sections are
+  delivered). Older servers fall back to the configurable local sections: My
+  Libraries, Continue Watching, Recently Added, Favorites and Recently Watched.
 - **Libraries** – hierarchical browser (library → show → season → episode,
   movies, music), with search, sorting, type/played/favorite/genre/year
   filters, pagination and grid/list views.
@@ -97,7 +123,14 @@ the official authenticators:
 
 - `EmbyApiKeyAuthenticator` for API keys (`X-Emby-Token`),
 - `EmbyPasswordAuthenticator` for username/password sign-in,
-- `EmbyKnownTokenAuthenticator` for restoring a saved access token.
+- `EmbyKnownTokenAuthenticator` for restoring a saved access token,
+- the server-side generated `ConnectServiceApi.GetConnectExchange` for the
+  Emby Connect → Emby Server token exchange (with a client-supplied
+  `X-Emby-Token` exchange authenticator).
+
+Every connection attempt first probes `System/Info/Public` anonymously and
+refuses to send a password to an endpoint that has not identified as an Emby
+Server.
 
 API keys and user access tokens are tracked separately
 (`EmbyCredentialKind`) and stored in separate credential-bundle fields.
@@ -149,6 +182,9 @@ credential already stored by the desktop app (never printed), or
 `EMBY_TEST_API_KEY` / `EMBY_TEST_USER` + `EMBY_TEST_PASSWORD` to supply one.
 Set `EMBY_TEST_INTERNAL_PLAYBACK=1` with a saved profile to open a real Emby
 stream in the internal LibVLC engine and verify playback plus progress sync.
+Set `EMBY_TEST_LIVE_CONNECT=1` to probe the live Emby Connect endpoint with
+deliberately invalid credentials (endpoint reachability/request shape only; no
+real account sign-in is automated).
 
 ## Notes
 

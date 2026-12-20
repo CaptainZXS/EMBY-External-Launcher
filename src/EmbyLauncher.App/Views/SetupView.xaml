@@ -128,30 +128,189 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
+                <!-- sign-in method selector + live connection stage -->
                 <Grid Margin="0,0,0,14">
                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="CONNECTION NAME" Style="{StaticResource FieldLabel}"/>
-                        <TextBox Text="{Binding ConnectionName, UpdateSourceTrigger=PropertyChanged}" Height="36"
-                                 FontSize="14" FontWeight="SemiBold"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Emby Connect" Command="{Binding SelectEmbyConnectModeCommand}" Margin="0,0,8,0">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource GhostButton}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsEmbyConnectMode}" Value="True">
+                                            <Setter Property="Background" Value="{StaticResource AccentBrush}"/>
+                                            <Setter Property="Foreground" Value="White"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button Content="Manual server" Command="{Binding SelectManualModeCommand}">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource GhostButton}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsManualMode}" Value="True">
+                                            <Setter Property="Background" Value="{StaticResource AccentBrush}"/>
+                                            <Setter Property="Foreground" Value="White"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
                     </StackPanel>
-                    <Border Grid.Column="1" CornerRadius="5" Padding="10,4" Background="{StaticResource WindowBrush}"
-                            VerticalAlignment="Bottom" Margin="12,0,0,2">
+                    <TextBlock Grid.Column="1" Text="{Binding LiveStatusText}" Style="{StaticResource Muted}"
+                               VerticalAlignment="Center" HorizontalAlignment="Right" Margin="12,0,12,0"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding LiveStatusText}"/>
+                    <Border Grid.Column="2" CornerRadius="5" Padding="10,4" Background="{StaticResource WindowBrush}"
+                            VerticalAlignment="Center">
                         <TextBlock FontSize="11"
                                    Text="{Binding SelectedProfile.StatusText, FallbackValue=New connection, TargetNullValue=New connection}"
                                    Foreground="{Binding SelectedProfile.StatusKind, Converter={StaticResource StatusBrush}, FallbackValue={StaticResource MutedBrush}}"/>
                     </Border>
                 </Grid>
 
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <Grid Grid.Row="1" Margin="0,0,0,14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Visibility="{Binding IsManualMode, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="CONNECTION NAME" Style="{StaticResource FieldLabel}"/>
+                        <TextBox Text="{Binding ConnectionName, UpdateSourceTrigger=PropertyChanged}" Height="36"
+                                 FontSize="14" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Grid>
+
+                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                     <StackPanel>
+                        <!-- ======================= Emby Connect sign-in ======================= -->
+                        <StackPanel Visibility="{Binding IsEmbyConnectMode, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="EMBY CONNECT" Style="{StaticResource FieldLabel}"/>
+                            <TextBlock TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="0,0,0,12"
+                                       Text="Sign in with your Emby Connect account to find the Emby servers linked to it. Emby Connect is only used to find your servers and sign you in; media, libraries and artwork are loaded directly from your Emby Server."/>
+
+                            <StackPanel Visibility="{Binding IsConnectSignedIn, Converter={StaticResource InverseBool}}">
+                                <TextBlock Text="Username or email" Style="{StaticResource FieldLabel}"/>
+                                <TextBox Text="{Binding ConnectUsername, UpdateSourceTrigger=PropertyChanged}" Height="36" Margin="0,0,0,8"
+                                         ToolTip="Your Emby Connect username or email address"/>
+                                <TextBlock Text="Emby Connect password" Style="{StaticResource FieldLabel}"/>
+                                <PasswordBox x:Name="ConnectPasswordBox" Height="36" Padding="10,8"
+                                             PasswordChanged="ConnectPasswordBox_OnPasswordChanged"/>
+                                <CheckBox Content="Remember this Emby Connect sign-in (encrypted with Windows DPAPI)"
+                                          IsChecked="{Binding RememberConnect}" Margin="0,12,0,0"/>
+                                <Button Content="Sign in to Emby Connect" Style="{StaticResource PrimaryButton}"
+                                        HorizontalAlignment="Left" Margin="0,12,0,0" Command="{Binding ConnectSignInCommand}"/>
+                            </StackPanel>
+
+                            <StackPanel Visibility="{Binding IsConnectSignedIn, Converter={StaticResource BoolToVis}}">
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Emby Connect account" Style="{StaticResource FieldLabel}"/>
+                                        <TextBlock Text="{Binding ConnectAccountText}" FontSize="14" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="Refresh servers" Style="{StaticResource GhostButton}"
+                                                Command="{Binding RefreshConnectServersCommand}" Margin="0,0,8,0"/>
+                                        <Button Content="Sign out" Style="{StaticResource GhostButton}"
+                                                Command="{Binding ConnectSignOutCommand}"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <TextBlock Text="YOUR EMBY SERVERS" Style="{StaticResource FieldLabel}"/>
+                                <TextBlock TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="0,0,0,8"
+                                           Text="No Emby servers are linked to this Emby Connect account yet. Link a server in Emby Connect, or switch to Manual server to connect with an IP address and port."
+                                           Visibility="{Binding IsConnectServersEmpty, Converter={StaticResource BoolToVis}}"/>
+                                <ItemsControl ItemsSource="{Binding ConnectServers}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Margin="0,0,0,8" Padding="12" CornerRadius="8"
+                                                    Background="{StaticResource PanelBrush}"
+                                                    BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding AddressText}" Style="{StaticResource Muted}"
+                                                                   FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding StatusText}" FontSize="11" Margin="0,3,0,0"
+                                                                   TextWrapping="Wrap"
+                                                                   Foreground="{Binding StatusKind, Converter={StaticResource StatusBrush}}"/>
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Content="{Binding ActionText}"
+                                                            Style="{StaticResource PrimaryButton}" MinWidth="100"
+                                                            VerticalAlignment="Center" Margin="12,0,0,0"
+                                                            Command="{Binding DataContext.ConnectToServerCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding}"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+
+                            <TextBlock Text="{Binding ConnectStatusText}" Style="{StaticResource Muted}"
+                                       TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <TextBlock Text="{Binding ConnectError}" Foreground="{StaticResource ErrorBrush}"
+                                       TextWrapping="Wrap" Margin="0,6,0,0"
+                                       Visibility="{Binding HasConnectError, Converter={StaticResource BoolToVis}}"/>
+                        </StackPanel>
+
+                        <!-- ========================= manual server ========================= -->
+                        <StackPanel Visibility="{Binding IsManualMode, Converter={StaticResource BoolToVis}}">
+                        <!-- network discovery -->
+                        <TextBlock Text="FIND SERVERS ON YOUR NETWORK" Style="{StaticResource FieldLabel}"/>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Content="Find servers" Style="{StaticResource GhostButton}"
+                                    Command="{Binding DiscoverServersCommand}"/>
+                            <TextBlock Grid.Column="1" Text="{Binding DiscoveryStatusText}" Style="{StaticResource Muted}"
+                                       VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"/>
+                        </Grid>
+                        <ItemsControl ItemsSource="{Binding DiscoveredServers}" Margin="0,0,0,8">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Margin="0,0,0,6" Padding="10" CornerRadius="7"
+                                            Background="{StaticResource PanelBrush}"
+                                            BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding Address}" Style="{StaticResource Muted}" FontSize="11"/>
+                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Muted}" FontSize="10"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="1" Content="Use" Style="{StaticResource GhostButton}"
+                                                    VerticalAlignment="Center" Margin="12,0,0,0"
+                                                    Command="{Binding DataContext.UseDiscoveredServerCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
                         <!-- server -->
                         <TextBlock Text="SERVER" Style="{StaticResource FieldLabel}"/>
                         <Grid Margin="0,0,0,8">
@@ -262,7 +421,7 @@
 
                         <CheckBox Content="I explicitly allow insecure HTTP to a remote server"
                                   IsChecked="{Binding AllowInsecureHttp}" Margin="0,14,0,2"/>
-                        <TextBlock Text="HTTP is accepted automatically only for localhost / 127.0.0.1."
+                        <TextBlock Text="HTTP is accepted automatically for localhost and private LAN addresses (for example 192.168.x.x)."
                                    Style="{StaticResource Muted}" FontSize="10"/>
 
                         <!-- verification -->
@@ -306,11 +465,12 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
 
                 <!-- actions -->
-                <Grid Grid.Row="2" Margin="0,16,0,0">
+                <Grid Grid.Row="3" Margin="0,16,0,0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
@@ -336,8 +496,12 @@
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <TextBlock Text="{Binding BusyText}" Style="{StaticResource Muted}" VerticalAlignment="Center"
                                        Margin="0,0,10,0"/>
+                            <Button Content="Cancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                                    Command="{Binding CancelCommand}"
+                                    Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
                             <Button Content="Save" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
-                                    Command="{Binding SaveProfileCommand}"/>
+                                    Command="{Binding SaveProfileCommand}"
+                                    Visibility="{Binding IsManualMode, Converter={StaticResource BoolToVis}}"/>
                             <Button Content="Delete" Style="{StaticResource GhostButton}"
                                     Command="{Binding RequestDeleteCommand}"
                                     Visibility="{Binding IsNewConnection, Converter={StaticResource InverseBool}}"/>

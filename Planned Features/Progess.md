@@ -21,9 +21,11 @@ or a log entry.
 | Area | Status |
 | --- | --- |
 | Debug build | ✅ PASS — 0 warnings, 0 errors |
-| Test host (default, no credentials) | ✅ 104 passed, 0 failed |
-| Test host (`EMBY_TEST_SAVED_PROFILE=1`) | ✅ 119 passed, 0 failed, 1 SKIP |
-| Live Emby data pipeline (read-only) | ✅ PASS against `http://localhost:8096` |
+| Test host (default, no credentials) | ✅ 148 passed, 0 failed |
+| Test host (`EMBY_TEST_SAVED_PROFILE=1`) | ✅ 166 passed, 0 failed (live section checks included) |
+| Test host (`EMBY_TEST_SAVED_PROFILE=1` + `EMBY_TEST_LIVE_CONNECT=1`) | ✅ 167 passed, 0 failed |
+| Live Emby data pipeline (read-only) | ✅ PASS against the local Emby Server 4.10.3.0 (incl. HomeSections, section items, Next Up) |
+| Emby Connect | ✅ Implemented; ✅ stub-verified full flow; ⚠️ real-account live sign-in not exercised (live endpoint probe ✅) |
 | External video playback | ⚠️ Code complete; launch blocked on this machine (MPC-HC not installed) |
 | Internal video/audio player | ✅ Implemented with LibVLC; live stream playback verified (see G) |
 | Emby playback session sync | ✅ Start/progress/stop verified against live server |
@@ -236,7 +238,7 @@ Features not yet implemented. Required development work is listed per item.
   strengthen weak live checks, add SKIP lines and an outer exception guard.
 - **Secret hygiene** — move VLC HTTP password into the DPAPI store and widen
   redaction; atomic/locked settings writes.
-- **Future ideas** (not committed work): Emby Connect sign-in, simultaneous
+- **Future ideas** (not committed work): simultaneous
   multi-server sessions, offline caching, notification center/tray, UI
   localization, playlists/next-episode automation, Live TV guide, plugin
   management, update checks, cross-platform target.
@@ -468,6 +470,224 @@ password), opt-in playback reporting flag, real GUI clicking of player
 controls, admin mutation tests, Release build. A virtualizing ListBox with
 `SelectionMode="None"` was corrected to `Single` after a smoke test exposed an
 invalid XAML enum value; all view smoke tests pass again.
+
+---
+
+## H. Documentation research — Emby Theater reverse engineering (2026-12-20) — ✅ Research complete (docs only)
+
+Stage 1 research task: documentation-first reverse engineering of Emby Theater Windows and its
+companion Electron project, with a migration blueprint for Emby External Launcher.
+**No application source, API implementation, tests, homepage or build output was modified.**
+
+### Deliverables
+
+- Documentation root: `D:\Project\EMBY External Launcher\EMBY Theater APP REA Invastigation Docs\`
+  - top-level research documents `00`–`10` (architecture, stack, navigation, design, API,
+    authentication, playback, performance, feature inventory, migration strategy)
+  - `Pages/` — Startup, Home, Libraries, Media-Details, Search, Playback, Settings, Connections,
+    Other, Live-TV, Server-Administration (every page document contains an Implementation
+    Blueprint for Emby External Launcher)
+  - `Backend/` — endpoint inventory, data models, auth flow, library flow, metadata/artwork,
+    playback flow, WebSocket/events, caching/storage
+  - `UI-Reference/` — page/component inventories, design tokens, genuine screenshot
+    (`Screenshots/startup-welcome.png`)
+  - `Migration/` — feature comparison, existing-app audit, roadmap, dependency mapping,
+    acceptance tests
+- Reference clones (isolated from `src/`): `EMBY Theater GIT Clonned/emby-theater-windows`
+  (`6087ca4`), `emby-theater-electron` (`db0f4c8`, tag `3.0.21`), `Emby.ApiClients`
+  (`f8499bd`, client `4.10.2.0` — same commit as vendored `src/Emby.ApiClient`).
+- Read-only evidence saved under `EMBY Theater GIT Clonned/live-evidence/`: fetched Emby web
+  client files from `http://localhost:8096/web/` (4.10.3.0) and `https://tv.emby.media/`
+  (26.0.58), plus runtime launch notes/logs.
+
+### Key findings (evidence in `00-Research-Overview.md`)
+
+- The Windows repo is a WinForms process host (.NET Framework 4.6.2) that launches Electron and
+  serves a legacy localhost:8154 bridge; it contains **no UI screens** and no auth/API logic.
+- The Electron shell (`main.js`) loads the hosted web client
+  `https://tv.emby.media/index.html?autostart=false` (observed `26.0.58`) and provides native
+  bridges (apphost, filesystem, UDP 7359 server discovery, Wake-on-LAN, refresh-rate helper,
+  CEC, child processes, libmpv plugin). All pages/navigation/settings/API calls live in the
+  hosted web frontend (route table captured: 81 objects in 4.10.3.0 / 82 in 26.0.58).
+- DirectShow/MadVR claimed by the Windows README is not present in the clone (only
+  `.gitignore` paths + one log-filter string); the only verified reference playback engine is
+  the libmpv Electron plugin. Do not plan DirectShow/MadVR parity.
+- Runtime launch of the unchanged Electron shell with the Windows-bundled Electron 8.5.2
+  (Electron repo declares ^9.4.0; no electron in its node_modules) opened a window and showed
+  the hosted splash; it stalled because the hosted app's service worker stayed `installing`
+  under Electron 8.5.2. With a research-only DevTools workaround (unregister SW + block
+  `serviceworker.js` + reload) the app rendered `#!/startup/welcome.html` (genuine screenshot
+  kept) and then auto-advanced to a sign-in route for the local server. No credentials were
+  entered and no authenticated Home/library capture was performed.
+
+### Verification performed for this research
+
+- Source inspected: both reference repos + `Emby.ApiClients` clone + current `src/`, `tests/`,
+  and all `Planned Features` docs.
+- Live read-only checks: local server `GET /System/Info/Public` (HTTP 200, `4.10.3.0`); static
+  web client fetches from localhost `/web` and `tv.emby.media` (HTTP 200).
+- Research docs verification: file tree present, links checked, counts recorded in final report.
+- **Not performed in this research:** running `dotnet build`/test host or any application run
+  (no application files changed); building the legacy Windows solution (no MSBuild/.NET Framework
+  4.6.2 tooling; `packages/` absent); standalone Electron install (`node_modules/electron`
+  absent). Last recorded launcher build/test results in section E/G remain the reference.
+
+### Incomplete / unverified areas (recorded in docs)
+
+- Authenticated runtime screens (Home, Libraries, Details, Search, Settings, player rendering)
+  were not captured; documented from fetched hosted-frontend source and labelled accordingly.
+- Large minified modules (`item.js`, `videoosd.js`, `playbackmanager.js`, `apiclient.js`,
+  `list.js`, `settings/*.js`) were inspected by targeted symbol/string search and excerpts, not
+  fully line-by-line; unverified specifics are marked `[INFERRED]`/`[UNVERIFIED]` in docs.
+- DirectShow/MadVR implementation, historical 2020-era hosted frontend bundle, Emby Connect,
+  Live TV UI, server notification config, and admin mutations on the real server were not
+  exercised. Existing launcher gaps were only documented (see `Migration/Existing-App-Audit.md`).
+
+Files added/changed by this task: only files under
+`EMBY Theater APP REA Invastigation Docs/` and this appended section.
+
+---
+
+## I. Real Emby connection, login, API, metadata & library repair (2026-12-20)
+
+Task: rebuild/fix real Emby Server connection, login (Emby Connect + manual), API
+communication, metadata/artwork retrieval and the library system. Research folder was
+read-only; no reference assets were copied.
+
+### I.1 Root causes found in the existing implementation
+
+1. **No Emby Connect at all** — `ConnectServiceApi` existed in the vendored client but
+   the cloud sign-in (`connect.emby.media/service/user/authenticate`), linked server list
+   (`service/servers?userId=`) and server token exchange (`GET /Connect/Exchange`) were
+   not implemented.
+2. **No LAN discovery** — no UDP 7359 `"who is EmbyServer?"` probe existed.
+3. **Credentials could be sent to an unverified endpoint** — password login posted
+   directly to whatever URL was entered; only an explicit "Verify" click probed
+   `System/Info/Public`. A non-Emby HTTP server returning 200 could be reported as
+   reachable.
+4. **Address composition bug** — typing `192.168.0.104:8096` into the Host field while
+   the Port field held `8096` produced `http://192.168.0.104:8096:8096`; the full-URL
+   path ignored the documented `:443`/`:8920` HTTPS default.
+5. **Error classification gaps** — TLS/certificate failures, DNS failures, refused
+   connections and "reachable but not Emby" collapsed into generic network/connection
+   errors; 403 was mapped to generic `ConnectionError`.
+6. **Password verification bug** — `ConnectionManager.VerifyAsync` for
+   `AuthMethod.UserPassword` called the access-token verifier once a `UserId` existed,
+   treating the password as a token.
+7. **Duplicate-connection shortcut ignored the supplied secret** (returned success for
+   any secret on an already-connected profile).
+8. **Failed auth attempts raised session-expired** — the API `Unauthorized` event was
+   subscribed before login, so a wrong token/password triggered `SessionExpired`.
+9. **`WebSocketManager.AccessDenied` was not wired** to the connection state.
+10. **Homepage hardcoded five local sections** although the local Emby Server 4.10.3.0
+    exposes real server home sections (`List<ContentSection>` + section items).
+11. No cancellation of connection attempts, no distinct live connection stage text, and
+    no Emby Connect credential persistence.
+
+### I.2 Implementation
+
+- **Emby Connect cloud client** (`src/EmbyLauncher.Core/Services/EmbyConnectService.cs`,
+  `Models/ConnectModels.cs`): pooled `HttpClient`; documented `X-Application` header;
+  `POST user/authenticate` form `{nameOrEmail, rawpw}` (with a live-verified 404
+  fallback to `user/Authenticate` because the live service is case-sensitive for the
+  action segment); `GET user?id=` and `GET servers?userId=` with
+  `X-Connect-UserToken`; maps `{Id, SystemId, Name, AccessKey, Url, LocalAddress}`.
+  Tokens/passwords never logged. 400 on sign-in is reported as invalid credentials.
+- **Direct server exchange** (`EmbyApiClient.AuthenticateConnectExchangeAsync`):
+  anonymous preflight → generated `ConnectServiceApi.GetConnectExchange` with a
+  client-supplied authenticator sending `X-Emby-Token` + Emby authorization/client/
+  device headers → `LocalUserId` + local `AccessToken` → official
+  `EmbyKnownTokenAuthenticator` for all further traffic. `ServerNotLinked` is reported
+  distinctly for rejected/expired exchange keys. Media/library traffic never uses Emby
+  Connect.
+- **Server verification preflight** (`EmbyApiClient.TestConnectionAsync`,
+  `PreflightAsync`): `System/Info/Public` must contain a non-empty `Id` and
+  `ServerName`; cached 30 s per client. All auth methods (password, API key, token,
+  Connect exchange) preflight anonymously before sending credentials. New
+  `AuthIssue.NotEmbyServer`, `TlsError`, `ServerNotLinked` and `ConnectionStatus`
+  `NotEmbyServer`, `TlsError`, `NotAuthorized`.
+- **Address handling** (`Services/ServerAddress.cs`): `Normalize`, `TryValidate`,
+  `TryBuildUrl`; accepts bare host, `host:port`, complete URL, bracketed IPv6,
+  `:443`/`:8920` ⇒ https, rejects whitespace, embedded credentials, query/fragment,
+  out-of-range ports; UI host+port composition fixed.
+- **LAN discovery** (`Services/ServerDiscoveryService.cs`): UDP4 broadcast probe
+  `"who is EmbyServer?"` to 255.255.255.255 + per-interface broadcasts on 7359,
+  JSON reply parsing, UDP source IP substituted as host while preserving port,
+  de-dupe by Id, timeout/cancel, graceful socket-error handling; injectable endpoint
+  for loopback tests.
+- **ConnectionManager**: Emby Connect sign-in / saved-account restore / sign-out /
+  server probing (identity must match `SystemId`) / `ConnectViaEmbyConnectAsync`
+  (tries Local/Manual/Remote addresses, verifies identity before exchange, reuses or
+  creates profile, persists connect linkage); `SignInToEmbyConnectAsync`,
+  `LoadSavedConnectAccountAsync`, `ProbeConnectServersAsync`, `DiscoverServersAsync`;
+  Connect profile restore re-exchanges an expired local token via stored Connect
+  credentials; duplicate-connect shortcut now validates the supplied secret;
+  `WebSocket.AccessDenied` → `OnApiUnauthorized` (only for an established session);
+  UI-thread marshaling for `StateChanged`; real stage messages (`Connecting…`,
+  `Server identified…`, `Authenticating…`, `Loading user information…`).
+- **Credential store** (`Models/Settings.cs`, `SettingsManager.cs`): DPAPI bundle
+  extended with `ConnectAccessToken`, `ConnectUserId`, `ConnectExchangeToken`,
+  `ConnectServerId`, `ConnectUserName`; global Connect session stored under a reserved
+  DPAPI key; atomic temp-file writes for `settings.json` and `secrets.dat`; lock
+  around secret access; profile copy carries Connect linkage.
+- **Setup UI** (`Views/SetupView.xaml(.cs)`, `ViewModels/AppViewModels.cs`): Emby
+  Connect / Manual server mode switch, Emby Connect sign-in form + saved-session
+  restore + linked-server list with reachability status and Connect buttons +
+  refresh/sign-out; manual editor keeps host/port/HTTPS/base path/username/password/
+  API key/token; "Find servers" LAN discovery list with Use action; live connection
+  status text; Cancel button cancels the active operation; remote HTTP approval
+  applies only outside localhost/private LAN; fixed mojibake strings.
+- **Homepage** (`CatalogViewModels.cs`, `EmbyApiClient.cs`): uses
+  `GetHomeSectionsAsync` (`GetUsersByUseridHomesections`) +
+  `GetHomeSectionItemsAsync` (`GetUsersByUseridSectionsBySectionidItems`) on Emby
+  Server ≥ 4.10.0.4, with per-section parallel fetch and legacy five-section fallback;
+  added `GetNextUpAsync` (`GetShowsNextup`) and
+  `GetLatestItemsViaLatestAsync` (`GetUsersByUseridItemsLatest`); `GetLatestItemsAsync`
+  now uses the documented `/Items/Latest` endpoint.
+- **Docs/build**: created `Development Timeline.md`; updated `README.md`,
+  `Planned Features/Planned Implementation.md` (two checkboxes) and this section.
+
+### I.3 Tests added (protocol stubs only)
+
+Address parsing (10 checks); UDP discovery probe/parse/timeout (3); non-Emby HTML
+endpoint rejection before credentials (3, asserts zero `AuthenticateByName` requests);
+Emby Connect stub cloud (invalid password, session, linked servers, user, exchange,
+invalid exchange key, full `ConnectionManager` flow, direct views call, profile
+linkage, no tokens in settings.json, DPAPI session, bundle fields, restore, expired
+local token re-exchange) (16); HomeSections/NextUp/Latest against stub (5); connection
+manager hardening (preflight+token connect, duplicate connect wrong/right secret,
+cancellation) (4); Setup view model address/mode checks (3). Stub WebSocket route now
+returns 400 (not 401) so the stub does not simulate a revoked session.
+
+### I.4 Verification results
+
+| Check | Result |
+| --- | --- |
+| `dotnet build EmbyExternalLauncher.slnx -c Debug` | ✅ 0 warnings, 0 errors |
+| Default test run | ✅ 148 passed, 0 failed |
+| `EMBY_TEST_SAVED_PROFILE=1` | ✅ 166 passed, 0 failed |
+| `EMBY_TEST_SAVED_PROFILE=1 EMBY_TEST_LIVE_CONNECT=1` | ✅ 167 passed, 0 failed |
+| Live local Emby Server 4.10.3.0 (saved profile, read-only) | ✅ auth, views, items, metadata, resume, latest, favorites, search, home sections (`My Media [userviews]`, `Continue Watching [resume]`, `Continue Listening [resumeaudio]`, `On Now [onnow]`, `Latest Movies [latestmedia]`), section items, Next Up |
+| Live Emby Connect endpoint (invalid credential probe) | ✅ reachable, invalid credentials classified `InvalidCredential` |
+| Live local server `GET /Connect/Exchange` route probe (bogus key) | ✅ HTTP 401 (route exists, auth required) |
+| Debug publish + `Start Emby Client DEV.bat` | ✅ `artifacts\debug\EmbyLauncher.App.exe` rebuilt & launched; log: window shown → `Test OK: DESKTOP-HC6OTTK 4.10.3.0` → connected → `Home: Loaded 5 server home section(s)` → exit code 0 |
+| Real Emby Connect account sign-in end-to-end | ⚠️ NOT PERFORMED — no real account credentials in this environment |
+
+Observed environment note: right after a fresh publish, the first LibVLC engine creation
+took ~15 s in this environment (likely native DLL scanning); warm starts create both
+engines in <1 s. Startup still completed and connected normally.
+
+### I.5 Remaining / limitations
+
+- Live Emby Connect sign-in with a real account and exchange against a real linked
+  server was not exercised; the cloud endpoint was probed live with invalid credentials
+  and the complete flow was verified against labeled local protocol stubs. The sign-in
+  path includes a live-observed case fallback (`user/authenticate` -> `user/Authenticate`)
+  for the 404 on the live service.
+- Emby Connect sign-up / PIN linking flows are not implemented (out of scope).
+- Live GUI clicking of the new Emby Connect / discovery controls was not performed; WPF
+  layout smoke tests and view-model checks pass.
+- Existing pre-existing backlog items outside this task remain as listed in B/C.
 
 ---
 

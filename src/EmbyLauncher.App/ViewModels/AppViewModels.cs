@@ -1,5 +1,6 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using Emby.ApiClient.Model;
@@ -275,6 +276,9 @@ public sealed class MainViewModel : ObservableObject
                 ConnectionStatus.InvalidCredentials => "The server rejected the credential",
                 ConnectionStatus.ServerUnreachable => "The server is unreachable",
                 ConnectionStatus.ConnectionError => "Connection error",
+                ConnectionStatus.NotEmbyServer => "The address is not an Emby Server",
+                ConnectionStatus.TlsError => "The secure connection (HTTPS) failed",
+                ConnectionStatus.NotAuthorized => "The server refused access for this account",
                 _ => null
             };
             if (message is not null) ShowToast(message);
@@ -414,11 +418,14 @@ public sealed class ProfileCardViewModel : ObservableObject
     public string StatusText => Profile.LastStatus switch
     {
         ConnectionStatus.Connected => "Connected",
-        ConnectionStatus.Connecting => "Connectingâ€¦",
+        ConnectionStatus.Connecting => "Connecting…",
         ConnectionStatus.AuthenticationRequired => "Authentication required",
         ConnectionStatus.InvalidCredentials => "Invalid credentials",
         ConnectionStatus.ServerUnreachable => "Server unreachable",
         ConnectionStatus.ConnectionError => "Connection error",
+        ConnectionStatus.NotEmbyServer => "Not an Emby server",
+        ConnectionStatus.TlsError => "HTTPS/TLS error",
+        ConnectionStatus.NotAuthorized => "Not authorized",
         ConnectionStatus.Disconnected => "Disconnected",
         _ => "Not connected"
     };
@@ -427,8 +434,10 @@ public sealed class ProfileCardViewModel : ObservableObject
     {
         ConnectionStatus.Connected => "ok",
         ConnectionStatus.Connecting => "accent",
-        ConnectionStatus.AuthenticationRequired or ConnectionStatus.InvalidCredentials => "warn",
-        ConnectionStatus.ServerUnreachable or ConnectionStatus.ConnectionError => "error",
+        ConnectionStatus.AuthenticationRequired or ConnectionStatus.InvalidCredentials or
+            ConnectionStatus.NotAuthorized => "warn",
+        ConnectionStatus.ServerUnreachable or ConnectionStatus.ConnectionError or
+            ConnectionStatus.NotEmbyServer or ConnectionStatus.TlsError => "error",
         _ => "muted"
     };
 }
@@ -447,7 +456,55 @@ public sealed class VerificationEntryViewModel
     /// <summary>"ok", "warn", "error" or "muted".</summary>
     public string Status { get; }
     public string Message { get; }
-    public string Icon => Status switch { "ok" => "âœ“", "warn" => "!", "error" => "âœ•", _ => "â€¢" };
+    public string Icon => Status switch { "ok" => "✓", "warn" => "!", "error" => "✕", _ => "•" };
+}
+
+public enum SignInMode
+{
+    EmbyConnect,
+    ManualServer
+}
+
+/// <summary>Row in the Emby Connect linked-server picker.</summary>
+public sealed class ConnectServerItem
+{
+    public ConnectServerItem(EmbyConnectServer server) => Server = server;
+
+    public EmbyConnectServer Server { get; }
+    public string Name => string.IsNullOrWhiteSpace(Server.Name) ? "Emby server" : Server.Name;
+
+    public string AddressText
+    {
+        get
+        {
+            var addresses = new[] { Server.ConnectedAddress, Server.LocalAddress, Server.RemoteAddress }
+                .Where(a => !string.IsNullOrWhiteSpace(a))
+                .Select(a => a!.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return addresses.Count == 0 ? "No address reported" : string.Join("  ·  ", addresses);
+        }
+    }
+
+    public string StatusText => Server.IsProbing
+        ? "Checking reachability…"
+        : Server.IsReachable
+            ? "Reachable" + (string.IsNullOrWhiteSpace(Server.ServerVersion) ? string.Empty : " · Emby " + Server.ServerVersion)
+            : string.IsNullOrWhiteSpace(Server.ProbeError) ? "Not checked yet" : Server.ProbeError!;
+
+    public string StatusKind => Server.IsReachable ? "ok" : Server.IsProbing ? "accent" : "warn";
+    public string ActionText => Server.IsReachable ? "Connect" : "Try connect";
+}
+
+/// <summary>Row in the LAN discovery results list.</summary>
+public sealed class DiscoveredServerItem
+{
+    public DiscoveredServerItem(DiscoveredServer server) => Server = server;
+
+    public DiscoveredServer Server { get; }
+    public string Name => string.IsNullOrWhiteSpace(Server.Name) ? "Emby server" : Server.Name;
+    public string Address => Server.DisplayAddress;
+    public string Detail => string.IsNullOrWhiteSpace(Server.Id) ? "Local network" : "Server ID " + Server.Id;
 }
 
 public sealed class SetupViewModel : ObservableObject
@@ -457,8 +514,10 @@ public sealed class SetupViewModel : ObservableObject
     private string _busyText = string.Empty;
     private string _resultText = string.Empty;
     private string _resultKind = string.Empty;
+    private string _liveStatusText = "Not connected";
+    private CancellationTokenSource? _operationCts;
 
-    // editor fields
+    // manual editor fields
     private string _connectionName = "New connection";
     private string _host = string.Empty;
     private string _port = "8096";
@@ -476,9 +535,25 @@ public sealed class SetupViewModel : ObservableObject
     private bool _isDeleteConfirmVisible;
     private ProfileCardViewModel? _selectedProfile;
 
+    // Emby Connect fields
+    private SignInMode _signInMode = SignInMode.EmbyConnect;
+    private string _connectUsername = string.Empty;
+    private string _connectPassword = string.Empty;
+    private bool _rememberConnect = true;
+    private bool _isConnectSignedIn;
+    private string _connectAccountText = string.Empty;
+    private string _connectStatusText = string.Empty;
+    private string _connectError = string.Empty;
+    private EmbyConnectSession? _connectSession;
+    private bool _connectRestoreAttempted;
+
+    // LAN discovery
+    private string _discoveryStatusText = string.Empty;
+
     public SetupViewModel(MainViewModel main)
     {
         _main = main;
+        _rememberConnect = main.Settings.Current.RememberCredentials;
 
         NewConnectionCommand = new RelayCommand(_ => NewConnection());
         SaveProfileCommand = new RelayCommand(_ => SaveProfile());
@@ -495,17 +570,44 @@ public sealed class SetupViewModel : ObservableObject
         ToggleApiKeyVisibilityCommand = new RelayCommand(_ => ShowApiKey = !ShowApiKey);
         TogglePasswordVisibilityCommand = new RelayCommand(_ => ShowPassword = !ShowPassword);
         ToggleTokenVisibilityCommand = new RelayCommand(_ => ShowAccessToken = !ShowAccessToken);
+        SelectEmbyConnectModeCommand = new RelayCommand(_ => SignInMode = SignInMode.EmbyConnect);
+        SelectManualModeCommand = new RelayCommand(_ => SignInMode = SignInMode.ManualServer);
+        ConnectSignInCommand = new RelayCommand(async _ => await ConnectSignInAsync());
+        ConnectSignOutCommand = new RelayCommand(_ => ConnectSignOut());
+        RefreshConnectServersCommand = new RelayCommand(async _ => await RefreshConnectServersAsync());
+        ConnectToServerCommand = new RelayCommand(async obj =>
+        {
+            if (obj is ConnectServerItem item) await ConnectToServerAsync(item);
+        });
+        DiscoverServersCommand = new RelayCommand(async _ => await DiscoverServersAsync());
+        UseDiscoveredServerCommand = new RelayCommand(async obj =>
+        {
+            if (obj is DiscoveredServerItem item) await UseDiscoveredServerAsync(item);
+        });
+        CancelCommand = new RelayCommand(_ => _operationCts?.Cancel());
 
         _main.Connection.StateChanged += (_, _) => OnPropertyChanged(nameof(IsConnected));
+        _main.Connection.StatusChanged += (_, text) => LiveStatusText = text;
+        LiveStatusText = _main.Connection.IsConnected ? "Connected" : "Not connected";
 
         RefreshProfiles();
         var active = _main.Settings.ActiveProfile
                      ?? _main.Settings.Current.Profiles.FirstOrDefault(p => p.IsDefault)
                      ?? _main.Settings.Current.Profiles.FirstOrDefault();
         if (active is not null)
+        {
             SelectedProfile = Profiles.FirstOrDefault(c => c.Profile.Id == active.Id);
+        }
         else
+        {
             NewConnection();
+            // No saved connection: start on the Emby Connect sign-in panel.
+            _signInMode = SignInMode.EmbyConnect;
+            OnPropertyChanged(nameof(SignInMode));
+            OnPropertyChanged(nameof(IsEmbyConnectMode));
+            OnPropertyChanged(nameof(IsManualMode));
+            _ = RestoreConnectAccountIfNeededAsync();
+        }
     }
 
     /// <summary>
@@ -526,6 +628,8 @@ public sealed class SetupViewModel : ObservableObject
 
     public ObservableCollection<ProfileCardViewModel> Profiles { get; } = new();
     public ObservableCollection<VerificationEntryViewModel> Verification { get; } = new();
+    public ObservableCollection<ConnectServerItem> ConnectServers { get; } = new();
+    public ObservableCollection<DiscoveredServerItem> DiscoveredServers { get; } = new();
     public bool HasProfiles => Profiles.Count > 0;
     public bool IsEmpty => Profiles.Count == 0;
 
@@ -575,18 +679,26 @@ public sealed class SetupViewModel : ObservableObject
         set { if (Set(ref _basePath, value)) OnPropertyChanged(nameof(EffectiveUrl)); }
     }
 
+    /// <summary>
+    /// Resolved server URL shown in the editor. The host field accepts a bare
+    /// hostname/IP, host:port, or a complete URL; explicit scheme/port wins over
+    /// the separate fields (see <see cref="ServerAddress.TryBuildUrl"/>).
+    /// </summary>
     public string EffectiveUrl
     {
         get
         {
+            if (string.IsNullOrWhiteSpace(Host)) return string.Empty;
+            if (ServerAddress.TryBuildUrl(Host, Port, UseHttps, BasePath, out var url, out _))
+                return url;
+
+            // Preview while the user is still typing an incomplete address.
             var host = Host.Trim();
-            if (string.IsNullOrWhiteSpace(host)) return string.Empty;
-            if (host.Contains("://", StringComparison.Ordinal)) return EmbyApiClient.NormalizeUrl(host);
+            if (host.Contains("://", StringComparison.Ordinal)) return host;
             var scheme = UseHttps ? "https" : "http";
             var port = Port.Trim();
-            var path = BasePath.Trim().Trim('/');
-            var suffix = path.Length > 0 ? "/" + path : string.Empty;
-            return $"{scheme}://{host}{(string.IsNullOrWhiteSpace(port) ? string.Empty : ":" + port)}{suffix}";
+            if (host.LastIndexOf(':') > 0 && host.Count(c => c == ':') == 1) return $"{scheme}://{host}";
+            return port.Length == 0 ? $"{scheme}://{host}" : $"{scheme}://{host}:{port}";
         }
     }
 
@@ -614,12 +726,62 @@ public sealed class SetupViewModel : ObservableObject
     public bool IsNewConnection => SelectedProfile is null;
     public bool IsConnected => _main.Connection.IsConnected;
 
+    // ------------------------------------------------------- sign-in mode / connect
+
+    public SignInMode SignInMode
+    {
+        get => _signInMode;
+        set
+        {
+            if (!Set(ref _signInMode, value)) return;
+            OnPropertyChanged(nameof(IsEmbyConnectMode));
+            OnPropertyChanged(nameof(IsManualMode));
+            if (value == SignInMode.EmbyConnect)
+                _ = RestoreConnectAccountIfNeededAsync();
+        }
+    }
+
+    public bool IsEmbyConnectMode => _signInMode == SignInMode.EmbyConnect;
+    public bool IsManualMode => _signInMode == SignInMode.ManualServer;
+
+    public string ConnectUsername { get => _connectUsername; set => Set(ref _connectUsername, value); }
+    public string ConnectPassword { get => _connectPassword; set => Set(ref _connectPassword, value); }
+    public bool RememberConnect { get => _rememberConnect; set => Set(ref _rememberConnect, value); }
+    public bool IsConnectSignedIn { get => _isConnectSignedIn; private set => Set(ref _isConnectSignedIn, value); }
+    public string ConnectAccountText { get => _connectAccountText; private set => Set(ref _connectAccountText, value); }
+    public string ConnectStatusText { get => _connectStatusText; private set => Set(ref _connectStatusText, value); }
+    public string ConnectError
+    {
+        get => _connectError;
+        private set { if (Set(ref _connectError, value)) OnPropertyChanged(nameof(HasConnectError)); }
+    }
+    public bool HasConnectError => !string.IsNullOrWhiteSpace(_connectError);
+    public bool HasConnectServers => ConnectServers.Count > 0;
+    public bool IsConnectServersEmpty => IsConnectSignedIn && ConnectServers.Count == 0 && !IsBusy;
+
+    public string DiscoveryStatusText => _discoveryStatusText;
+    public bool HasDiscoveredServers => DiscoveredServers.Count > 0;
+    public bool IsDiscoveryEmpty => DiscoveredServers.Count == 0 && !IsBusy;
+
+    private void NotifyConnectServerLists()
+    {
+        OnPropertyChanged(nameof(HasConnectServers));
+        OnPropertyChanged(nameof(IsConnectServersEmpty));
+        OnPropertyChanged(nameof(HasDiscoveredServers));
+        OnPropertyChanged(nameof(IsDiscoveryEmpty));
+    }
+
     public bool IsBusy
     {
         get => _isBusy;
         private set
         {
-            if (Set(ref _isBusy, value)) OnPropertyChanged(nameof(IsIdle));
+            if (Set(ref _isBusy, value))
+            {
+                OnPropertyChanged(nameof(IsIdle));
+                OnPropertyChanged(nameof(IsConnectServersEmpty));
+                OnPropertyChanged(nameof(IsDiscoveryEmpty));
+            }
         }
     }
 
@@ -627,6 +789,7 @@ public sealed class SetupViewModel : ObservableObject
     public string BusyText { get => _busyText; private set => Set(ref _busyText, value); }
     public string ResultText { get => _resultText; private set => Set(ref _resultText, value); }
     public string ResultKind { get => _resultKind; private set => Set(ref _resultKind, value); }
+    public string LiveStatusText { get => _liveStatusText; private set => Set(ref _liveStatusText, value); }
 
     private void NotifyAuthChanged()
     {
@@ -652,6 +815,15 @@ public sealed class SetupViewModel : ObservableObject
     public RelayCommand ToggleApiKeyVisibilityCommand { get; }
     public RelayCommand TogglePasswordVisibilityCommand { get; }
     public RelayCommand ToggleTokenVisibilityCommand { get; }
+    public RelayCommand SelectEmbyConnectModeCommand { get; }
+    public RelayCommand SelectManualModeCommand { get; }
+    public RelayCommand ConnectSignInCommand { get; }
+    public RelayCommand ConnectSignOutCommand { get; }
+    public RelayCommand RefreshConnectServersCommand { get; }
+    public RelayCommand ConnectToServerCommand { get; }
+    public RelayCommand DiscoverServersCommand { get; }
+    public RelayCommand UseDiscoveredServerCommand { get; }
+    public RelayCommand CancelCommand { get; }
 
     // ---------------------------------------------------------------- helpers
 
@@ -663,6 +835,28 @@ public sealed class SetupViewModel : ObservableObject
 
     private void AddVerification(string label, string status, string message) =>
         Verification.Add(new VerificationEntryViewModel(label, status, message));
+
+    private bool TryBeginOperation(string busyText, out CancellationTokenSource cts)
+    {
+        if (IsBusy)
+        {
+            cts = null!;
+            return false;
+        }
+        IsBusy = true;
+        BusyText = busyText;
+        cts = new CancellationTokenSource();
+        _operationCts = cts;
+        return true;
+    }
+
+    private void EndOperation(CancellationTokenSource cts)
+    {
+        if (ReferenceEquals(_operationCts, cts)) _operationCts = null;
+        try { cts.Dispose(); } catch { /* already disposed */ }
+        IsBusy = false;
+        BusyText = string.Empty;
+    }
 
     private void RefreshProfiles(string? selectId = null)
     {
@@ -686,6 +880,11 @@ public sealed class SetupViewModel : ObservableObject
 
     private void LoadProfile(ServerProfile profile)
     {
+        _signInMode = SignInMode.ManualServer;
+        OnPropertyChanged(nameof(SignInMode));
+        OnPropertyChanged(nameof(IsEmbyConnectMode));
+        OnPropertyChanged(nameof(IsManualMode));
+
         ConnectionName = profile.Name;
         ParseUrl(profile.Url);
         Username = profile.Username ?? string.Empty;
@@ -703,7 +902,9 @@ public sealed class SetupViewModel : ObservableObject
         ResultKind = profile.LastStatus switch
         {
             ConnectionStatus.Connected => "ok",
-            ConnectionStatus.InvalidCredentials or ConnectionStatus.ServerUnreachable or ConnectionStatus.ConnectionError => "error",
+            ConnectionStatus.InvalidCredentials or ConnectionStatus.ServerUnreachable or
+                ConnectionStatus.ConnectionError or ConnectionStatus.NotEmbyServer or
+                ConnectionStatus.TlsError or ConnectionStatus.NotAuthorized => "error",
             ConnectionStatus.AuthenticationRequired => "warn",
             _ => string.Empty
         };
@@ -711,9 +912,12 @@ public sealed class SetupViewModel : ObservableObject
         Verification.Clear();
         if (!string.IsNullOrWhiteSpace(profile.ServerName))
             AddVerification("Server identity", "ok",
-                $"{profile.ServerName} Â· {(string.IsNullOrWhiteSpace(profile.ServerVersion) ? "Emby" : "Emby " + profile.ServerVersion)}");
+                $"{profile.ServerName} · {(string.IsNullOrWhiteSpace(profile.ServerVersion) ? "Emby" : "Emby " + profile.ServerVersion)}");
         if (!string.IsNullOrWhiteSpace(profile.ServerId))
             AddVerification("Server ID", "ok", profile.ServerId!);
+        if (profile.IsEmbyConnect)
+            AddVerification("Sign-in", "ok", "Emby Connect" +
+                (string.IsNullOrWhiteSpace(profile.ConnectUserName) ? string.Empty : " · " + profile.ConnectUserName));
         if (!string.IsNullOrWhiteSpace(profile.UserDisplayName) || !string.IsNullOrWhiteSpace(profile.Username))
             AddVerification("Account", "ok", profile.UserDisplayName ?? profile.Username!);
         if (profile.LastStatus != ConnectionStatus.Unknown)
@@ -721,14 +925,16 @@ public sealed class SetupViewModel : ObservableObject
             {
                 ConnectionStatus.Connected => "ok",
                 ConnectionStatus.AuthenticationRequired => "warn",
-                ConnectionStatus.InvalidCredentials or ConnectionStatus.ServerUnreachable or ConnectionStatus.ConnectionError => "error",
+                ConnectionStatus.InvalidCredentials or ConnectionStatus.ServerUnreachable or
+                    ConnectionStatus.ConnectionError or ConnectionStatus.NotEmbyServer or
+                    ConnectionStatus.TlsError or ConnectionStatus.NotAuthorized => "error",
                 _ => "muted"
             }, profile.LastStatusMessage ?? profile.LastStatus.ToString());
     }
 
     private void ParseUrl(string url)
     {
-        var normalized = EmbyApiClient.NormalizeUrl(url);
+        var normalized = ServerAddress.Normalize(url);
         if (Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
         {
             _host = uri.Host;
@@ -739,7 +945,7 @@ public sealed class SetupViewModel : ObservableObject
         else
         {
             _host = url;
-            _port = "8096";
+            _port = ServerAddress.DefaultHttpPort.ToString();
             _useHttps = false;
             _basePath = string.Empty;
         }
@@ -793,7 +999,7 @@ public sealed class SetupViewModel : ObservableObject
 
     private bool ValidateUrl(out string normalized)
     {
-        if (!EmbyApiClient.TryValidateUrl(EffectiveUrl, out normalized, out var error))
+        if (!ServerAddress.TryBuildUrl(Host, Port, UseHttps, BasePath, out normalized, out var error))
         {
             Report(error, "error");
             AddVerification("Server address", "error", error);
@@ -805,9 +1011,9 @@ public sealed class SetupViewModel : ObservableObject
     private bool CheckInsecurePolicy(string normalized)
     {
         var uri = new Uri(normalized);
-        if (uri.Scheme == Uri.UriSchemeHttp && !AllowInsecureHttp && !IsLocal(uri.Host))
+        if (uri.Scheme == Uri.UriSchemeHttp && !AllowInsecureHttp && !IsLocalOrPrivate(uri.Host))
         {
-            Report("Insecure HTTP to a remote server requires explicit approval. Tick the checkbox to continue.", "error");
+            Report("Insecure HTTP to a server outside your local network requires explicit approval. Tick the checkbox to continue.", "error");
             AddVerification("Transport", "warn", "Remote HTTP requires explicit approval.");
             return false;
         }
@@ -818,6 +1024,11 @@ public sealed class SetupViewModel : ObservableObject
 
     private void SaveProfile()
     {
+        if (!ValidateUrl(out _))
+        {
+            // Saving should never persist a malformed address.
+            return;
+        }
         var profile = ApplyEditor(SelectedProfile?.Profile ?? new ServerProfile());
         _main.Settings.AddOrUpdateProfile(profile);
         RefreshProfiles(profile.Id);
@@ -872,9 +1083,8 @@ public sealed class SetupViewModel : ObservableObject
 
     private async Task VerifyAsync()
     {
-        if (IsBusy) return;
-        IsBusy = true;
-        BusyText = "Verifying connectionâ€¦";
+        if (!TryBeginOperation("Verifying connection…", out var cts)) return;
+        var ct = cts.Token;
         Verification.Clear();
         try
         {
@@ -884,13 +1094,16 @@ public sealed class SetupViewModel : ObservableObject
             _main.Settings.AddOrUpdateProfile(profile);
             RefreshProfiles(profile.Id);
 
-            var probe = await _main.Connection.TestAsync(normalized);
+            var probe = await _main.Connection.TestAsync(normalized, ct);
             if (probe.Success)
                 AddVerification("Server reachable", "ok",
-                    $"{probe.Info?.ServerName} Â· Emby {probe.Info?.Version} Â· {probe.DurationMs} ms");
+                    $"{probe.Info?.ServerName} · Emby {probe.Info?.Version} · {probe.DurationMs} ms");
             else
             {
                 AddVerification("Server reachable", "error", probe.Error ?? "The server did not answer.");
+                AddVerification("Server identified", "error", probe.IsEmby
+                    ? "The endpoint did not identify as an Emby Server."
+                    : "No compatible Emby Server API was found at this address.");
                 Report(probe.Error ?? "Server unreachable.", "error");
                 return;
             }
@@ -905,11 +1118,11 @@ public sealed class SetupViewModel : ObservableObject
 
             if (!CheckInsecurePolicy(normalized)) return;
 
-            var result = await _main.Connection.VerifyAsync(profile, secret, AuthMethod);
+            var result = await _main.Connection.VerifyAsync(profile, secret, AuthMethod, ct);
             AddVerification("Authentication", result.Success ? "ok" : "error", result.Message);
             if (result.ServerInfo is not null)
                 AddVerification("Server identity", "ok",
-                    $"{result.ServerInfo.ServerName} Â· Emby {result.ServerInfo.Version} Â· ID {result.ServerInfo.Id}");
+                    $"{result.ServerInfo.ServerName} · Emby {result.ServerInfo.Version} · ID {result.ServerInfo.Id}");
             if (result.Success)
             {
                 if (!string.IsNullOrWhiteSpace(result.UserId))
@@ -921,19 +1134,21 @@ public sealed class SetupViewModel : ObservableObject
 
             Report(result.Message, result.Success ? "ok" : "error");
         }
+        catch (OperationCanceledException)
+        {
+            Report("Verification cancelled.", "warn");
+        }
         finally
         {
-            IsBusy = false;
-            BusyText = string.Empty;
+            EndOperation(cts);
             RefreshProfiles(SelectedProfile?.Profile.Id);
         }
     }
 
     private async Task ConnectAsync()
     {
-        if (IsBusy) return;
-        IsBusy = true;
-        BusyText = "Connectingâ€¦";
+        if (!TryBeginOperation("Connecting…", out var cts)) return;
+        var ct = cts.Token;
         try
         {
             if (!ValidateUrl(out var normalized)) return;
@@ -956,16 +1171,15 @@ public sealed class SetupViewModel : ObservableObject
             _main.Settings.AddOrUpdateProfile(profile);
             RefreshProfiles(profile.Id);
 
-            var result = await _main.Connection.ConnectAsync(profile, secret);
+            var result = await _main.Connection.ConnectAsync(profile, secret, ct);
             if (!result.Success)
             {
                 Report(result.Error ?? "Authentication failed.", "error");
                 return;
             }
 
-            await _main.Connection.RefreshServerInformationAsync();
+            await _main.Connection.RefreshServerInformationAsync(ct);
             RefreshProfiles(profile.Id);
-            SelectedProfile = Profiles.FirstOrDefault(c => c.Profile.Id == profile.Id) ?? SelectedProfile;
 
             var who = result.User?.Name ?? profile.Username;
             Report(string.IsNullOrWhiteSpace(who)
@@ -975,18 +1189,19 @@ public sealed class SetupViewModel : ObservableObject
             _main.Logger.Info("Setup", $"Connected profile '{profile.Name}'.");
             await _main.OnConnectedAsync();
         }
+        catch (OperationCanceledException)
+        {
+            Report("Connection cancelled.", "warn");
+        }
         finally
         {
-            IsBusy = false;
-            BusyText = string.Empty;
+            EndOperation(cts);
         }
     }
 
     private async Task DisconnectAsync()
     {
-        if (IsBusy) return;
-        IsBusy = true;
-        BusyText = "Disconnectingâ€¦";
+        if (!TryBeginOperation("Disconnecting…", out var cts)) return;
         try
         {
             await _main.Connection.DisconnectAsync(revokeToken: false, clearSecrets: false);
@@ -995,19 +1210,16 @@ public sealed class SetupViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
-            BusyText = string.Empty;
+            EndOperation(cts);
         }
     }
 
     private async Task RefreshAccountAsync()
     {
-        if (IsBusy) return;
-        IsBusy = true;
-        BusyText = "Refreshing account informationâ€¦";
+        if (!TryBeginOperation("Refreshing account information…", out var cts)) return;
         try
         {
-            var info = await _main.Connection.RefreshServerInformationAsync();
+            var info = await _main.Connection.RefreshServerInformationAsync(cts.Token);
             if (info is null)
             {
                 Report("Connect to a server first.", "warn");
@@ -1015,7 +1227,7 @@ public sealed class SetupViewModel : ObservableObject
             }
             RefreshProfiles(SelectedProfile?.Profile.Id);
             Verification.Clear();
-            AddVerification("Server identity", "ok", $"{info.ServerName} Â· Emby {info.Version} Â· ID {info.Id}");
+            AddVerification("Server identity", "ok", $"{info.ServerName} · Emby {info.Version} · ID {info.Id}");
             var user = _main.Connection.User;
             AddVerification("Account", user is null ? "warn" : "ok", user?.Name ?? "Server-level credential");
             var libraries = _main.Connection.Profile?.LibraryCount;
@@ -1025,19 +1237,315 @@ public sealed class SetupViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
-            BusyText = string.Empty;
+            EndOperation(cts);
         }
     }
 
-    private static bool IsLocal(string host) =>
-        host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-        host.Equals("127.0.0.1", StringComparison.Ordinal) ||
-        host.Equals("::1", StringComparison.Ordinal);
+    // ------------------------------------------------------------ Emby Connect
+
+    private async Task RestoreConnectAccountIfNeededAsync()
+    {
+        if (_connectRestoreAttempted || IsConnectSignedIn || IsBusy) return;
+        _connectRestoreAttempted = true;
+        if (_main.Settings.LoadConnectSession() is null) return;
+
+        if (!TryBeginOperation("Checking your Emby Connect account…", out var cts)) return;
+        try
+        {
+            var result = await _main.Connection.LoadSavedConnectAccountAsync(cts.Token);
+            if (result.Success && result.Session is not null)
+            {
+                _connectSession = result.Session;
+                IsConnectSignedIn = true;
+                if (string.IsNullOrWhiteSpace(ConnectUsername))
+                    ConnectUsername = result.Session.UserName;
+                ConnectAccountText = "Signed in as " + (result.Session.DisplayName ?? result.Session.UserName);
+                ConnectError = result.ServersError ?? string.Empty;
+                ConnectStatusText = "Saved Emby Connect session restored. Checking your servers…";
+                SetConnectServers(result.Servers);
+                await ProbeAndRefreshServersAsync(result.Servers, cts.Token);
+            }
+            else if (result.Issue != AuthIssue.MissingCredential)
+            {
+                ConnectStatusText = result.Error ?? "The saved Emby Connect session could not be restored.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            ConnectStatusText = "Emby Connect check cancelled.";
+        }
+        finally
+        {
+            EndOperation(cts);
+        }
+    }
+
+    private async Task ConnectSignInAsync()
+    {
+        ConnectError = string.Empty;
+        ConnectStatusText = string.Empty;
+        if (string.IsNullOrWhiteSpace(ConnectUsername))
+        {
+            ConnectError = "Enter your Emby Connect username or email.";
+            return;
+        }
+        if (string.IsNullOrEmpty(ConnectPassword))
+        {
+            ConnectError = "Enter your Emby Connect password.";
+            return;
+        }
+
+        if (!TryBeginOperation("Signing in to Emby Connect…", out var cts)) return;
+        var ct = cts.Token;
+        try
+        {
+            var result = await _main.Connection.SignInToEmbyConnectAsync(
+                ConnectUsername.Trim(), ConnectPassword, RememberConnect, ct);
+            if (!result.Success || result.Session is null)
+            {
+                ConnectError = result.Error ?? "Emby Connect sign-in failed.";
+                Report(ConnectError, "error");
+                return;
+            }
+
+            _connectSession = result.Session;
+            IsConnectSignedIn = true;
+            ConnectPassword = string.Empty;
+            ConnectAccountText = "Signed in as " + (result.Session.DisplayName ?? result.Session.UserName);
+            ConnectError = result.ServersError ?? string.Empty;
+            ConnectStatusText = "Signed in. Checking your servers…";
+            SetConnectServers(result.Servers);
+            Report("Emby Connect sign-in succeeded.", "ok");
+
+            await ProbeAndRefreshServersAsync(result.Servers, ct);
+            if (string.IsNullOrWhiteSpace(ConnectError))
+            {
+                ConnectStatusText = ConnectServers.Count == 0
+                    ? "No Emby servers are linked to this Emby Connect account yet."
+                    : "Choose a server to connect to.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Report("Emby Connect sign-in cancelled.", "warn");
+            ConnectStatusText = "Sign-in cancelled.";
+        }
+        finally
+        {
+            EndOperation(cts);
+        }
+    }
+
+    private void ConnectSignOut()
+    {
+        _main.Connection.SignOutOfEmbyConnect();
+        _connectSession = null;
+        IsConnectSignedIn = false;
+        ConnectServers.Clear();
+        NotifyConnectServerLists();
+        ConnectAccountText = string.Empty;
+        ConnectError = string.Empty;
+        ConnectStatusText = "Signed out of Emby Connect.";
+        _connectRestoreAttempted = false;
+        Report("Signed out of Emby Connect.", "muted");
+    }
+
+    private async Task RefreshConnectServersAsync()
+    {
+        if (!TryBeginOperation("Refreshing your Emby Connect servers…", out var cts)) return;
+        var ct = cts.Token;
+        try
+        {
+            if (_connectSession is null)
+            {
+                var restored = await _main.Connection.LoadSavedConnectAccountAsync(ct);
+                if (!restored.Success || restored.Session is null)
+                {
+                    ConnectError = restored.Error ?? "Sign in to Emby Connect first.";
+                    return;
+                }
+                _connectSession = restored.Session;
+                IsConnectSignedIn = true;
+                ConnectAccountText = "Signed in as " + (restored.Session.DisplayName ?? restored.Session.UserName);
+                await ProbeAndRefreshServersAsync(restored.Servers, ct);
+                return;
+            }
+
+            var servers = await _main.Connection.ConnectService.GetServersAsync(_connectSession, ct);
+            if (!servers.Success)
+            {
+                ConnectError = servers.Error ?? "Could not refresh the server list.";
+                Report(ConnectError, "error");
+                return;
+            }
+            ConnectError = string.Empty;
+            SetConnectServers(servers.Servers);
+            await ProbeAndRefreshServersAsync(servers.Servers, ct);
+            ConnectStatusText = ConnectServers.Count == 0
+                ? "No Emby servers are linked to this Emby Connect account yet."
+                : "Choose a server to connect to.";
+        }
+        catch (OperationCanceledException)
+        {
+            ConnectStatusText = "Refresh cancelled.";
+        }
+        finally
+        {
+            EndOperation(cts);
+        }
+    }
+
+    private async Task ProbeAndRefreshServersAsync(IReadOnlyList<EmbyConnectServer> servers,
+        CancellationToken ct)
+    {
+        if (servers.Count == 0)
+        {
+            NotifyConnectServerLists();
+            return;
+        }
+        BusyText = "Checking which servers are reachable…";
+        try
+        {
+            await _main.Connection.ProbeConnectServersAsync(_connectSession!, servers, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // Keep the server list with whatever state was reached.
+        }
+        SetConnectServers(servers);
+    }
+
+    private void SetConnectServers(IReadOnlyList<EmbyConnectServer> servers)
+    {
+        ConnectServers.Clear();
+        foreach (var server in servers)
+            ConnectServers.Add(new ConnectServerItem(server));
+        NotifyConnectServerLists();
+    }
+
+    private async Task ConnectToServerAsync(ConnectServerItem item)
+    {
+        if (_connectSession is null)
+        {
+            ConnectError = "Sign in to Emby Connect first.";
+            return;
+        }
+        if (!TryBeginOperation($"Connecting to {item.Name}…", out var cts)) return;
+        var ct = cts.Token;
+        try
+        {
+            ConnectError = string.Empty;
+            ConnectStatusText = $"Connecting to {item.Name}…";
+            var result = await _main.Connection.ConnectViaEmbyConnectAsync(
+                _connectSession, item.Server, RememberConnect, ct);
+            if (!result.Success)
+            {
+                ConnectError = result.Error ?? "The Emby server could not be reached.";
+                Report(ConnectError, "error");
+                return;
+            }
+
+            BusyText = "Loading user information and libraries…";
+            await _main.Connection.RefreshServerInformationAsync(ct);
+            RefreshProfiles();
+            var profileId = _main.Connection.Profile?.Id;
+            if (profileId is not null) RefreshProfiles(profileId);
+
+            ConnectStatusText = "Connected to " + (_main.Connection.ServerInfo?.ServerName ?? item.Name) + ".";
+            var who = result.User?.Name ?? _main.Connection.Profile?.Username;
+            Report(string.IsNullOrWhiteSpace(who)
+                    ? $"Connected to {_main.Connection.ServerInfo?.ServerName ?? item.Name}."
+                    : $"Connected to {_main.Connection.ServerInfo?.ServerName ?? item.Name} as {who}.",
+                "ok");
+            _main.Logger.Info("Setup", $"Connected Emby Connect server '{item.Name}'.");
+            await _main.OnConnectedAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            Report("Connection cancelled.", "warn");
+            ConnectStatusText = "Connection cancelled.";
+        }
+        finally
+        {
+            EndOperation(cts);
+        }
+    }
+
+    // ----------------------------------------------------------- LAN discovery
+
+    private async Task DiscoverServersAsync()
+    {
+        if (!TryBeginOperation("Searching for Emby servers on your network…", out var cts)) return;
+        var ct = cts.Token;
+        try
+        {
+            DiscoveredServers.Clear();
+            NotifyConnectServerLists();
+            var discovered = await _main.Connection.DiscoverServersAsync(TimeSpan.FromSeconds(3), ct);
+            foreach (var server in discovered)
+                DiscoveredServers.Add(new DiscoveredServerItem(server));
+            NotifyConnectServerLists();
+            _discoveryStatusText = discovered.Count == 0
+                ? "No Emby servers answered on the local network. You can still enter the address manually."
+                : $"Found {discovered.Count} server(s). Select one to fill in the address, then sign in.";
+            OnPropertyChanged(nameof(DiscoveryStatusText));
+            Report(_discoveryStatusText, discovered.Count > 0 ? "ok" : "warn");
+        }
+        catch (OperationCanceledException)
+        {
+            _discoveryStatusText = "Network discovery cancelled.";
+            OnPropertyChanged(nameof(DiscoveryStatusText));
+            Report(_discoveryStatusText, "warn");
+        }
+        catch (Exception ex)
+        {
+            _discoveryStatusText = "Network discovery failed: " + ex.Message;
+            OnPropertyChanged(nameof(DiscoveryStatusText));
+            Report(_discoveryStatusText, "error");
+        }
+        finally
+        {
+            EndOperation(cts);
+            NotifyConnectServerLists();
+        }
+    }
+
+    private async Task UseDiscoveredServerAsync(DiscoveredServerItem item)
+    {
+        ParseUrl(item.Server.Url);
+        ConnectionName = item.Name;
+        _signInMode = SignInMode.ManualServer;
+        OnPropertyChanged(nameof(SignInMode));
+        OnPropertyChanged(nameof(IsEmbyConnectMode));
+        OnPropertyChanged(nameof(IsManualMode));
+        Report($"Using {item.Name} at {item.Address}. Checking the server…", "muted");
+        await VerifyAsync();
+    }
+
+    private static bool IsLocalOrPrivate(string host)
+    {
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.Equals("127.0.0.1", StringComparison.Ordinal) ||
+            host.Equals("::1", StringComparison.Ordinal) ||
+            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!IPAddress.TryParse(host, out var address)) return false;
+        if (IPAddress.IsLoopback(address)) return true;
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var bytes = address.GetAddressBytes();
+            if (bytes[0] == 10) return true;                          // 10.0.0.0/8
+            if (bytes[0] == 192 && bytes[1] == 168) return true;      // 192.168.0.0/16
+            if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return true; // 172.16.0.0/12
+            if (bytes[0] == 169 && bytes[1] == 254) return true;      // link-local
+        }
+        return address.IsIPv6LinkLocal;
+    }
 
     private static string DeriveName(string url)
     {
-        if (Uri.TryCreate(EmbyApiClient.NormalizeUrl(url), UriKind.Absolute, out var uri))
+        if (Uri.TryCreate(ServerAddress.Normalize(url), UriKind.Absolute, out var uri))
             return uri.Host + (uri.IsDefaultPort ? string.Empty : ":" + uri.Port);
         return "Emby server";
     }

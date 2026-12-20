@@ -37,6 +37,7 @@ public partial class SetupView : UserControl
             case nameof(SetupViewModel.Password): Sync(PasswordBox, _viewModel.Password); break;
             case nameof(SetupViewModel.ApiKey): Sync(ApiKeyBox, _viewModel.ApiKey); break;
             case nameof(SetupViewModel.AccessToken): Sync(TokenBox, _viewModel.AccessToken); break;
+            case nameof(SetupViewModel.ConnectPassword): Sync(ConnectPasswordBox, _viewModel.ConnectPassword); break;
         }
     }
 
@@ -69,6 +70,14 @@ public partial class SetupView : UserControl
         if (_syncing || _viewModel is null) return;
         _syncing = true;
         try { _viewModel.AccessToken = TokenBox.Password; }
+        finally { _syncing = false; }
+    }
+
+    private void ConnectPasswordBox_OnPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncing || _viewModel is null) return;
+        _syncing = true;
+        try { _viewModel.ConnectPassword = ConnectPasswordBox.Password; }
         finally { _syncing = false; }
     }
 }

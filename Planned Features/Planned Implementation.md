@@ -146,9 +146,9 @@ correct user for server-level credentials, and never guess an identity.
       on success.
 - [ ] Fix the case where a failed user lookup during API-key/token login
       currently invalidates an otherwise working server-level credential.
-- [ ] Wire `WebSocketManager.AccessDenied` into `ConnectionManager.SessionExpired`
+- [x] Wire `WebSocketManager.AccessDenied` into `ConnectionManager.SessionExpired` (2026-12-20)
       so remote logout is handled the same as a REST `401`.
-- [ ] Ensure the duplicate-connection shortcut validates the supplied secret
+- [x] Ensure the duplicate-connection shortcut validates the supplied secret (2026-12-20)
       instead of returning success for any secret on an already-connected profile.
 - [ ] Add automated coverage for password and API-key failure classification
       against a real server, not only the protocol stub.

@@ -17,11 +17,15 @@ public sealed class SettingsManager
         PropertyNameCaseInsensitive = true
     };
 
+    private const string ConnectSessionKey = "__embyconnect__";
+
     private readonly string _folder;
     private readonly string _settingsPath;
     private readonly string _secretsPath;
     private readonly byte[] _entropy = Encoding.UTF8.GetBytes("EmbyExternalLauncher.v1");
     private readonly AppLogger _logger;
+    private readonly object _secretsLock = new();
+    private readonly object _settingsLock = new();
 
     public AppSettings Current { get; private set; } = new();
 
@@ -72,11 +76,32 @@ public sealed class SettingsManager
     {
         try
         {
-            File.WriteAllText(_settingsPath, JsonSerializer.Serialize(Current, JsonOptions), Encoding.UTF8);
+            lock (_settingsLock)
+            {
+                WriteAllBytesAtomic(_settingsPath, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(Current, JsonOptions)));
+            }
         }
         catch (Exception ex)
         {
             _logger.Error("Settings", "Could not write settings.json.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Write through a temporary file in the same directory and move it into
+    /// place, so a crash mid-write can never truncate an existing file.
+    /// </summary>
+    private static void WriteAllBytesAtomic(string path, byte[] bytes)
+    {
+        var temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(temp, bytes);
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { /* best effort */ }
         }
     }
 
@@ -136,6 +161,12 @@ public sealed class SettingsManager
             ServerName = source.ServerName,
             ServerVersion = source.ServerVersion,
             LibraryCount = source.LibraryCount,
+            IsEmbyConnect = source.IsEmbyConnect,
+            ConnectServerId = source.ConnectServerId,
+            ConnectUserId = source.ConnectUserId,
+            ConnectUserName = source.ConnectUserName,
+            LocalAddress = source.LocalAddress,
+            RemoteAddress = source.RemoteAddress,
             DeviceId = source.DeviceId,
             AllowInsecureHttp = source.AllowInsecureHttp,
             RememberCredentials = source.RememberCredentials,
@@ -191,24 +222,81 @@ public sealed class SettingsManager
 
     public CredentialBundle LoadCredentials(string profileId)
     {
-        var all = LoadAllSecrets();
-        return all.TryGetValue(profileId, out var bundle)
-            ? bundle
-            : new CredentialBundle { ProfileId = profileId };
+        lock (_secretsLock)
+        {
+            var all = LoadAllSecrets();
+            return all.TryGetValue(profileId, out var bundle)
+                ? bundle
+                : new CredentialBundle { ProfileId = profileId };
+        }
     }
 
     public void SaveCredentials(CredentialBundle bundle)
     {
-        var all = LoadAllSecrets();
-        all[bundle.ProfileId] = bundle;
-        SaveAllSecrets(all);
+        lock (_secretsLock)
+        {
+            var all = LoadAllSecrets();
+            all[bundle.ProfileId] = bundle;
+            SaveAllSecrets(all);
+        }
     }
 
     public void ClearCredentials(string profileId)
     {
-        var all = LoadAllSecrets();
-        all.Remove(profileId);
-        SaveAllSecrets(all);
+        lock (_secretsLock)
+        {
+            var all = LoadAllSecrets();
+            all.Remove(profileId);
+            SaveAllSecrets(all);
+        }
+    }
+
+    // ------------------------------------------------------- Emby Connect session
+    // The Connect account token is global (not per server) and is stored in
+    // the same DPAPI-protected secret store under a reserved key.
+
+    public EmbyConnectSession? LoadConnectSession()
+    {
+        lock (_secretsLock)
+        {
+            var bundle = LoadCredentials(ConnectSessionKey);
+            if (string.IsNullOrWhiteSpace(bundle.ConnectAccessToken) ||
+                string.IsNullOrWhiteSpace(bundle.ConnectUserId))
+                return null;
+            return new EmbyConnectSession
+            {
+                ConnectUserId = bundle.ConnectUserId!,
+                ConnectAccessToken = bundle.ConnectAccessToken!,
+                UserName = bundle.ConnectUserName ?? string.Empty,
+                DisplayName = bundle.ConnectUserName
+            };
+        }
+    }
+
+    public void SaveConnectSession(EmbyConnectSession session)
+    {
+        if (session is null || !session.IsValid) return;
+        lock (_secretsLock)
+        {
+            var all = LoadAllSecrets();
+            all[ConnectSessionKey] = new CredentialBundle
+            {
+                ProfileId = ConnectSessionKey,
+                ConnectUserId = session.ConnectUserId,
+                ConnectAccessToken = session.ConnectAccessToken,
+                ConnectUserName = session.UserName
+            };
+            SaveAllSecrets(all);
+        }
+    }
+
+    public void ClearConnectSession()
+    {
+        lock (_secretsLock)
+        {
+            var all = LoadAllSecrets();
+            if (all.Remove(ConnectSessionKey)) SaveAllSecrets(all);
+        }
     }
 
     private Dictionary<string, CredentialBundle> LoadAllSecrets()
@@ -223,6 +311,7 @@ public sealed class SettingsManager
         }
         catch (Exception ex)
         {
+            // Keep the encrypted file untouched; do not erase anything.
             _logger.Warning("Settings", $"Could not decrypt secret store: {ex.Message}");
             return new();
         }
@@ -235,7 +324,7 @@ public sealed class SettingsManager
             var json = JsonSerializer.Serialize(all, JsonOptions);
             var plain = Encoding.UTF8.GetBytes(json);
             var protectedBytes = ProtectedData.Protect(plain, _entropy, DataProtectionScope.CurrentUser);
-            File.WriteAllBytes(_secretsPath, protectedBytes);
+            WriteAllBytesAtomic(_secretsPath, protectedBytes);
         }
         catch (Exception ex)
         {

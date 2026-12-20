@@ -363,8 +363,9 @@ public sealed class DashboardViewModel : ObservableObject
         Sections.Clear();
         try
         {
+            var serverVersion = _main.Connection.ServerInfo?.Version ?? _main.Connection.Profile?.ServerVersion;
             ServerName = _main.Connection.ServerInfo?.ServerName ?? _main.Connection.Profile?.ServerName ?? "Emby server";
-            Version = _main.Connection.ServerInfo?.Version ?? _main.Connection.Profile?.ServerVersion ?? "—";
+            Version = serverVersion ?? "—";
             UserName = _main.Connection.User?.Name ?? _main.Connection.Profile?.UserDisplayName
                        ?? _main.Connection.Profile?.Username ?? "User";
 
@@ -382,82 +383,148 @@ public sealed class DashboardViewModel : ObservableObject
             var prefs = _main.Settings.Current.HomeScreen;
             var errors = new ConcurrentBag<string>();
             var limit = Math.Max(1, prefs.ItemLimit);
-
-            // These sections are independent of each other: run them in
-            // parallel and capture each failure locally so one bad section
-            // cannot abort the rest of the home page.
-            var viewsTask = QuerySafeAsync(() => api.GetUserViewsAsync(),
-                "Libraries could not be loaded:", errors);
-            Task<QueryResultBaseItemDto?>? resumeTask = null, recentTask = null,
-                favoritesTask = null, watchedTask = null;
-            if (prefs.ShowContinueWatching)
-                resumeTask = QuerySafeAsync(() => api.GetResumeItemsAsync(limit),
-                    "Continue Watching could not be loaded:", errors);
-            if (prefs.ShowRecentlyAdded)
-                recentTask = QuerySafeAsync(() => api.GetLatestItemsAsync(limit),
-                    "Recently Added could not be loaded:", errors);
-            if (prefs.ShowFavorites)
-                favoritesTask = QuerySafeAsync(() => api.GetFavoritesAsync(limit),
-                    "Favorites could not be loaded:", errors);
-            if (prefs.ShowRecommended)
-                watchedTask = QuerySafeAsync(() => api.GetItemsAsync(new ItemQuery
-                {
-                    Recursive = true, IsPlayed = true, Limit = limit,
-                    SortBy = "DatePlayed", SortOrder = "Descending", MediaTypes = "Video,Audio"
-                }), "Recently Watched could not be loaded:", errors);
-
-            var pending = new List<Task> { viewsTask };
-            if (resumeTask is not null) pending.Add(resumeTask);
-            if (recentTask is not null) pending.Add(recentTask);
-            if (favoritesTask is not null) pending.Add(favoritesTask);
-            if (watchedTask is not null) pending.Add(watchedTask);
-            await Task.WhenAll(pending);
-
-            var views = await viewsTask;
-            var resume = resumeTask is null ? null : await resumeTask;
-            var recent = recentTask is null ? null : await recentTask;
-            var favorites = favoritesTask is null ? null : await favoritesTask;
-            var watched = watchedTask is null ? null : await watchedTask;
-
             var cache = ImageCacheFactory.Create(api, _main);
             var hidden = new HashSet<string>(prefs.HiddenLibraryIds ?? new List<string>());
-            var libraryItems = (views?.Items ?? new List<BaseItemDto>())
-                .Where(v => v.Id is null || !hidden.Contains(v.Id)).ToList();
+            var viewsTask = QuerySafeAsync(() => api.GetUserViewsAsync(),
+                "Libraries could not be loaded:", errors);
 
-            var order = prefs.SectionOrder is { Count: > 0 }
-                ? prefs.SectionOrder
-                : new List<string> { "Libraries", "ContinueWatching", "RecentlyAdded", "Favorites", "Recommended" };
+            BaseItemDto? featured = null;
+            var usedServerSections = false;
 
-            foreach (var key in order)
+            // Server-provided home sections (Emby Server 4.10.0.4+) are the
+            // reference behavior: the server owns section order, names and
+            // contents. Only fall back to the legacy fixed queries when the
+            // server does not support or does not return sections.
+            if (IsVersionAtLeast(serverVersion, 4, 10, 0, 4))
             {
-                switch (key)
+                List<ContentSection>? serverSections = null;
+                try { serverSections = await api.GetHomeSectionsAsync(); }
+                catch (Exception ex) { errors.Add("Home sections could not be loaded: " + ex.Message); }
+
+                if (serverSections is { Count: > 0 })
                 {
-                    case "Libraries" when prefs.ShowLibraries:
-                        await AddSectionAsync("Libraries", "My Libraries", isLibrary: true, libraryItems,
-                            "No libraries are shared with this account.", cache);
-                        break;
-                    case "ContinueWatching" when prefs.ShowContinueWatching:
-                        await AddSectionAsync("ContinueWatching", "Continue Watching", false, resume?.Items,
-                            "Nothing in progress.", cache);
-                        break;
-                    case "RecentlyAdded" when prefs.ShowRecentlyAdded:
-                        await AddSectionAsync("RecentlyAdded", "Recently Added", false, recent?.Items,
-                            "No recently added media.", cache);
-                        break;
-                    case "Favorites" when prefs.ShowFavorites:
-                        await AddSectionAsync("Favorites", "Favorites", false, favorites?.Items,
-                            "No favorites yet.", cache);
-                        break;
-                    case "Recommended" when prefs.ShowRecommended:
-                        await AddSectionAsync("Recommended", "Recently Watched", false, watched?.Items,
-                            "Nothing watched yet.", cache);
-                        break;
+                    usedServerSections = true;
+                    var sectionQueries = new List<(ContentSection Section, Task<QueryResultBaseItemDto?> Task)>();
+                    foreach (var section in serverSections)
+                    {
+                        if (string.IsNullOrWhiteSpace(section.Id)) continue;
+                        var sectionType = section.SectionType ?? string.Empty;
+                        if (sectionType.Equals("latestdownloads", StringComparison.OrdinalIgnoreCase)) continue;
+                        var sectionId = section.Id;
+                        var sectionName = section.Name ?? sectionId;
+                        sectionQueries.Add((section,
+                            QuerySafeAsync(() => api.GetHomeSectionItemsAsync(sectionId, limit),
+                                $"Home section '{sectionName}' could not be loaded:", errors)));
+                    }
+
+                    await Task.WhenAll(sectionQueries.Select(s => s.Task));
+
+                    var featuredPool = new List<BaseItemDto>();
+                    var index = 0;
+                    foreach (var (section, task) in sectionQueries)
+                    {
+                        var items = (await task)?.Items ?? new List<BaseItemDto>();
+                        var isLibrary = IsLibrarySection(section, items);
+                        if (isLibrary)
+                            items = items.Where(v => v.Id is null || !hidden.Contains(v.Id)).ToList();
+                        var title = !string.IsNullOrWhiteSpace(section.CustomName) ? section.CustomName!
+                            : !string.IsNullOrWhiteSpace(section.Name) ? section.Name!
+                            : "Home";
+                        var key = "server:" + (section.Id ?? (index + 1).ToString());
+                        await AddSectionAsync(key, title, isLibrary, items,
+                            isLibrary ? "No libraries are shared with this account." : "Nothing to show here yet.",
+                            cache);
+                        if (!isLibrary) featuredPool.AddRange(items);
+                        index++;
+                    }
+
+                    featured = featuredPool.FirstOrDefault(i => i.UserData?.PlaybackPositionTicks > 0)
+                               ?? featuredPool.FirstOrDefault(i => i.IsFolder != true);
+                    _main.Logger.Info("Home", $"Loaded {sectionQueries.Count} server home section(s).");
                 }
             }
 
-            var featured = resume?.Items?.FirstOrDefault()
+            if (!usedServerSections)
+            {
+                // Legacy fallback for older servers: fixed sections driven by
+                // the local HomeScreen preferences.
+                Task<QueryResultBaseItemDto?>? resumeTask = null, recentTask = null,
+                    favoritesTask = null, watchedTask = null;
+                if (prefs.ShowContinueWatching)
+                    resumeTask = QuerySafeAsync(() => api.GetResumeItemsAsync(limit),
+                        "Continue Watching could not be loaded:", errors);
+                if (prefs.ShowRecentlyAdded)
+                    recentTask = QuerySafeAsync(() => api.GetLatestItemsAsync(limit),
+                        "Recently Added could not be loaded:", errors);
+                if (prefs.ShowFavorites)
+                    favoritesTask = QuerySafeAsync(() => api.GetFavoritesAsync(limit),
+                        "Favorites could not be loaded:", errors);
+                if (prefs.ShowRecommended)
+                    watchedTask = QuerySafeAsync(() => api.GetItemsAsync(new ItemQuery
+                    {
+                        Recursive = true, IsPlayed = true, Limit = limit,
+                        SortBy = "DatePlayed", SortOrder = "Descending", MediaTypes = "Video,Audio"
+                    }), "Recently Watched could not be loaded:", errors);
+
+                var pending = new List<Task> { viewsTask };
+                if (resumeTask is not null) pending.Add(resumeTask);
+                if (recentTask is not null) pending.Add(recentTask);
+                if (favoritesTask is not null) pending.Add(favoritesTask);
+                if (watchedTask is not null) pending.Add(watchedTask);
+                await Task.WhenAll(pending);
+
+                var resume = resumeTask is null ? null : await resumeTask;
+                var recent = recentTask is null ? null : await recentTask;
+                var favorites = favoritesTask is null ? null : await favoritesTask;
+                var watched = watchedTask is null ? null : await watchedTask;
+
+                var libraryItems = (await viewsTask)?.Items ?? new List<BaseItemDto>();
+                libraryItems = libraryItems.Where(v => v.Id is null || !hidden.Contains(v.Id)).ToList();
+
+                var order = prefs.SectionOrder is { Count: > 0 }
+                    ? prefs.SectionOrder
+                    : new List<string> { "Libraries", "ContinueWatching", "RecentlyAdded", "Favorites", "Recommended" };
+
+                foreach (var key in order)
+                {
+                    switch (key)
+                    {
+                        case "Libraries" when prefs.ShowLibraries:
+                            await AddSectionAsync("Libraries", "My Libraries", isLibrary: true, libraryItems,
+                                "No libraries are shared with this account.", cache);
+                            break;
+                        case "ContinueWatching" when prefs.ShowContinueWatching:
+                            await AddSectionAsync("ContinueWatching", "Continue Watching", false, resume?.Items,
+                                "Nothing in progress.", cache);
+                            break;
+                        case "RecentlyAdded" when prefs.ShowRecentlyAdded:
+                            await AddSectionAsync("RecentlyAdded", "Recently Added", false, recent?.Items,
+                                "No recently added media.", cache);
+                            break;
+                        case "Favorites" when prefs.ShowFavorites:
+                            await AddSectionAsync("Favorites", "Favorites", false, favorites?.Items,
+                                "No favorites yet.", cache);
+                            break;
+                        case "Recommended" when prefs.ShowRecommended:
+                            await AddSectionAsync("Recommended", "Recently Watched", false, watched?.Items,
+                                "Nothing watched yet.", cache);
+                            break;
+                    }
+                }
+
+                featured = resume?.Items?.FirstOrDefault()
                            ?? recent?.Items?.FirstOrDefault()
                            ?? watched?.Items?.FirstOrDefault();
+            }
+
+            // Hero fallback when server sections contain no playable item.
+            if (featured is null)
+            {
+                var hero = await QuerySafeAsync(() => api.GetResumeItemsAsync(1),
+                    "Continue Watching could not be loaded:", errors);
+                featured = hero?.Items?.FirstOrDefault();
+            }
+
             FeaturedItem = featured;
             if (featured is not null)
             {
@@ -473,8 +540,11 @@ public sealed class DashboardViewModel : ObservableObject
                     _main.Settings.Current.Performance.BackdropRequestWidth);
             }
 
+            var views = await viewsTask;
+            var libraryItemsForSummary = (views?.Items ?? new List<BaseItemDto>())
+                .Where(v => v.Id is null || !hidden.Contains(v.Id)).ToList();
             var mediaCount = views?.Items.Sum(v => v.RecursiveItemCount ?? v.ChildCount ?? 0) ?? 0;
-            Summary = $"{libraryItems.Count} libraries · {mediaCount} items indexed";
+            Summary = $"{libraryItemsForSummary.Count} libraries · {mediaCount} items indexed";
             ErrorText = errors.Count == 0 ? string.Empty : string.Join(Environment.NewLine, errors);
             OnPropertyChanged(nameof(HasSections));
             MarkLoaded();
@@ -488,6 +558,29 @@ public sealed class DashboardViewModel : ObservableObject
         {
             IsLoading = false;
         }
+    }
+
+    private static bool IsVersionAtLeast(string? version, int major, int minor, int build, int revision)
+    {
+        if (string.IsNullOrWhiteSpace(version)) return false;
+        var parts = version.Split('.', 4);
+        int Parse(int index) => index < parts.Length && int.TryParse(parts[index], out var value) ? value : 0;
+        var actual = new[] { Parse(0), Parse(1), Parse(2), Parse(3) };
+        var expected = new[] { major, minor, build, revision };
+        for (var i = 0; i < 4; i++)
+        {
+            if (actual[i] > expected[i]) return true;
+            if (actual[i] < expected[i]) return false;
+        }
+        return true;
+    }
+
+    private static bool IsLibrarySection(ContentSection section, IReadOnlyList<BaseItemDto> items)
+    {
+        var type = (section.SectionType ?? string.Empty).ToLowerInvariant();
+        if (type.Contains("library") || type.Contains("folder")) return true;
+        if (items.Count == 0) return false;
+        return items.All(i => i.Type is "CollectionFolder" or "UserView");
     }
 
     private async Task AddSectionAsync(string key, string title, bool isLibrary,

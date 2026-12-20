@@ -53,11 +53,13 @@ public partial class App : Application
         ApplyAppearance();
         ApplyCulture();
         PresentationFormat.Configure(Settings.Current.General);
+        Logger.Info("Startup", "Creating connection manager...");
         Connection = new ConnectionManager(Settings, Logger)
         {
             UiContext = Logger.UiContext
         };
 
+        Logger.Info("Startup", "Creating views...");
         Views.Add(new SetupView());
         Views.Add(new DashboardView());
         Views.Add(new LibraryView());
@@ -68,6 +70,7 @@ public partial class App : Application
         Views.Add(new SettingsView());
         Views.Add(new SearchView());
 
+        Logger.Info("Startup", "Creating main view model...");
         MainVm = new MainViewModel(
             Logger, Settings, Connection,
             Views.OfType<SetupView>().First(),
@@ -79,6 +82,7 @@ public partial class App : Application
             Views.OfType<DiagnosticsView>().First(),
             Views.OfType<SettingsView>().First(),
             Views.OfType<SearchView>().First());
+        Logger.Info("Startup", "Main view model created.");
 
         // Dedicated internal playback: both engines are created once, routed
         // through a single facade and disposed on exit. External players remain
@@ -87,7 +91,9 @@ public partial class App : Application
         {
             var playbackPrefs = Settings.Current.Playback;
             _videoEngine = new LibVlcEngine(Logger, audioOnly: false, playbackPrefs.HardwareAcceleration);
+            Logger.Info("Playback", "Video engine created.");
             _audioEngine = new LibVlcEngine(Logger, audioOnly: true, hardwareAcceleration: false);
+            Logger.Info("Playback", "Audio engine created.");
             var router = new PlaybackEngineRouter();
             var facade = new AppPlaybackFacade(Connection, router);
 
@@ -105,9 +111,12 @@ public partial class App : Application
             Logger.Warning("Playback", "Internal playback engine unavailable: " + ex);
         }
 
+        Logger.Info("Startup", "Creating the main window...");
         var window = new MainWindow { DataContext = MainVm };
         MainWindow = window;
+        Logger.Info("Startup", "Showing the main window...");
         window.Show();
+        Logger.Info("Startup", "Main window shown.");
 
         var shortcuts = ShortcutService.Apply(window, Settings.Current.Keyboard, MainVm);
         Logger.Info("Startup", $"{shortcuts} keyboard shortcut(s) registered.");

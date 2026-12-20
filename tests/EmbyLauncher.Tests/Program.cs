@@ -288,6 +288,25 @@ if (serverReachable)
                 Check("Live favorites load", live.GetFavoritesAsync(5).GetAwaiter().GetResult() is not null);
                 Check("Live search loads", live.SearchAsync("a", 5).GetAwaiter().GetResult() is not null);
 
+                var liveSections = live.GetHomeSectionsAsync().GetAwaiter().GetResult();
+                Check("Live server home sections load", liveSections is not null,
+                    $"{liveSections?.Count ?? 0} sections");
+                if (liveSections is { Count: > 0 })
+                {
+                    Console.WriteLine("      home sections: " + string.Join(", ",
+                        liveSections.Select(s => $"{s.Name} [{s.SectionType}]")));
+                    var firstSection = liveSections.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.Id));
+                    if (firstSection?.Id is not null)
+                    {
+                        var firstSectionItems = live.GetHomeSectionItemsAsync(firstSection.Id, 3)
+                            .GetAwaiter().GetResult();
+                        Check($"Live home section items load for '{firstSection.Name}'",
+                            firstSectionItems is not null, $"{firstSectionItems?.Items?.Count ?? 0} items");
+                    }
+                }
+                var liveNextUp = live.GetNextUpAsync(5).GetAwaiter().GetResult();
+                Check("Live Next Up loads", liveNextUp is not null, $"{liveNextUp?.Items?.Count ?? 0} items");
+
                 // Read-only administration checks (no server mutation).
                 var admin = new ServerAdministrationService(live, pipelineLogger);
                 var dash = admin.GetDashboardAsync().GetAwaiter().GetResult();
@@ -662,6 +681,292 @@ using (var stub = new StubEmbyServer())
 }
 
 Console.WriteLine();
+Console.WriteLine("== Address parsing & normalization ==");
+Check("Bare IP + port field resolves to an http URL",
+    ServerAddress.TryBuildUrl("192.168.0.104", "8096", false, "", out var a1, out _) && a1 == "http://192.168.0.104:8096", a1);
+Check("Host with an explicit port overrides the port field",
+    ServerAddress.TryBuildUrl("192.168.0.104:8096", "9999", false, "", out var a2, out _) && a2 == "http://192.168.0.104:8096", a2);
+Check("Complete URL in the host field is used as given",
+    ServerAddress.TryBuildUrl("http://192.168.0.104:8096", "9999", true, "", out var a3, out _) && a3 == "http://192.168.0.104:8096", a3);
+Check("HTTPS URL with hostname is accepted",
+    ServerAddress.TryBuildUrl("https://example.com", "", false, "", out var a4, out _) && a4 == "https://example.com", a4);
+Check("Hostname with port 8920 implies https",
+    ServerAddress.TryBuildUrl("media.example.com:8920", "8096", false, "", out var a5, out _) && a5 == "https://media.example.com:8920", a5);
+Check("Base path prefix is preserved",
+    ServerAddress.TryBuildUrl("media.example.com", "8096", false, "emby", out var a6, out _) && a6 == "http://media.example.com:8096/emby", a6);
+Check("Invalid port is rejected",
+    !ServerAddress.TryBuildUrl("192.168.0.104", "70000", false, "", out _, out var a7) && a7.Contains("port", StringComparison.OrdinalIgnoreCase), a7);
+Check("IPv6 loopback with port is accepted",
+    ServerAddress.TryBuildUrl("[::1]", "8096", false, "", out var a8, out _) && a8 == "http://[::1]:8096", a8);
+Check("Query string in a server URL is rejected", !ServerAddress.TryValidate("http://host:8096/?x=1", out _, out _));
+Check("URL with embedded credentials is rejected", !ServerAddress.TryValidate("http://user:pass@host:8096", out _, out _));
+
+Console.WriteLine();
+Console.WriteLine("== LAN server discovery (UDP 7359 protocol, loopback stub) ==");
+{
+    var discLogger = new AppLogger(Path.Combine(Path.GetTempPath(), "emby-launcher-tests",
+        "discovery-" + Guid.NewGuid().ToString("N")));
+    using var udpListener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var discPort = ((IPEndPoint)udpListener.Client.LocalEndPoint!).Port;
+    var discService = new ServerDiscoveryService(discLogger,
+        new IPEndPoint(IPAddress.Loopback, discPort), IPAddress.Any);
+    var receiveTask = Task.Run(async () =>
+    {
+        var received = await udpListener.ReceiveAsync();
+        var text = Encoding.UTF8.GetString(received.Buffer);
+        var reply = Encoding.UTF8.GetBytes("{\"Name\":\"LAN Emby\",\"Id\":\"lan-1\",\"Address\":\"192.168.1.50:8096\"}");
+        await udpListener.SendAsync(reply, reply.Length, received.RemoteEndPoint);
+        return text;
+    });
+    var discovered = discService.DiscoverAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+    Check("Discovery probe uses the documented payload",
+        receiveTask.Wait(2000) && receiveTask.Result == "who is EmbyServer?");
+    Check("Discovery parses the reply and builds a reachable URL from the UDP source address",
+        discovered.Count == 1 && discovered[0].Name == "LAN Emby" && discovered[0].Id == "lan-1" &&
+        discovered[0].Url == "http://127.0.0.1:8096",
+        discovered.Count == 0 ? "no servers" : discovered[0].Url);
+
+    using var silentListener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var silentPort = ((IPEndPoint)silentListener.Client.LocalEndPoint!).Port;
+    var silentService = new ServerDiscoveryService(discLogger,
+        new IPEndPoint(IPAddress.Loopback, silentPort), IPAddress.Any);
+    var swTimeout = System.Diagnostics.Stopwatch.StartNew();
+    var none = silentService.DiscoverAsync(TimeSpan.FromMilliseconds(300)).GetAwaiter().GetResult();
+    swTimeout.Stop();
+    Check("Discovery returns an empty list on timeout",
+        none.Count == 0 && swTimeout.Elapsed < TimeSpan.FromSeconds(3),
+        $"count={none.Count}, {swTimeout.ElapsedMilliseconds}ms");
+}
+
+Console.WriteLine();
+Console.WriteLine("== Non-Emby endpoint rejection (reachable HTML server stub) ==");
+using (var htmlStub = new StubHtmlServer())
+{
+    var htmlLogger = new AppLogger(Path.Combine(Path.GetTempPath(), "emby-launcher-tests",
+        "html-" + Guid.NewGuid().ToString("N")));
+    using var htmlApi = new EmbyApiClient(htmlStub.Url, "test-device", htmlLogger, 5);
+    var htmlProbe = htmlApi.TestConnectionAsync().GetAwaiter().GetResult();
+    Check("A reachable non-Emby endpoint is not identified as Emby",
+        !htmlProbe.Success && !htmlProbe.IsEmby && htmlProbe.Issue == AuthIssue.NotEmbyServer,
+        htmlProbe.Issue.ToString());
+
+    using var htmlLogin = new EmbyApiClient(htmlStub.Url, "test-device", htmlLogger, 5);
+    var blocked = htmlLogin.AuthenticatePasswordAsync("alice", "secret").GetAwaiter().GetResult();
+    Check("Login is rejected before credentials are sent to a non-Emby endpoint",
+        !blocked.Success && blocked.Issue == AuthIssue.NotEmbyServer &&
+        htmlStub.Requests.All(r => !r.Path.Contains("AuthenticateByName", StringComparison.OrdinalIgnoreCase)),
+        $"requests={htmlStub.RequestCount}");
+
+    var htmlDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "html-profile-" + Guid.NewGuid().ToString("N"));
+    var htmlSettings = new SettingsManager(htmlLogger, htmlDir);
+    var htmlProfile = new ServerProfile { Name = "Not Emby", Url = htmlStub.Url, AuthMethod = AuthMethod.UserPassword, Username = "alice" };
+    htmlSettings.AddOrUpdateProfile(htmlProfile);
+    using var htmlConnection = new ConnectionManager(htmlSettings, htmlLogger);
+    var htmlConnect = htmlConnection.ConnectAsync(htmlProfile, "secret").GetAwaiter().GetResult();
+    Check("ConnectionManager reports a non-Emby endpoint distinctly",
+        !htmlConnect.Success && htmlConnect.Issue == AuthIssue.NotEmbyServer &&
+        htmlProfile.LastStatus == ConnectionStatus.NotEmbyServer && !htmlConnection.IsConnected,
+        htmlConnect.Error);
+    try { Directory.Delete(htmlDir, true); } catch { /* best effort */ }
+}
+
+Console.WriteLine();
+Console.WriteLine("== Emby Connect flow (local cloud + Emby protocol stubs) ==");
+using (var embyStub = new StubEmbyServer())
+using (var connectStub = new StubConnectServer(embyStub.Url))
+{
+    var connectLogDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests",
+        "connect-log-" + Guid.NewGuid().ToString("N"));
+    var connectLogger = new AppLogger(connectLogDir);
+    using var connectService = new EmbyConnectService(connectLogger, connectStub.BaseUrl, TimeSpan.FromSeconds(5));
+
+    var badConnect = connectService.SignInAsync("alice", "wrong-password").GetAwaiter().GetResult();
+    Check("Emby Connect rejects an invalid password",
+        !badConnect.Success && badConnect.Issue == AuthIssue.InvalidCredential, badConnect.Error);
+
+    var connectSignIn = connectService.SignInAsync("alice", "secret").GetAwaiter().GetResult();
+    Check("Emby Connect sign-in returns a cloud session",
+        connectSignIn.Success && connectSignIn.Session?.ConnectUserId == StubConnectServer.ConnectUserId &&
+        connectSignIn.Session.ConnectAccessToken == StubConnectServer.ConnectAccessToken, connectSignIn.Error);
+
+    var connectServers = connectService.GetServersAsync(connectSignIn.Session!).GetAwaiter().GetResult();
+    Check("Emby Connect returns the account's linked Emby servers",
+        connectServers.Success && connectServers.Servers.Count == 1 &&
+        connectServers.Servers[0].SystemId == StubEmbyServer.ServerId &&
+        connectServers.Servers[0].ExchangeToken == StubConnectServer.ExchangeKey &&
+        connectServers.Servers[0].RemoteAddress == embyStub.Url, connectServers.Error);
+
+    var connectUser = connectService.GetUserAsync(connectSignIn.Session!).GetAwaiter().GetResult();
+    Check("Emby Connect account profile validation succeeds",
+        connectUser.Success && connectUser.Session?.UserName == "alice", connectUser.Error);
+
+    using var exchangeApi = new EmbyApiClient(embyStub.Url, "test-device", connectLogger, 5);
+    var exchanged = exchangeApi.AuthenticateConnectExchangeAsync(
+        StubConnectServer.ConnectUserId, StubEmbyServer.ConnectExchangeToken).GetAwaiter().GetResult();
+    Check("Emby Connect exchange yields a local server access token",
+        exchanged.Success && exchanged.Token == StubEmbyServer.ValidToken &&
+        exchanged.UserId == StubEmbyServer.UserId && exchanged.ServerId == StubEmbyServer.ServerId,
+        exchanged.Error);
+
+    using var badExchangeApi = new EmbyApiClient(embyStub.Url, "test-device", connectLogger, 5);
+    var badExchange = badExchangeApi.AuthenticateConnectExchangeAsync(
+        StubConnectServer.ConnectUserId, "wrong-exchange-key").GetAwaiter().GetResult();
+    Check("An invalid Emby Connect exchange key is rejected",
+        !badExchange.Success && badExchange.Issue == AuthIssue.ServerNotLinked, badExchange.Error);
+
+    var connectDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests",
+        "connect-" + Guid.NewGuid().ToString("N"));
+    var connectSettings = new SettingsManager(connectLogger, connectDir);
+    using (var connection = new ConnectionManager(connectSettings, connectLogger, connectService))
+    {
+        var flow = connection.SignInToEmbyConnectAsync("alice", "secret", remember: true).GetAwaiter().GetResult();
+        Check("ConnectionManager signs in to Emby Connect and lists servers",
+            flow.Success && flow.Servers.Count == 1, flow.Error ?? flow.ServersError);
+
+        connection.ProbeConnectServersAsync(flow.Session!, flow.Servers).GetAwaiter().GetResult();
+        Check("Linked server reachability probe identifies the Emby server",
+            flow.Servers[0].IsReachable && flow.Servers[0].ConnectedAddress == embyStub.Url &&
+            flow.Servers[0].DetectedName == StubEmbyServer.ServerName,
+            flow.Servers[0].ProbeError);
+
+        var connected = connection.ConnectViaEmbyConnectAsync(flow.Session!, flow.Servers[0], remember: true)
+            .GetAwaiter().GetResult();
+        Check("Emby Connect exchange connects directly to the Emby server",
+            connected.Success && connection.IsConnected && connection.State == ConnectionStatus.Connected &&
+            connection.ServerId == StubEmbyServer.ServerId && connection.User?.Id == StubEmbyServer.UserId,
+            connected.Error);
+
+        var connectViews = connection.Api?.GetUserViewsAsync().GetAwaiter().GetResult();
+        Check("Media API calls go directly to the Emby server after Emby Connect login",
+            connectViews?.Items is { Count: 2 }, $"count={connectViews?.Items?.Count}");
+
+        Check("Connected profile records the Emby Connect linkage",
+            connection.Profile is { IsEmbyConnect: true } &&
+            connection.Profile.ConnectServerId == "connect-server-1" &&
+            connection.Profile.ConnectUserName == "alice");
+
+        connection.DisconnectAsync().GetAwaiter().GetResult();
+    }
+
+    var connectSettingsText = File.ReadAllText(Path.Combine(connectDir, "settings.json"));
+    Check("Emby Connect tokens are never written to settings.json",
+        !connectSettingsText.Contains(StubConnectServer.ConnectAccessToken) &&
+        !connectSettingsText.Contains(StubConnectServer.ExchangeKey) &&
+        !connectSettingsText.Contains(StubEmbyServer.ValidToken),
+        "settings.json contains a token");
+
+    Check("Emby Connect session is stored in the DPAPI secret store",
+        connectSettings.LoadConnectSession()?.ConnectUserId == StubConnectServer.ConnectUserId);
+
+    var connectProfile = connectSettings.Current.Profiles.FirstOrDefault();
+    var connectBundle = connectProfile is null ? null : connectSettings.LoadCredentials(connectProfile.Id);
+    Check("Profile credential bundle retains the Emby Connect linkage",
+        connectBundle is not null &&
+        connectBundle.ConnectExchangeToken == StubConnectServer.ExchangeKey &&
+        connectBundle.ConnectAccessToken == StubConnectServer.ConnectAccessToken &&
+        connectBundle.AccessToken == StubEmbyServer.ValidToken);
+
+    using (var restoreConnection = new ConnectionManager(connectSettings, connectLogger))
+    {
+        var restored = restoreConnection.RestoreAsync().GetAwaiter().GetResult();
+        Check("A saved Emby Connect profile restores after restart",
+            restored.Success && restoreConnection.IsConnected && restoreConnection.Profile?.IsEmbyConnect == true,
+            $"{restored.Error} | issue={restored.Issue} state={restoreConnection.State} flag={restoreConnection.Profile?.IsEmbyConnect} connected={restoreConnection.IsConnected}");
+        restoreConnection.DisconnectAsync().GetAwaiter().GetResult();
+    }
+
+    if (connectProfile is not null && connectBundle is not null)
+    {
+        connectBundle.AccessToken = "revoked-local-token";
+        connectSettings.SaveCredentials(connectBundle);
+        connectSettings.SetActiveProfile(connectProfile.Id);
+    }
+    using (var reexchangeConnection = new ConnectionManager(connectSettings, connectLogger))
+    {
+        var restored = reexchangeConnection.RestoreAsync().GetAwaiter().GetResult();
+        Check("An expired local token is re-exchanged through Emby Connect",
+            restored.Success && reexchangeConnection.IsConnected &&
+            reexchangeConnection.Api?.Token == StubEmbyServer.ValidToken, restored.Error);
+        reexchangeConnection.DisconnectAsync().GetAwaiter().GetResult();
+    }
+    try { Directory.Delete(connectDir, true); Directory.Delete(connectLogDir, true); } catch { /* best effort */ }
+}
+
+Console.WriteLine();
+Console.WriteLine("== Home sections / Next Up / Latest (Emby protocol stub) ==");
+using (var sectionStub = new StubEmbyServer())
+{
+    var sectionLogger = new AppLogger(Path.Combine(Path.GetTempPath(), "emby-launcher-tests",
+        "sections-" + Guid.NewGuid().ToString("N")));
+    using var sectionApi = new EmbyApiClient(sectionStub.Url, "test-device", sectionLogger, 5);
+    var sectionLogin = sectionApi.AuthenticatePasswordAsync(StubEmbyServer.Username, StubEmbyServer.Password)
+        .GetAwaiter().GetResult();
+    Check("Authenticated session for home-section checks", sectionLogin.Success, sectionLogin.Error);
+
+    var sections = sectionApi.GetHomeSectionsAsync().GetAwaiter().GetResult();
+    Check("Server home sections load through the official client",
+        sections is { Count: >= 2 } && sections.Any(s => s.Id == "sec-resume"), $"count={sections?.Count}");
+
+    var resumeSection = sectionApi.GetHomeSectionItemsAsync("sec-resume", 5).GetAwaiter().GetResult();
+    Check("Home section items load for a server section",
+        resumeSection?.Items is { Count: > 0 } && resumeSection.Items[0].Name == "Stub Movie",
+        $"count={resumeSection?.Items?.Count}");
+
+    var nextUp = sectionApi.GetNextUpAsync(5).GetAwaiter().GetResult();
+    Check("Next Up loads through the official client",
+        nextUp?.Items is { Count: > 0 } && nextUp.Items[0].Name == "Pilot", $"count={nextUp?.Items?.Count}");
+
+    var latest = sectionApi.GetLatestItemsAsync(5).GetAwaiter().GetResult();
+    Check("Latest items load through Users/{userId}/Items/Latest",
+        latest?.Items is { Count: > 0 } && latest.Items[0].Name == "Stub Movie", $"count={latest?.Items?.Count}");
+}
+
+Console.WriteLine();
+Console.WriteLine("== Connection manager hardening (Emby protocol stub) ==");
+using (var hardeningStub = new StubEmbyServer())
+{
+    var hardDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests",
+        "hardening-" + Guid.NewGuid().ToString("N"));
+    var hardLogger = new AppLogger(hardDir);
+    var hardSettings = new SettingsManager(hardLogger, hardDir);
+    var hardProfile = new ServerProfile
+    {
+        Name = "Hardening", Url = hardeningStub.Url, AuthMethod = AuthMethod.AccessToken,
+        UserId = StubEmbyServer.UserId
+    };
+    hardSettings.AddOrUpdateProfile(hardProfile);
+    hardSettings.SaveCredentials(new CredentialBundle { ProfileId = hardProfile.Id, AccessToken = StubEmbyServer.ValidToken });
+
+    using var hardConnection = new ConnectionManager(hardSettings, hardLogger);
+    var restored = hardConnection.RestoreAsync().GetAwaiter().GetResult();
+    Check("Stub profile connects through server preflight and token auth",
+        restored.Success && hardConnection.IsConnected, restored.Error);
+
+    var dupWrong = hardConnection.ConnectAsync(hardProfile, "wrong-token").GetAwaiter().GetResult();
+    Check("Duplicate connect with an invalid secret is rejected",
+        !dupWrong.Success && dupWrong.Issue == AuthIssue.InvalidCredential, dupWrong.Error);
+
+    var dupRight = hardConnection.ConnectAsync(hardProfile, StubEmbyServer.ValidToken).GetAwaiter().GetResult();
+    Check("Duplicate connect with the valid secret reuses the session",
+        dupRight.Success && hardConnection.IsConnected,
+        $"{dupRight.Error} | issue={dupRight.Issue} state={hardConnection.State} connected={hardConnection.IsConnected} tokenMatch={hardConnection.Api?.Token == StubEmbyServer.ValidToken}");
+
+    var cancelledCts = new CancellationTokenSource();
+    cancelledCts.Cancel();
+    var wasCancelled = false;
+    try
+    {
+        hardConnection.ConnectAsync(hardProfile, StubEmbyServer.ValidToken, cancelledCts.Token)
+            .GetAwaiter().GetResult();
+    }
+    catch (OperationCanceledException) { wasCancelled = true; }
+    Check("A cancelled connection attempt stops promptly", wasCancelled);
+
+    hardConnection.DisconnectAsync().GetAwaiter().GetResult();
+    try { Directory.Delete(hardDir, true); } catch { /* best effort */ }
+}
+
+Console.WriteLine();
 Console.WriteLine("== Profile persistence & isolation ==");
 var profileDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "profiles-" + Guid.NewGuid().ToString("N"));
 var profileLogger = new AppLogger(profileDir);
@@ -853,11 +1158,44 @@ try
                                               ShortcutService.TryParseGesture("Alt+Left", out _) &&
                                               !ShortcutService.TryParseGesture("not+a+key", out _));
 
+    var setupVm = smokeMain.Setup;
+    setupVm.Host = "192.168.0.104";
+    setupVm.Port = "8096";
+    setupVm.UseHttps = false;
+    setupVm.BasePath = string.Empty;
+    Check("Setup view model resolves bare host and port",
+        setupVm.EffectiveUrl == "http://192.168.0.104:8096", setupVm.EffectiveUrl);
+    setupVm.Host = "192.168.0.104:8096";
+    setupVm.Port = "9999";
+    Check("Setup view model respects an explicit port in the host field",
+        setupVm.EffectiveUrl == "http://192.168.0.104:8096", setupVm.EffectiveUrl);
+    Check("Setup view model exposes the Emby Connect and manual sign-in modes",
+        setupVm.IsEmbyConnectMode != setupVm.IsManualMode);
+
     try { Directory.Delete(smokeDir, true); } catch { /* best effort */ }
 }
 catch (Exception ex)
 {
     Check("WPF views can be created", false, ex.Message);
+}
+
+// Opt-in live Emby Connect endpoint probe with deliberately invalid
+// credentials. It verifies request shape/endpoint reachability only; a real
+// account sign-in is never automated.
+if (Environment.GetEnvironmentVariable("EMBY_TEST_LIVE_CONNECT") == "1")
+{
+    Console.WriteLine();
+    Console.WriteLine("== Live Emby Connect endpoint (invalid-credential probe) ==");
+    var connectProbeLogger = new AppLogger(Path.Combine(Path.GetTempPath(), "emby-launcher-tests",
+        "live-connect-" + Guid.NewGuid().ToString("N")));
+    using var liveConnect = new EmbyConnectService(connectProbeLogger, timeout: TimeSpan.FromSeconds(15));
+    var invalid = liveConnect.SignInAsync("emby-launcher-invalid-" + Guid.NewGuid().ToString("N"),
+        "not-a-real-password").GetAwaiter().GetResult();
+    Check("Live Emby Connect endpoint is reachable and rejects invalid credentials",
+        !invalid.Success && invalid.Issue is AuthIssue.InvalidCredential or AuthIssue.Forbidden or AuthIssue.HttpError,
+        $"issue={invalid.Issue} error={invalid.Error}");
+    if (!invalid.Success && invalid.Issue != AuthIssue.InvalidCredential)
+        Console.WriteLine("      note: unexpected cloud status: " + invalid.Error);
 }
 
 // Opt-in real internal-player verification: play a live Emby audio stream in
@@ -968,6 +1306,7 @@ internal sealed class StubEmbyServer : IDisposable
     public const string ValidApiKey = "valid-api-key";
     public const string ServerOnlyApiKey = "server-only-key";
     public const string ValidToken = "token-123";
+    public const string ConnectExchangeToken = "connect-exchange-token";
 
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
@@ -1079,6 +1418,12 @@ internal sealed class StubEmbyServer : IDisposable
 
     private (int Status, string Json) Route(string method, string path, string? token, string body)
     {
+        // The stub does not implement a WebSocket upgrade; answer with a
+        // non-401 error so the client sees a transport failure (and retries)
+        // rather than a session revocation.
+        if (path.Equals("/embywebsocket", StringComparison.OrdinalIgnoreCase))
+            return (400, "{}");
+
         if (path.Equals("/System/Info/Public", StringComparison.OrdinalIgnoreCase))
             return (200, "{\"ServerName\":\"" + ServerName + "\",\"Version\":\"4.8.0.0\",\"Id\":\"" + ServerId +
                         "\",\"LocalAddresses\":[\"127.0.0.1\"]}");
@@ -1093,6 +1438,13 @@ internal sealed class StubEmbyServer : IDisposable
                         "\",\"DeviceId\":\"test-device\"}}")
                 : (401, "{}");
 
+        // Server-side Emby Connect exchange (GET /Connect/Exchange): the
+        // exchange key from Emby Connect is sent as X-Emby-Token.
+        if (path.Equals("/Connect/Exchange", StringComparison.OrdinalIgnoreCase))
+            return token == ConnectExchangeToken
+                ? (200, "{\"LocalUserId\":\"" + UserId + "\",\"AccessToken\":\"" + ValidToken + "\"}")
+                : (401, "{}");
+
         var authorized = token is ValidApiKey or ServerOnlyApiKey or ValidToken;
         if (!authorized) return (401, "{}");
 
@@ -1104,6 +1456,34 @@ internal sealed class StubEmbyServer : IDisposable
             return token == ServerOnlyApiKey
                 ? (403, "{}")
                 : (200, "{\"Items\":[" + UserJson + "],\"TotalRecordCount\":1}");
+
+        if (path.Equals($"/Users/{UserId}/HomeSections", StringComparison.OrdinalIgnoreCase))
+            return (200, """
+                [
+                  {"Id":"sec-resume","Name":"Continue Watching","SectionType":"resume"},
+                  {"Id":"sec-libs","Name":"My Libraries","SectionType":"librarytiles","ScrollDirection":"Horizontal"}
+                ]
+                """);
+
+        if (path.Equals($"/Users/{UserId}/Sections/sec-resume/Items", StringComparison.OrdinalIgnoreCase))
+            return (200, """
+                {"Items":[{"Id":"item-1","Name":"Stub Movie","Type":"Movie","ProductionYear":2024,"MediaType":"Video"}],"TotalRecordCount":1}
+                """);
+
+        if (path.Equals($"/Users/{UserId}/Sections/sec-libs/Items", StringComparison.OrdinalIgnoreCase))
+            return (200, """
+                {"Items":[{"Id":"lib-1","Name":"Movies","Type":"CollectionFolder","IsFolder":true,"CollectionType":"movies"}],"TotalRecordCount":1}
+                """);
+
+        if (path.Equals("/Shows/NextUp", StringComparison.OrdinalIgnoreCase))
+            return (200, """
+                {"Items":[{"Id":"ep-1","Name":"Pilot","Type":"Episode","SeriesName":"Stub Show"}],"TotalRecordCount":1}
+                """);
+
+        if (path.Equals($"/Users/{UserId}/Items/Latest", StringComparison.OrdinalIgnoreCase))
+            return (200, """
+                [{"Id":"item-1","Name":"Stub Movie","Type":"Movie","ProductionYear":2024,"MediaType":"Video"}]
+                """);
 
         if (path.Equals("/Users/Public", StringComparison.OrdinalIgnoreCase))
             return token == ServerOnlyApiKey
@@ -1134,5 +1514,213 @@ internal sealed class StubEmbyServer : IDisposable
         try { _listener.Stop(); } catch { /* ignore */ }
         try { _acceptLoop.Wait(TimeSpan.FromSeconds(2)); } catch { /* ignore */ }
         _cts.Dispose();
+    }
+}
+
+/// <summary>
+/// Minimal HTTP server used by the non-Emby and Emby Connect cloud stubs.
+/// It is a protocol stub for automated tests only, never a real service.
+/// </summary>
+internal sealed class StubHttpServer : IDisposable
+{
+    private readonly TcpListener _listener;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task _acceptLoop;
+    private readonly Func<string, string, string, Dictionary<string, string>, string, (int Status, string ContentType, string Body)> _handler;
+    private readonly object _sync = new();
+    private readonly List<(string Method, string Path, string Body, Dictionary<string, string> Headers)> _requests = new();
+
+    public StubHttpServer(Func<string, string, string, Dictionary<string, string>, string, (int Status, string ContentType, string Body)> handler)
+    {
+        _handler = handler;
+        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener.Start();
+        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
+    }
+
+    public int Port { get; }
+    public string Url => $"http://127.0.0.1:{Port}";
+    public int RequestCount { get { lock (_sync) return _requests.Count; } }
+    public IReadOnlyList<(string Method, string Path, string Body, Dictionary<string, string> Headers)> Requests
+    {
+        get { lock (_sync) return _requests.ToList(); }
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            TcpClient client;
+            try { client = await _listener.AcceptTcpClientAsync(ct); }
+            catch { break; }
+            _ = Task.Run(() => HandleAsync(client, ct), ct);
+        }
+    }
+
+    private async Task HandleAsync(TcpClient client, CancellationToken ct)
+    {
+        using (client)
+        using (var stream = client.GetStream())
+        {
+            var received = new List<byte>();
+            var buffer = new byte[8192];
+            var headerEnd = -1;
+            while (headerEnd < 0)
+            {
+                var read = await stream.ReadAsync(buffer, ct);
+                if (read <= 0) return;
+                for (var i = 0; i < read; i++) received.Add(buffer[i]);
+                headerEnd = IndexOfHeaderEnd(received);
+            }
+
+            var headerText = Encoding.ASCII.GetString(received.Take(headerEnd).ToArray());
+            var lines = headerText.Split("\r\n");
+            var requestLine = lines[0].Split(' ');
+            var method = requestLine[0];
+            var rawTarget = requestLine.Length > 1 ? requestLine[1] : "/";
+            var queryIndex = rawTarget.IndexOf('?');
+            var path = queryIndex >= 0 ? rawTarget[..queryIndex] : rawTarget;
+            var query = queryIndex >= 0 ? rawTarget[(queryIndex + 1)..] : string.Empty;
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var line in lines.Skip(1))
+            {
+                var parts = line.Split(':', 2);
+                if (parts.Length == 2) headers[parts[0].Trim().ToLowerInvariant()] = parts[1].Trim();
+            }
+
+            var contentLength = headers.TryGetValue("content-length", out var lengthText) &&
+                                int.TryParse(lengthText, out var parsed) ? parsed : 0;
+            var body = received.Skip(headerEnd + 4).ToList();
+            while (body.Count < contentLength)
+            {
+                var read = await stream.ReadAsync(buffer, ct);
+                if (read <= 0) break;
+                for (var i = 0; i < read; i++) body.Add(buffer[i]);
+            }
+            var bodyText = Encoding.UTF8.GetString(body.Take(contentLength).ToArray());
+
+            lock (_sync) _requests.Add((method, path, bodyText, headers));
+            var (status, contentType, responseBody) = _handler(method, path, query, headers, bodyText);
+            var payload = Encoding.UTF8.GetBytes(responseBody);
+            var reason = status switch
+            {
+                200 => "OK",
+                400 => "Bad Request",
+                401 => "Unauthorized",
+                403 => "Forbidden",
+                404 => "Not Found",
+                _ => "Error"
+            };
+            var head = $"HTTP/1.1 {status} {reason}\r\nContent-Type: {contentType}\r\n" +
+                       $"Content-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct);
+            await stream.WriteAsync(payload, ct);
+            await stream.FlushAsync(ct);
+        }
+    }
+
+    private static int IndexOfHeaderEnd(List<byte> data)
+    {
+        for (var i = 3; i < data.Count; i++)
+            if (data[i - 3] == '\r' && data[i - 2] == '\n' && data[i - 1] == '\r' && data[i] == '\n')
+                return i - 3;
+        return -1;
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        try { _listener.Stop(); } catch { /* ignore */ }
+        try { _acceptLoop.Wait(TimeSpan.FromSeconds(2)); } catch { /* ignore */ }
+        _cts.Dispose();
+    }
+}
+
+/// <summary>Reachable HTTP server that is deliberately not an Emby Server.</summary>
+internal sealed class StubHtmlServer : IDisposable
+{
+    private readonly StubHttpServer _server;
+
+    public StubHtmlServer()
+    {
+        _server = new StubHttpServer((_, _, _, _, _) =>
+            (200, "text/html; charset=utf-8", "<!doctype html><html><head><title>Other service</title></head><body>Hello</body></html>"));
+    }
+
+    public string Url => _server.Url;
+    public int RequestCount => _server.RequestCount;
+    public IReadOnlyList<(string Method, string Path, string Body, Dictionary<string, string> Headers)> Requests => _server.Requests;
+    public void Dispose() => _server.Dispose();
+}
+
+/// <summary>
+/// Loopback protocol stub for connect.emby.media/service/*. It verifies the
+/// documented request shapes (form fields, headers) but is not the real cloud.
+/// </summary>
+internal sealed class StubConnectServer : IDisposable
+{
+    public const string ConnectUserId = "connect-user-1";
+    public const string ConnectAccessToken = "connect-token-1";
+    public const string ExchangeKey = "connect-exchange-token";
+    public const string Username = "alice";
+    public const string Password = "secret";
+
+    private readonly StubHttpServer _server;
+
+    public StubConnectServer(string embyBaseUrl)
+    {
+        _server = new StubHttpServer((method, path, query, headers, body) =>
+        {
+            if (!headers.TryGetValue("x-application", out var app) ||
+                !app.StartsWith("Emby External Launcher/", StringComparison.OrdinalIgnoreCase))
+                return (400, "application/json", "{\"error\":\"missing X-Application\"}");
+
+            if (method == "POST" && path.Equals("/service/user/authenticate", StringComparison.OrdinalIgnoreCase))
+            {
+                var form = ParseForm(body);
+                var ok = form.TryGetValue("nameOrEmail", out var user) && user == Username &&
+                         form.TryGetValue("rawpw", out var pw) && pw == Password;
+                return ok
+                    ? (200, "application/json",
+                        "{\"AccessToken\":\"" + ConnectAccessToken + "\",\"User\":{\"Id\":\"" + ConnectUserId +
+                        "\",\"Name\":\"alice\",\"DisplayName\":\"Alice\",\"Email\":\"alice@example.com\"}}")
+                    : (401, "application/json", "{}");
+            }
+
+            var tokenOk = headers.TryGetValue("x-connect-usertoken", out var token) && token == ConnectAccessToken;
+            if (method == "GET" && path.Equals("/service/user", StringComparison.OrdinalIgnoreCase))
+                return tokenOk
+                    ? (200, "application/json",
+                        "{\"Id\":\"" + ConnectUserId + "\",\"Name\":\"alice\",\"Email\":\"alice@example.com\"}")
+                    : (401, "application/json", "{}");
+
+            if (method == "GET" && path.Equals("/service/servers", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!tokenOk) return (401, "application/json", "{}");
+                return (200, "application/json",
+                    "[{\"Id\":\"connect-server-1\",\"SystemId\":\"" + StubEmbyServer.ServerId +
+                    "\",\"Name\":\"Stub Emby\",\"AccessKey\":\"" + ExchangeKey + "\",\"Url\":\"" + embyBaseUrl +
+                    "\",\"LocalAddress\":\"" + embyBaseUrl + "\"}]");
+            }
+
+            return (404, "application/json", "{}");
+        });
+    }
+
+    public string BaseUrl => _server.Url + "/service/";
+    public void Dispose() => _server.Dispose();
+
+    private static Dictionary<string, string> ParseForm(string body)
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in body.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = pair.Split('=', 2);
+            var key = Uri.UnescapeDataString(parts[0].Replace('+', ' '));
+            var value = parts.Length > 1 ? Uri.UnescapeDataString(parts[1].Replace('+', ' ')) : string.Empty;
+            values[key] = value;
+        }
+        return values;
     }
 }

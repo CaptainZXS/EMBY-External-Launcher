@@ -38,7 +38,13 @@ public enum ConnectionStatus
     AuthenticationRequired,
     InvalidCredentials,
     ServerUnreachable,
-    ConnectionError
+    ConnectionError,
+    /// <summary>The address answered, but it did not identify as an Emby Server.</summary>
+    NotEmbyServer,
+    /// <summary>The HTTPS/TLS handshake or certificate validation failed.</summary>
+    TlsError,
+    /// <summary>The server refused the credential/user (403).</summary>
+    NotAuthorized
 }
 
 public sealed class ServerProfile
@@ -59,6 +65,14 @@ public sealed class ServerProfile
     public string? ServerName { get; set; }
     public string? ServerVersion { get; set; }
     public int? LibraryCount { get; set; }
+
+    // ---- Emby Connect linkage (non-secret identifiers/addresses) ----
+    public bool IsEmbyConnect { get; set; }
+    public string? ConnectServerId { get; set; }
+    public string? ConnectUserId { get; set; }
+    public string? ConnectUserName { get; set; }
+    public string? LocalAddress { get; set; }
+    public string? RemoteAddress { get; set; }
 
     // ---- connection state / preferences ----
     public string DeviceId { get; set; } = "E2EL-" + Environment.MachineName;
@@ -252,4 +266,11 @@ public sealed class CredentialBundle
     public string? ApiKey { get; set; }
     public string? Password { get; set; }
     public string? AccessToken { get; set; }
+
+    // ---- Emby Connect linkage (secrets; stored only in the DPAPI bundle) ----
+    public string? ConnectAccessToken { get; set; }
+    public string? ConnectUserId { get; set; }
+    public string? ConnectExchangeToken { get; set; }
+    public string? ConnectServerId { get; set; }
+    public string? ConnectUserName { get; set; }
 }

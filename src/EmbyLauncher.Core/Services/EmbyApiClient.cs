@@ -29,6 +29,9 @@ public sealed class ConnectionTestResult
     public PublicSystemInfo? Info { get; set; }
     public string? Error { get; set; }
     public long DurationMs { get; set; }
+    /// <summary>True only when the endpoint answered as an Emby Server (System/Info/Public with an identity).</summary>
+    public bool IsEmby { get; set; }
+    public AuthIssue Issue { get; set; }
 }
 
 public sealed class AuthResult
@@ -81,10 +84,19 @@ public sealed class EmbyApiClient : IDisposable
     private PlaystateServiceApi _playstateApi = null!;
     private SessionsServiceApi _sessionsApi = null!;
     private ImageServiceApi _imageApi = null!;
+    private ContentServiceApi _contentApi = null!;
+    private TvShowsServiceApi _tvShowsApi = null!;
+    private ConnectServiceApi _connectApi = null!;
 
     private string? _token;
     private string? _userId;
     private string? _sessionId;
+
+    // Public server probe cache: one System/Info/Public request per client
+    // instance within a short window, so preflight checks in the connection
+    // manager and the auth methods do not duplicate traffic.
+    private ConnectionTestResult? _lastProbe;
+    private DateTime _lastProbeUtc = DateTime.MinValue;
 
     public event EventHandler<string>? Unauthorized;
 
@@ -119,58 +131,11 @@ public sealed class EmbyApiClient : IDisposable
 
     // ------------------------------------------------------------ identity
 
-    public static string NormalizeUrl(string url)
-    {
-        var trimmed = url?.Trim().TrimEnd('/') ?? string.Empty;
-        if (!trimmed.Contains("://")) trimmed = "http://" + trimmed;
-        return trimmed;
-    }
+    public static string NormalizeUrl(string url) => ServerAddress.Normalize(url);
 
     /// <summary>Validate user-supplied server URL before any credential is sent.</summary>
-    public static bool TryValidateUrl(string input, out string normalized, out string error)
-    {
-        normalized = string.Empty;
-        error = string.Empty;
-        if (string.IsNullOrWhiteSpace(input))
-        {
-            error = "Server address is required.";
-            return false;
-        }
-
-        var candidate = NormalizeUrl(input);
-        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
-        {
-            error = "The server address is not a valid URL.";
-            return false;
-        }
-
-        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-        {
-            error = "Only http:// and https:// server addresses are supported.";
-            return false;
-        }
-
-        if (string.IsNullOrWhiteSpace(uri.Host))
-        {
-            error = "A hostname or IP address is required.";
-            return false;
-        }
-
-        if (!string.IsNullOrWhiteSpace(uri.UserInfo))
-        {
-            error = "Do not include credentials in the server URL.";
-            return false;
-        }
-
-        if (uri.Port < 1 || uri.Port > 65535)
-        {
-            error = "The port number is outside the valid range.";
-            return false;
-        }
-
-        normalized = candidate;
-        return true;
-    }
+    public static bool TryValidateUrl(string input, out string normalized, out string error) =>
+        ServerAddress.TryValidate(input, out normalized, out error);
 
     private static string Sanitize(string value) =>
         value.Replace("\"", string.Empty).Replace(",", " ").Replace("\r", " ").Replace("\n", " ");
@@ -202,23 +167,106 @@ public sealed class EmbyApiClient : IDisposable
         _playstateApi = new PlaystateServiceApi(_client);
         _sessionsApi = new SessionsServiceApi(_client);
         _imageApi = new ImageServiceApi(_client);
+        _contentApi = new ContentServiceApi(_client);
+        _tvShowsApi = new TvShowsServiceApi(_client);
+        _connectApi = new ConnectServiceApi(_client);
     }
 
     // -------------------------------------------------------- connection/auth
 
+    /// <summary>True only for a genuine Emby public system info payload.</summary>
+    public static bool IsEmbyPublicInfo(PublicSystemInfo? info) =>
+        info is not null &&
+        !string.IsNullOrWhiteSpace(info.Id) &&
+        !string.IsNullOrWhiteSpace(info.ServerName);
+
+    /// <summary>
+    /// Probes GET System/Info/Public and verifies the endpoint really is an
+    /// Emby Server. Sends no credential. This is the preflight used before
+    /// any login credential is transmitted.
+    /// </summary>
     public async Task<ConnectionTestResult> TestConnectionAsync(CancellationToken ct = default)
     {
+        if (_lastProbe is not null && DateTime.UtcNow - _lastProbeUtc < TimeSpan.FromSeconds(30))
+            return _lastProbe;
+
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var result = new ConnectionTestResult { Url = _baseUrl };
         try
         {
-            result.Info = await ExecuteAsync(() => _systemApi.GetSystemInfoPublic(), ct).ConfigureAwait(false);
-            result.Success = result.Info is not null;
-            _logger.Info("Connection", $"Test OK: {result.Info?.ServerName} {result.Info?.Version}");
+            ct.ThrowIfCancellationRequested();
+            var response = await _systemApi.GetSystemInfoPublic().ConfigureAwait(false);
+            if (response.IsSuccessful)
+            {
+                if (IsEmbyPublicInfo(response.Data))
+                {
+                    result.Info = response.Data;
+                    result.IsEmby = true;
+                    result.Success = true;
+                    result.Issue = AuthIssue.None;
+                    _logger.Info("Connection", $"Test OK: {response.Data!.ServerName} {response.Data.Version}");
+                }
+                else
+                {
+                    result.Issue = AuthIssue.NotEmbyServer;
+                    result.Error = "The address responded, but it does not identify as an Emby Server. Check the address, port, base path and that the device is running Emby.";
+                    _logger.Warning("Connection", $"Test failed for {_baseUrl}: response is not Emby public system info.");
+                }
+            }
+            else
+            {
+                var status = (int)response.StatusCode;
+                if (status == 0)
+                {
+                    if (response.ErrorException is not null)
+                    {
+                        result.Issue = Classify(response.ErrorException);
+                        result.Error = FriendlyError(response.ErrorException);
+                    }
+                    else
+                    {
+                        result.Issue = AuthIssue.ServerUnreachable;
+                        result.Error = "Cannot reach the server. Check the address, port and firewall.";
+                    }
+                }
+                else if (status == 404)
+                {
+                    result.Issue = AuthIssue.NotEmbyServer;
+                    result.Error = "The address responded with HTTP 404, but no Emby Server API was found there. Check the address, port and base path.";
+                }
+                else if (status is 401 or 403)
+                {
+                    result.Issue = status == 403 ? AuthIssue.Forbidden : AuthIssue.WrongAddress;
+                    result.Error = $"The server answered the Emby public info request with HTTP {status}. Check the address and base path.";
+                }
+                else if (status >= 500)
+                {
+                    result.Issue = AuthIssue.HttpError;
+                    result.Error = $"The server returned HTTP {status}. The server may be starting or unhealthy.";
+                }
+                else
+                {
+                    result.Issue = AuthIssue.NotEmbyServer;
+                    result.Error = $"The address responded with HTTP {status}, but it does not identify as an Emby Server.";
+                }
+                _logger.Warning("Connection", $"Test failed for {_baseUrl}: {result.Error}");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
+            result.Issue = Classify(ex);
             result.Error = FriendlyError(ex);
+            if (result.Issue == AuthIssue.NetworkError)
+            {
+                // A malformed 200 response from an unrelated HTTP server is a
+                // deserialization failure, not an Emby server.
+                result.Issue = AuthIssue.NotEmbyServer;
+                result.Error = "The address responded, but it does not identify as an Emby Server.";
+            }
             _logger.Warning("Connection", $"Test failed for {_baseUrl}: {result.Error}");
         }
         finally
@@ -226,7 +274,25 @@ public sealed class EmbyApiClient : IDisposable
             sw.Stop();
             result.DurationMs = sw.ElapsedMilliseconds;
         }
+
+        if (result.Success)
+        {
+            _lastProbe = result;
+            _lastProbeUtc = DateTime.UtcNow;
+        }
         return result;
+    }
+
+    private async Task<AuthResult?> PreflightAsync(CancellationToken ct)
+    {
+        var probe = await TestConnectionAsync(ct).ConfigureAwait(false);
+        if (probe.Success) return null;
+        return new AuthResult
+        {
+            Success = false,
+            Issue = probe.Issue == AuthIssue.None ? AuthIssue.NotEmbyServer : probe.Issue,
+            Error = probe.Error ?? "The server could not be identified as an Emby Server."
+        };
     }
 
     public async Task<AuthResult> AuthenticatePasswordAsync(string username, string password,
@@ -239,6 +305,17 @@ public sealed class EmbyApiClient : IDisposable
             // returns both the access token and the authenticated user, so the
             // user identity never has to be guessed from the user list.
             ReplaceClient(new AnonymousAuthenticator());
+
+            // Never transmit a password to an endpoint that has not first
+            // identified itself as an Emby Server. The preflight uses the
+            // anonymous client (no credentials in the request).
+            var preflight = await PreflightAsync(ct).ConfigureAwait(false);
+            if (preflight is not null)
+            {
+                _logger.Warning("Auth", $"Login not attempted: {preflight.Error}");
+                return preflight;
+            }
+
             var login = await ExecuteAsync(
                 () => _userApi.PostUsersAuthenticatebyname(
                     new AuthenticateUserByName { Username = username, Pw = password },
@@ -286,6 +363,9 @@ public sealed class EmbyApiClient : IDisposable
         var result = new AuthResult();
         try
         {
+            ReplaceClient(new AnonymousAuthenticator());
+            var preflight = await PreflightAsync(ct).ConfigureAwait(false);
+            if (preflight is not null) return preflight;
             ReplaceClient(new EmbyApiKeyAuthenticator(apiKey));
             _token = apiKey;
 
@@ -333,6 +413,9 @@ public sealed class EmbyApiClient : IDisposable
         var result = new AuthResult();
         try
         {
+            ReplaceClient(new AnonymousAuthenticator());
+            var preflight = await PreflightAsync(ct).ConfigureAwait(false);
+            if (preflight is not null) return preflight;
             ReplaceClient(new EmbyKnownTokenAuthenticator(AuthInfo(userId), accessToken));
             _token = accessToken;
 
@@ -372,6 +455,100 @@ public sealed class EmbyApiClient : IDisposable
             _token = null;
             _userId = null;
             _logger.Warning("Auth", $"Token restoration failed: {result.Error}");
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Authenticates against a specific Emby Server using an Emby Connect
+    /// account and an exchange key obtained from connect.emby.media.
+    ///
+    /// Verified reference flow (connectionmanager.js
+    /// <c>addAuthenticationInfoFromConnect</c>): the server's
+    /// <c>GET /Connect/Exchange</c> endpoint is called with the Connect user id
+    /// and the server ExchangeToken in the Emby token header; the reply carries
+    /// <c>LocalUserId</c> and a local <c>AccessToken</c> that is then used for
+    /// all direct server traffic. Connect credentials are never accepted by
+    /// ordinary server endpoints and are never reused for media requests.
+    /// </summary>
+    public async Task<AuthResult> AuthenticateConnectExchangeAsync(string connectUserId, string exchangeToken,
+        string? userIdHint = null, CancellationToken ct = default)
+    {
+        var result = new AuthResult();
+        if (string.IsNullOrWhiteSpace(connectUserId) || string.IsNullOrWhiteSpace(exchangeToken))
+        {
+            result.Issue = AuthIssue.MissingCredential;
+            result.Error = "The Emby Connect session has no exchange key for this server. Sign in again.";
+            return result;
+        }
+
+        try
+        {
+            ReplaceClient(new AnonymousAuthenticator());
+            var preflight = await PreflightAsync(ct).ConfigureAwait(false);
+            if (preflight is not null) return preflight;
+
+            ReplaceClient(new ExchangeTokenAuthenticator(exchangeToken, ClientName, DeviceName, _deviceId,
+                ClientVersion));
+            var exchange = await ExecuteAsync(() => _connectApi.GetConnectExchange(connectUserId), ct)
+                .ConfigureAwait(false);
+
+            if (exchange is null || string.IsNullOrWhiteSpace(exchange.AccessToken) ||
+                string.IsNullOrWhiteSpace(exchange.LocalUserId))
+            {
+                result.Issue = AuthIssue.ServerNotLinked;
+                result.Error = "This Emby Server did not accept the Emby Connect sign-in. The account may not be linked to this server, or the exchange key has expired.";
+                _logger.Warning("Auth", "Connect exchange returned no local access token.");
+                return result;
+            }
+
+            _token = exchange.AccessToken;
+            _userId = exchange.LocalUserId;
+            ReplaceClient(new EmbyKnownTokenAuthenticator(AuthInfo(_userId), _token));
+            CredentialKind = EmbyCredentialKind.UserAccessToken;
+
+            result.SystemInfo = await GetSystemInfoAsync(ct).ConfigureAwait(false);
+            if (result.SystemInfo is null)
+            {
+                result.Error = "The server returned an empty system information response.";
+                result.Issue = AuthIssue.InvalidResponse;
+                return result;
+            }
+
+            UserDto? user = null;
+            try
+            {
+                user = await ExecuteAsync(() => _userApi.GetUsersById(_userId!), ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not UnauthorizedException and not OperationCanceledException)
+            {
+                _logger.Debug("Auth", $"Connect exchange user lookup failed: {ex.Message}");
+            }
+            user ??= await ResolveUserAsync(null, _userId, null, ct).ConfigureAwait(false);
+
+            result.User = user;
+            result.UserId = _userId;
+            result.Token = _token;
+            result.ServerId = result.SystemInfo.Id ?? user?.ServerId;
+            result.Success = true;
+            _logger.Info("Auth", $"Emby Connect exchange succeeded; signed in as '{user?.Name ?? _userId}'.");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            result.Issue = Classify(ex);
+            result.Error = FriendlyError(ex);
+            if (result.Issue == AuthIssue.InvalidCredential)
+            {
+                result.Issue = AuthIssue.ServerNotLinked;
+                result.Error = "This Emby Server rejected the Emby Connect exchange key. Sign in to Emby Connect again or link the account to this server.";
+            }
+            _token = null;
+            _userId = null;
+            _logger.Warning("Auth", $"Emby Connect exchange failed: {result.Error}");
         }
         return result;
     }
@@ -675,17 +852,88 @@ public sealed class EmbyApiClient : IDisposable
             Filters = "IsNotFolder"
         }, ct);
 
-    /// <summary>Recently added media (same server ordering as the Emby web UI).</summary>
-    public Task<QueryResultBaseItemDto?> GetLatestItemsAsync(int limit = 20, CancellationToken ct = default) =>
-        GetItemsAsync(new ItemQuery
-        {
-            Recursive = true,
-            SortBy = "DateCreated",
-            SortOrder = "Descending",
-            Limit = limit,
-            ExcludeItemTypes = "Folder,CollectionFolder,Season,Series,Person,Studio,Genre,MusicArtist,MusicGenre,Book,PhotoAlbum",
-            MediaTypes = "Video,Audio"
-        }, ct);
+    /// <summary>
+    /// Recently added media through the documented endpoint
+    /// <c>GET Users/{userId}/Items/Latest</c> (official
+    /// <c>GetUsersByUseridItemsLatest</c>), same ordering as the Emby web UI.
+    /// </summary>
+    public async Task<QueryResultBaseItemDto?> GetLatestItemsAsync(int limit = 20, CancellationToken ct = default)
+    {
+        var items = await GetLatestItemsViaLatestAsync(limit, ct).ConfigureAwait(false);
+        if (items is null) return null;
+        return new QueryResultBaseItemDto { Items = items, TotalRecordCount = items.Count };
+    }
+
+    public Task<List<BaseItemDto>?> GetLatestItemsViaLatestAsync(int limit = 20, CancellationToken ct = default)
+    {
+        EnsureUser();
+        return ExecuteAsync(
+            () => _userLibraryApi.GetUsersByUseridItemsLatest(
+                userId: _userId!, limit: limit, parentId: null, fields: ItemQuery.DefaultFields,
+                includeItemTypes: null, mediaTypes: null, isFolder: null, isPlayed: null,
+                groupItems: true, enableImages: true, imageTypeLimit: null, enableImageTypes: null,
+                enableUserData: true), ct);
+    }
+
+    /// <summary>
+    /// Server-provided home screen sections for the authenticated user
+    /// (<c>GET Users/{userId}/HomeSections</c>, Emby Server 4.10.0.4+).
+    /// </summary>
+    public Task<List<ContentSection>?> GetHomeSectionsAsync(CancellationToken ct = default)
+    {
+        EnsureUser();
+        return ExecuteAsync(() => _contentApi.GetUsersByUseridHomesections(_userId!), ct);
+    }
+
+    /// <summary>
+    /// Items for one server-provided home section
+    /// (<c>GET Users/{userId}/Sections/{sectionId}/Items</c>).
+    /// </summary>
+    public Task<QueryResultBaseItemDto?> GetHomeSectionItemsAsync(string sectionId, int limit = 12,
+        CancellationToken ct = default)
+    {
+        EnsureUser();
+        if (string.IsNullOrWhiteSpace(sectionId))
+            return Task.FromResult<QueryResultBaseItemDto?>(null);
+        return ExecuteAsync(
+            () => _contentApi.GetUsersByUseridSectionsBySectionidItems(
+                sectionId: sectionId, artistType: null, maxOfficialRating: null, hasThemeSong: null,
+                hasThemeVideo: null, hasSubtitles: null, hasSpecialFeature: null, hasTrailer: null,
+                isSpecialSeason: null, adjacentTo: null, startItemId: null, minIndexNumber: null,
+                minStartDate: null, maxStartDate: null, minEndDate: null, maxEndDate: null,
+                minPlayers: null, maxPlayers: null, parentIndexNumber: null, hasParentalRating: null,
+                isHD: null, isUnaired: null, minCommunityRating: null, minCriticRating: null,
+                airedDuringSeason: null, minPremiereDate: null, minDateLastSaved: null,
+                minDateLastSavedForUser: null, maxPremiereDate: null, hasOverview: null,
+                hasImdbId: null, hasTmdbId: null, hasTvdbId: null, excludeItemIds: null,
+                startIndex: 0, limit: limit, recursive: null, searchTerm: null, sortOrder: null,
+                parentId: null, fields: ItemQuery.DefaultFields, excludeItemTypes: null,
+                includeItemTypes: null, anyProviderIdEquals: null, filters: null, isFavorite: null,
+                isMovie: null, isSeries: null, isFolder: null, isNews: null, isKids: null,
+                isSports: null, isNew: null, isPremiere: null, isNewOrPremiere: null, isRepeat: null,
+                projectToMedia: null, mediaTypes: null, imageTypes: null, sortBy: null,
+                isPlayed: null, genres: null, officialRatings: null, tags: null, excludeTags: null,
+                years: null, enableImages: true, enableUserData: true, imageTypeLimit: null,
+                enableImageTypes: null, person: null, personIds: null, personTypes: null,
+                studios: null, studioIds: null, artists: null, artistIds: null, albums: null,
+                ids: null, videoTypes: null, containers: null, audioCodecs: null, audioLayouts: null,
+                videoCodecs: null, extendedVideoTypes: null, subtitleCodecs: null, path: null,
+                userId: _userId!, minOfficialRating: null, isLocked: null, isPlaceHolder: null,
+                hasOfficialRating: null, groupItemsIntoCollections: null, is3D: null,
+                seriesStatus: null, nameStartsWithOrGreater: null, artistStartsWithOrGreater: null,
+                albumArtistStartsWithOrGreater: null, nameStartsWith: null, nameLessThan: null), ct);
+    }
+
+    /// <summary>Next up episodes across the user's TV libraries (<c>GET Shows/NextUp</c>).</summary>
+    public Task<QueryResultBaseItemDto?> GetNextUpAsync(int limit = 20, CancellationToken ct = default)
+    {
+        EnsureUser();
+        return ExecuteAsync(
+            () => _tvShowsApi.GetShowsNextup(
+                userId: _userId!, startIndex: null, limit: limit, fields: ItemQuery.DefaultFields,
+                seriesId: null, parentId: null, enableImages: true, imageTypeLimit: null,
+                enableImageTypes: null, enableUserData: true), ct);
+    }
 
     /// <summary>Favorites of the authenticated user (never a server-wide list).</summary>
     public Task<QueryResultBaseItemDto?> GetFavoritesAsync(int limit = 20, CancellationToken ct = default) =>
@@ -923,11 +1171,20 @@ public sealed class EmbyApiClient : IDisposable
 
         if (!response.IsSuccessful)
         {
+            var status = response.StatusCode;
+            var code = (int)status;
+            if (code == 0)
+            {
+                // Transport-level failure: preserve the original exception so
+                // TLS/DNS/refused/timeout can be classified accurately.
+                var inner = response.ErrorException;
+                var transportMessage = inner?.Message ?? response.ErrorMessage ?? "Connection failed.";
+                throw new HttpRequestException("The Emby request failed: " + transportMessage, inner);
+            }
             var body = response.Content is { Length: > 0 } content
                 ? AppLogger.Redact(content.Length > 300 ? content[..300] : content)
                 : response.ErrorMessage ?? string.Empty;
-            throw new HttpRequestException(
-                $"HTTP {(int?)response.StatusCode ?? 0}: {body}", null, response.StatusCode);
+            throw new HttpRequestException($"HTTP {code}: {body}", null, status);
         }
 
         return response.Data;
@@ -949,6 +1206,13 @@ public sealed class EmbyApiClient : IDisposable
     /// </summary>
     public static AuthIssue Classify(Exception ex)
     {
+        if (ex is not UnauthorizedException)
+        {
+            if (NetworkErrors.ContainsTls(ex)) return AuthIssue.TlsError;
+            if (NetworkErrors.ContainsDns(ex)) return AuthIssue.ServerUnreachable;
+            if (NetworkErrors.ContainsConnectionRefused(ex)) return AuthIssue.ServerUnreachable;
+        }
+
         switch (ex)
         {
             case UnauthorizedException:
@@ -982,6 +1246,8 @@ public sealed class EmbyApiClient : IDisposable
 
     private static string FriendlyError(Exception ex)
     {
+        var described = NetworkErrors.Describe(ex);
+        if (described is not null) return described;
         if (ex is UnauthorizedException)
             return "The server rejected this credential (401). It is invalid or has been revoked.";
         if (ex is OperationCanceledException || ex is TaskCanceledException || ex is TimeoutException)
@@ -992,8 +1258,8 @@ public sealed class EmbyApiClient : IDisposable
             {
                 0 => "Cannot reach the server. Check the address, port and firewall.",
                 401 => "The server rejected this credential (401). It is invalid or has been revoked.",
-                403 => "The server refused the request (403). The credential may lack permission.",
-                404 => "The server address is wrong or the Emby API was not found (404). Check the address and port.",
+                403 => "The server refused the request (403). The credential may lack permission, or the user is not authorized.",
+                404 => "The server address is wrong or the Emby API was not found (404). Check the address, port and base path.",
                 _ => $"The server returned HTTP {api.ErrorCode}."
             };
         }
@@ -1004,9 +1270,9 @@ public sealed class EmbyApiClient : IDisposable
             if (hre.StatusCode is HttpStatusCode.Unauthorized)
                 return "The server rejected this credential (401). It is invalid or has been revoked.";
             if (hre.StatusCode is HttpStatusCode.Forbidden)
-                return "The server refused the request (403). The credential may lack permission.";
+                return "The server refused the request (403). The credential may lack permission, or the user is not authorized.";
             if (hre.StatusCode is HttpStatusCode.NotFound)
-                return "The server address is wrong or the Emby API was not found (404). Check the address and port.";
+                return "The server address is wrong or the Emby API was not found (404). Check the address, port and base path.";
             return $"Server returned HTTP {(int)hre.StatusCode.Value}.";
         }
         return ex.Message;
@@ -1021,5 +1287,42 @@ public sealed class EmbyApiClient : IDisposable
     private sealed class AnonymousAuthenticator : IEmbyAuthenticator
     {
         public ValueTask Authenticate(IRestClient client, RestRequest request) => default;
+    }
+
+    /// <summary>
+    /// Authenticator for the server-side Connect/Exchange call. The exchange key
+    /// from Emby Connect is sent as <c>X-Emby-Token</c> together with the
+    /// client/device identity headers, matching the verified web client flow.
+    /// </summary>
+    private sealed class ExchangeTokenAuthenticator : IEmbyAuthenticator
+    {
+        private readonly EmbyAuthInfo _authInfo;
+        private readonly string _token;
+        private readonly string _client;
+        private readonly string _deviceName;
+        private readonly string _deviceId;
+        private readonly string _version;
+
+        public ExchangeTokenAuthenticator(string token, string client, string deviceName, string deviceId,
+            string version)
+        {
+            _token = token;
+            _client = client;
+            _deviceName = deviceName;
+            _deviceId = deviceId;
+            _version = version;
+            _authInfo = new EmbyAuthInfo("connect", client, deviceName, deviceId, version);
+        }
+
+        public ValueTask Authenticate(IRestClient client, RestRequest request)
+        {
+            request.AddOrUpdateParameter(new HeaderParameter("X-Emby-Token", _token));
+            request.AddOrUpdateParameter(new HeaderParameter(KnownHeaders.Authorization, _authInfo.ToString(_token)));
+            request.AddOrUpdateParameter(new HeaderParameter("X-Emby-Client", _client));
+            request.AddOrUpdateParameter(new HeaderParameter("X-Emby-Device-Name", _deviceName));
+            request.AddOrUpdateParameter(new HeaderParameter("X-Emby-Device-Id", _deviceId));
+            request.AddOrUpdateParameter(new HeaderParameter("X-Emby-Client-Version", _version));
+            return default;
+        }
     }
 }
