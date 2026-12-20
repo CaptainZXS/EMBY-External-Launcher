@@ -17,8 +17,9 @@ public sealed class ItemQuery
         "Studios,ProviderIds,DateCreated,ChildCount,RecursiveItemCount,SeriesName,SeasonName," +
         "IndexNumber,ParentIndexNumber,ImageTags,BackdropImageTags,ParentThumbItemId," +
         "ParentThumbImageTag,PrimaryImageTag,MediaStreams,UserData,Status,Taglines," +
-        "OriginalTitle,EndDate,Album,AlbumId,AlbumPrimaryImageTag,Artists,ArtistItems,AlbumArtists";
+        "OriginalTitle,EndDate,Album,AlbumId,AlbumPrimaryImageTag,Artists,ArtistItems,AlbumArtists,Chapters";
 
+    public string? Ids { get; set; }
     public string? ParentId { get; set; }
     public string? SearchTerm { get; set; }
     public int StartIndex { get; set; }

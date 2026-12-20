@@ -691,6 +691,19 @@ engines in <1 s. Startup still completed and connected normally.
 
 ---
 
+## J. Customizable remote key bindings, Windows mouse input & Android full-screen touchpad (2026-12-21) - ✅ IMPLEMENTED / CODE-LEVEL VERIFIED
+
+- **Fixed mappings replaced:** fixed `RemoteCommands`/source shortcut strings were removed as runtime behavior; `RemoteCommands` now holds stable logical action IDs, labels, categories, default gestures and uppercase aliases (`NEXT_CHAPTER` etc). Default chapter bindings are `Ctrl+PageUp` / `Ctrl+PageDown` (unique; previous collision with scroll `PageUp`/`PageDown` fixed).
+- **Key bindings:** `RemoteKeyBindingStore` persists `RemoteSettings.KeyBindings` (canonical gesture or empty = unbound), broadcasts catalog updates to connected Android clients via `{"type":"bindings"}`; parser/formatter/chord compiler supports Ctrl/Alt/Shift/Win and single keys (letters, digits, F1–F24, navigation/editing, OEM/media).
+- **Settings editor:** Settings → Remote Controls (`app-remote-controls`) with Navigation/Playback/Chapters/Audio/Audio Tracks/Subtitles/Display groups; Record Key capture via Window `PreviewKeyDown`, modifier-only rejected, conflict warning dialog with Replace/Cancel, Clear, Reset, Restore Defaults, Save Changes, Cancel Changes, persistence across restarts.
+- **Windows input:** `WindowsInputInjector` uses `user32.dll SendInput` for atomic key chords and relative mouse movement, left/right/middle click, double click, button down/up, wheel; tracks held mouse buttons and releases on disconnect/server stop/ReleaseAllInputs. `RemoteCommandRouter` uses configured key injection for foreground apps and preserves direct launcher playback when launcher is the active media foreground window.
+- **Protocol:** logical `type:"command"` unchanged; separate `type:"mouse"` with validated actions `move`, `leftClick`, `rightClick`, `doubleClick`, `middleClick`, `leftDown`, `leftUp`, `rightDown`, `rightUp`, `wheel`, optional request `id` → `mouseResult`; separate touchpad rate bucket; validation of action names, integer deltas/ranges; release held inputs on socket close/stop.
+- **Android touchpad:** header Mouse button opens full-screen fixed overlay (`touchpadOverlay`) covering the whole screen; pointer events send relative moves batched with `requestAnimationFrame`, tap → leftClick, double tap → doubleClick, 460 ms hold → leftDown drag with leftUp on release, dedicated right-click control, two-finger vertical drag → wheel, Exit/Android back/visibility/disconnect cleanup; added Prev/Next Chapter buttons; handles live bindings updates; no APK rebuild needed for binding changes.
+- **Verification:** `dotnet build` 0 warnings/0 errors; default tests `242 passed, 0 failed` (key parsing/chords, INPUT layout 40 bytes x64, defaults/aliases, store/catalog/broadcast, server key injection + unbound NO_BINDING, mouse protocol validation/actions, disconnect release, settings record/conflict/save/cancel/persistence, Android/UI structure checks, WPF smoke); Android `node --check` + 35 element IDs check passed; `gradle assembleDebug` successful → `android/app/build/outputs/apk/debug/app-debug.apk` copied to `artifacts/apk/EmbyRemote-debug.apk`; Windows Debug publish → `artifacts/debug/EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` points to that Debug exe.
+- **Unverified:** live native SendInput into real text editor/browser/media apps and physical Android touchscreen gestures were not exercised because the task instructed not to launch the app for testing and no Android device/emulator image is available. Physical Win-key recording may be intercepted by Windows; parser/injector support Win. Direct launcher foreground playback still routes to launcher playback controller; key injection applies to other foreground apps.
+
+---
+
 ## Update rules
 
 Update this file whenever a significant feature is implemented, modified,

@@ -1,14 +1,17 @@
-﻿using System.IO;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using EmbyLauncher.App.Services;
 using EmbyLauncher.App.Services.Internal;
 using EmbyLauncher.Core.Models;
+using EmbyLauncher.Core.Remote;
 using EmbyLauncher.Core.Services;
 using Emby.ApiClient.Model;
 using Emby.ApiClient.Client.Authentication;
@@ -59,6 +62,66 @@ static bool CanCopy(MenuItem? item) => item?.Command?.CanExecute(null) == true;
 
 static List<string> Headers(List<object> items) =>
     items.OfType<MenuItem>().Select(m => m.Header?.ToString() ?? string.Empty).ToList();
+
+static (int Status, string Body, Dictionary<string, string> Headers) RemoteHttp(int port, string method,
+    string path, string? json = null, Dictionary<string, string>? headers = null)
+{
+    using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+    using var request = new HttpRequestMessage(new HttpMethod(method), $"http://127.0.0.1:{port}{path}");
+    if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+    if (headers is not null)
+    {
+        foreach (var pair in headers)
+            if (!pair.Key.StartsWith("Content-", StringComparison.OrdinalIgnoreCase))
+                request.Headers.TryAddWithoutValidation(pair.Key, pair.Value);
+    }
+    using var response = client.Send(request);
+    var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+    var responseHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var h in response.Headers) responseHeaders[h.Key] = string.Join(",", h.Value);
+    foreach (var h in response.Content.Headers) responseHeaders[h.Key] = string.Join(",", h.Value);
+    return ((int)response.StatusCode, body, responseHeaders);
+}
+
+static string WsReceiveJson(ClientWebSocket socket)
+{
+    var buffer = new byte[8192];
+    using var ms = new MemoryStream();
+    WebSocketReceiveResult result;
+    do
+    {
+        result = socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None)
+            .GetAwaiter().GetResult();
+        if (result.MessageType == WebSocketMessageType.Close) return string.Empty;
+        ms.Write(buffer, 0, result.Count);
+    } while (!result.EndOfMessage);
+    return Encoding.UTF8.GetString(ms.ToArray());
+}
+
+static void WsSendJson(ClientWebSocket socket, string json) =>
+    socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, CancellationToken.None)
+        .GetAwaiter().GetResult();
+
+static string WsReceiveMatching(ClientWebSocket socket, string type, string? id = null)
+{
+    for (var i = 0; i < 24; i++)
+    {
+        var raw = WsReceiveJson(socket);
+        if (string.IsNullOrEmpty(raw)) return raw;
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("type", out var typeEl) && typeEl.GetString() == type)
+            {
+                if (id is null || (root.TryGetProperty("id", out var idEl) && idEl.GetString() == id))
+                    return raw;
+            }
+        }
+        catch { /* ignore non-JSON messages */ }
+    }
+    return string.Empty;
+}
 
 // Reserve an ephemeral port, then release it so a connection attempt to it
 // fails immediately (used to simulate an unreachable server / wrong port).
@@ -217,12 +280,17 @@ if (serverReachable)
         var pipelineBundle = pipelineProfile is null ? null : pipelineSettings.LoadCredentials(pipelineProfile.Id);
         var pipelineSecret = pipelineBundle?.ApiKey ?? pipelineBundle?.AccessToken;
 
-        if (pipelineProfile is not null && !string.IsNullOrWhiteSpace(pipelineSecret))
+        if (pipelineProfile is not null && !string.IsNullOrWhiteSpace(pipelineSecret) || pipelineBundle?.Password is not null)
         {
-            using var live = new EmbyApiClient(testUrl, "tests-device", pipelineLogger, 20);
-            var pipelineAuth = pipelineBundle!.ApiKey is not null
-                ? live.AuthenticateApiKeyAsync(pipelineBundle.ApiKey, pipelineProfile.UserId).GetAwaiter().GetResult()
-                : live.AuthenticateTokenAsync(pipelineBundle.AccessToken!, pipelineProfile.UserId).GetAwaiter().GetResult();
+            var liveUrl = string.IsNullOrWhiteSpace(pipelineProfile?.Url) ? testUrl : pipelineProfile!.Url;
+            using var live = new EmbyApiClient(liveUrl, "tests-device", pipelineLogger, 20);
+            var pipelineAuth = pipelineProfile!.AuthMethod == AuthMethod.UserPassword &&
+                               !string.IsNullOrWhiteSpace(pipelineBundle!.Password)
+                ? live.AuthenticatePasswordAsync(pipelineProfile.Username ?? string.Empty, pipelineBundle.Password)
+                    .GetAwaiter().GetResult()
+                : pipelineBundle!.ApiKey is not null
+                    ? live.AuthenticateApiKeyAsync(pipelineBundle.ApiKey, pipelineProfile.UserId).GetAwaiter().GetResult()
+                    : live.AuthenticateTokenAsync(pipelineBundle.AccessToken!, pipelineProfile.UserId).GetAwaiter().GetResult();
 
             Check("Saved profile authenticates against the live server", pipelineAuth.Success, pipelineAuth.Error);
             if (pipelineAuth.Success)
@@ -610,6 +678,43 @@ Check("Diagnostics log rows expose copy actions",
     Read("src", "EmbyLauncher.App", "Views", "DiagnosticsView.xaml").Contains("ctx:ContextMenuBehavior.Kind=\"LogEntry\""));
 Check("Connection status text is copyable",
     Read("src", "EmbyLauncher.App", "MainWindow.xaml").Contains("ctx:ContextMenuBehavior.Kind=\"Text\""));
+
+var mainWindowXaml = Read("src", "EmbyLauncher.App", "MainWindow.xaml");
+Check("Main window is borderless fullscreen with a collapsible sidebar",
+    mainWindowXaml.Contains("WindowStyle=\"None\"") &&
+    mainWindowXaml.Contains("ResizeMode=\"NoResize\"") &&
+    mainWindowXaml.Contains("WindowState=\"Maximized\"") &&
+    mainWindowXaml.Contains("IsSidebarCollapsed") &&
+    mainWindowXaml.Contains("ToggleSidebarCommand") &&
+    mainWindowXaml.Contains("ToolTip="));
+var dashboardXaml = Read("src", "EmbyLauncher.App", "Views", "DashboardView.xaml");
+var mediaTileStart = dashboardXaml.IndexOf("x:Key=\"HomeMediaTileTemplate\"", StringComparison.Ordinal);
+var mediaTileEnd = dashboardXaml.IndexOf("x:Key=\"HomeLibraryTileTemplate\"", StringComparison.Ordinal);
+var mediaTileTemplate = mediaTileStart >= 0 && mediaTileEnd > mediaTileStart
+    ? dashboardXaml[mediaTileStart..mediaTileEnd] : string.Empty;
+Check("Homepage media artwork has no card background, border or shadow",
+    mediaTileTemplate.Length > 0 &&
+    mediaTileTemplate.Contains("ArtworkWidth") &&
+    mediaTileTemplate.Contains("ArtworkHeight") &&
+    mediaTileTemplate.Contains("MarqueeTextBlock") &&
+    mediaTileTemplate.Contains("ArtworkOverlayGradient") &&
+    !mediaTileTemplate.Contains("CardBrush") &&
+    !mediaTileTemplate.Contains("BorderBrush") &&
+    !mediaTileTemplate.Contains("DropShadowEffect"));
+Check("Homepage section labels sit above the artwork rows",
+    dashboardXaml.Contains("Text=\"{Binding Title}\" Style=\"{StaticResource Subheading}\"") &&
+    dashboardXaml.Contains("HomeSectionTemplate"));
+var videoPlayerXaml = Read("src", "EmbyLauncher.App", "Views", "VideoPlayerView.xaml");
+Check("Video player controls live inside the LibVLC VideoView content",
+    videoPlayerXaml.Contains("<vlc:VideoView") &&
+    videoPlayerXaml.Contains("x:Name=\"OverlayRoot\"") &&
+    videoPlayerXaml.IndexOf("x:Name=\"OverlayRoot\"", StringComparison.Ordinal) >
+        videoPlayerXaml.IndexOf("<vlc:VideoView", StringComparison.Ordinal) &&
+    videoPlayerXaml.Contains("OnSeekMouseDown") &&
+    videoPlayerXaml.Contains("OnVolumeMouseDown") &&
+    videoPlayerXaml.Contains("PreviousVideoCommand") &&
+    videoPlayerXaml.Contains("PreviousChapterCommand") &&
+    videoPlayerXaml.Contains("SelectedPlaybackRate"));
 
 Console.WriteLine();
 Console.WriteLine("== Native clipboard guard ==");
@@ -1075,6 +1180,688 @@ using (var stub = new StubEmbyServer())
 }
 
 Console.WriteLine();
+Console.WriteLine("== Playback negotiation & session (Emby protocol stub) ==");
+using (var playbackStub = new StubEmbyServer())
+{
+    var pbLogDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "playback-" + Guid.NewGuid().ToString("N"));
+    var pbLogger = new AppLogger(pbLogDir);
+    using var pbApi = new EmbyApiClient(playbackStub.Url, "tests-device", pbLogger, 8);
+    var pbAuth = pbApi.AuthenticateApiKeyAsync(StubEmbyServer.ValidApiKey, StubEmbyServer.UserId).GetAwaiter().GetResult();
+    Check("Playback test API authenticates", pbAuth.Success, pbAuth.Error);
+
+    var resolver = new MediaSourceResolver(pbApi, pbLogger);
+    var playbackPrefs = new PlaybackPreferences();
+    var negotiateItem = new BaseItemDto
+    {
+        Id = "item-1",
+        Name = "Stub Movie",
+        Type = "Movie",
+        MediaType = "Video",
+        MediaSources = new List<MediaSourceInfo> { new() { Id = "old-source", Container = "mkv" } }
+    };
+    var negotiated = resolver.ResolveAsync(negotiateItem, playbackPrefs).GetAwaiter().GetResult();
+    Check("PlaybackInfo negotiation produces a direct-stream source",
+        negotiated is not null &&
+        negotiated.Method == PlayMethod.DirectStream &&
+        negotiated.Url.StartsWith(playbackStub.Url + "/videos/item-1/stream.mkv", StringComparison.OrdinalIgnoreCase) &&
+        negotiated.Url.Contains("api_key=", StringComparison.OrdinalIgnoreCase),
+        negotiated?.Url);
+    Check("PlaybackInfo PlaySessionId and track defaults are propagated",
+        negotiated is not null &&
+        negotiated.PlaySessionId == "pi-session-123" &&
+        negotiated.DefaultAudioIndex == 1 &&
+        negotiated.DefaultSubtitleIndex == 2 &&
+        negotiated.AudioTracks.Count == 1 &&
+        negotiated.SubtitleTracks.Count == 1 &&
+        negotiated.SubtitleTracks[0].ExternalUrl is { } subUrl &&
+        subUrl.Contains("/Videos/item-1/source-pi/Subtitles/2/Stream.srt") &&
+        subUrl.Contains("api_key=", StringComparison.OrdinalIgnoreCase),
+        negotiated?.PlaySessionId);
+    Check("PlaybackInfo chapters come from the server response",
+        negotiated is not null && negotiated.Chapters.Count == 2 &&
+        negotiated.Chapters[1].Name == "Scene" &&
+        negotiated.Chapters[1].StartTicks == 300000000);
+    var piRequest = playbackStub.Requests.LastOrDefault(r =>
+        r.Method == "POST" && r.Path.Equals("/Items/item-1/PlaybackInfo", StringComparison.OrdinalIgnoreCase));
+    Check("PlaybackInfo sends the LibVLC DeviceProfile body",
+        piRequest.Path is not null &&
+        piRequest.Body.Contains("DeviceProfile", StringComparison.Ordinal) &&
+        piRequest.Body.Contains("DirectPlayProfiles", StringComparison.Ordinal) &&
+        piRequest.Body.Contains("TranscodingProfiles", StringComparison.Ordinal),
+        piRequest.Body.Length > 200 ? piRequest.Body[..200] : piRequest.Body);
+
+    var transcoded = resolver.ResolveAsync(negotiateItem, playbackPrefs, forceTranscode: true).GetAwaiter().GetResult();
+    Check("Forced transcode selects the server TranscodingUrl",
+        transcoded is not null && transcoded.Method == PlayMethod.Transcode && transcoded.IsTranscode &&
+        transcoded.Url.Contains("/videos/item-1/master.m3u8") &&
+        transcoded.Url.Contains("api_key=", StringComparison.OrdinalIgnoreCase),
+        transcoded?.Url);
+
+    var fallbackItem = new BaseItemDto
+    {
+        Id = "item-fallback",
+        Name = "Fallback Movie",
+        Type = "Movie",
+        MediaType = "Video",
+        MediaSources = new List<MediaSourceInfo>
+        {
+            new()
+            {
+                Id = "source-f", Container = "mkv", RunTimeTicks = 72_000_000_000,
+                SupportsDirectStream = true, SupportsTranscoding = true
+            }
+        }
+    };
+    var fallback = resolver.ResolveAsync(fallbackItem, playbackPrefs).GetAwaiter().GetResult();
+    Check("PlaybackInfo failure falls back to the documented stream endpoint",
+        fallback is not null &&
+        fallback.Url.Contains("/Videos/item-fallback/stream.mkv?", StringComparison.OrdinalIgnoreCase) &&
+        fallback.Url.Contains("Static=true") &&
+        fallback.Url.Contains("MediaSourceId=source-f") &&
+        fallback.Url.Contains("api_key=", StringComparison.OrdinalIgnoreCase) &&
+        !fallback.Url.Contains("/Items/", StringComparison.OrdinalIgnoreCase) &&
+        fallback.PlaySessionId is null,
+        fallback?.Url);
+
+    var sessionDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "session-" + Guid.NewGuid().ToString("N"));
+    var sessionSettings = new SettingsManager(pbLogger, sessionDir);
+    using var session = new PlaybackSessionManager(pbApi, pbLogger, sessionSettings);
+    var sessionSource = new PlaybackSource
+    {
+        ItemId = "item-1",
+        MediaSourceId = "source-pi",
+        PlaySessionId = "pi-session-123",
+        Method = PlayMethod.DirectStream,
+        RunTimeTicks = 72_000_000_000
+    };
+    session.StartAsync(negotiateItem, sessionSource, 0, null, CancellationToken.None, 80, false)
+        .GetAwaiter().GetResult();
+    session.PushStatusAsync(new PlaybackStatusSnapshot
+    {
+        State = PlaybackStateKind.Paused, PositionTicks = 500_000_000,
+        DurationTicks = 72_000_000_000, VolumeLevel = 80, IsMuted = false, CanSeek = true
+    }).GetAwaiter().GetResult();
+    session.SetVolumeAsync(55, false).GetAwaiter().GetResult();
+    session.StopAsync(1_230_000_000, false).GetAwaiter().GetResult();
+    Check("Playback session reports use the negotiated PlaySessionId",
+        playbackStub.Requests.Any(r => r.Path == "/Sessions/Playing" &&
+            r.Body.Contains("pi-session-123")) &&
+        playbackStub.Requests.Any(r => r.Path == "/Sessions/Playing/Progress" &&
+            r.Body.Contains("pi-session-123")) &&
+        playbackStub.Requests.Any(r => r.Path == "/Sessions/Playing/Stopped" &&
+            r.Body.Contains("pi-session-123") && r.Body.Contains("1230000000")),
+        "start/progress/stop bodies");
+    Check("Playback session reports pause and volume events",
+        playbackStub.Requests.Any(r => r.Path == "/Sessions/Playing/Progress" &&
+            r.Body.Contains("Pause", StringComparison.OrdinalIgnoreCase)) &&
+        playbackStub.Requests.Any(r => r.Path == "/Sessions/Playing/Progress" &&
+            r.Body.Contains("VolumeChange", StringComparison.OrdinalIgnoreCase) &&
+            r.Body.Contains("55")),
+        "pause/volume events");
+    Check("Playback session stop is reported once and closes the session",
+        !session.HasSession &&
+        playbackStub.Requests.Count(r => r.Path == "/Sessions/Playing/Stopped") == 1);
+}
+
+Console.WriteLine();
+Console.WriteLine("== Chapters, artwork settings & UI structure ==");
+var normalizedChapters = PlaybackChapterNavigator.Normalize(new[]
+{
+    new PlaybackChapter { StartTicks = 300_000_000, Name = "Scene" },
+    new PlaybackChapter { StartTicks = -1, Name = "Invalid" },
+    new PlaybackChapter { StartTicks = 0, Name = "Intro" }
+});
+Check("Chapter metadata is normalized and invalid timestamps are discarded",
+    normalizedChapters.Count == 2 && normalizedChapters[0].Name == "Intro" &&
+    normalizedChapters[1].StartTicks == 300_000_000 &&
+    normalizedChapters[0].Index == 0 && normalizedChapters[1].Index == 1);
+Check("Chapter tracking finds the current chapter",
+    PlaybackChapterNavigator.CurrentIndex(normalizedChapters, 0) == 0 &&
+    PlaybackChapterNavigator.CurrentIndex(normalizedChapters, 299_000_000) == 0 &&
+    PlaybackChapterNavigator.CurrentIndex(normalizedChapters, 300_000_000) == 1 &&
+    PlaybackChapterNavigator.CurrentIndex(normalizedChapters, 900_000_000) == 1);
+Check("Next chapter seeks to the following marker and stops at the last",
+    PlaybackChapterNavigator.Next(normalizedChapters, 50_000_000) == 300_000_000 &&
+    PlaybackChapterNavigator.Next(normalizedChapters, 650_000_000) is null);
+Check("Previous chapter restarts or goes back depending on elapsed time",
+    PlaybackChapterNavigator.Previous(normalizedChapters, 305_000_000) == 0 &&
+    PlaybackChapterNavigator.Previous(normalizedChapters, 350_000_000) == 300_000_000 &&
+    PlaybackChapterNavigator.Previous(normalizedChapters, 40_000_000) == 0);
+Check("No chapters produces no navigation targets",
+    PlaybackChapterNavigator.Next(Array.Empty<PlaybackChapter>(), 0) is null &&
+    PlaybackChapterNavigator.Previous(Array.Empty<PlaybackChapter>(), 0) is null);
+var queueA = new BaseItemDto { Id = "q-a", Name = "A" };
+var queueB = new BaseItemDto { Id = "q-b", Name = "B" };
+var queueC = new BaseItemDto { Id = "q-c", Name = "C" };
+var queueList = new List<BaseItemDto> { queueA, queueB, queueC };
+Check("Previous/next video uses the ordered queue context",
+    PlaybackQueueNavigator.Adjacent(queueList, "q-b", -1)?.Id == "q-a" &&
+    PlaybackQueueNavigator.Adjacent(queueList, "q-b", 1)?.Id == "q-c" &&
+    PlaybackQueueNavigator.Adjacent(queueList, "q-a", -1) is null &&
+    PlaybackQueueNavigator.Adjacent(queueList, "q-c", 1) is null &&
+    PlaybackQueueNavigator.Adjacent(queueList, "missing", 1) is null &&
+    PlaybackQueueNavigator.Adjacent(Array.Empty<BaseItemDto>(), "q-a", 1) is null);
+Check("Homepage artwork presets map to sensible widths",
+    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Small") == 125 &&
+    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Medium") == 170 &&
+    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Large") == 220 &&
+    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("ExtraLarge") == 280);
+Check("Library density migrates legacy artwork-size presets and explicit density wins",
+    new DisplaySettings().ResolveLibraryDensity() == 6 &&
+    new DisplaySettings { LibraryArtworkSize = "Small" }.ResolveLibraryDensity() == 7 &&
+    new DisplaySettings { LibraryArtworkSize = "Large" }.ResolveLibraryDensity() == 5 &&
+    new DisplaySettings { LibraryArtworkSize = "ExtraLarge" }.ResolveLibraryDensity() == 4 &&
+    new DisplaySettings { LibraryArtworkSize = "Custom", LibraryArtworkWidth = 480 }.ResolveLibraryDensity() == 3 &&
+    new DisplaySettings { LibraryArtworkSize = "Small", LibraryDensity = 9 }.ResolveLibraryDensity() == 9);
+
+var minLibraryLayout = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(1664, 770, 1);
+var midLibraryLayout = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(1664, 770, 6);
+var maxLibraryLayout = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(1664, 770, 10);
+var collapsedLibraryLayout = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(1824, 770, 6);
+var narrowLibraryLayout = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(800, 600, 10);
+Check("Library density derives 16:9 tile size, columns and visible rows from viewport width",
+    minLibraryLayout.Columns == 1 &&
+    Math.Abs(minLibraryLayout.TileWidth - 1648) < 0.1 &&
+    Math.Abs(minLibraryLayout.TileWidth / minLibraryLayout.TileHeight - 16.0 / 9.0) < 0.01 &&
+    midLibraryLayout.Columns == 6 &&
+    Math.Abs(midLibraryLayout.TileWidth - 261.33) < 0.1 &&
+    Math.Abs(midLibraryLayout.TileHeight / midLibraryLayout.TileWidth - 9.0 / 16.0) < 0.001 &&
+    maxLibraryLayout.Columns == 10 &&
+    maxLibraryLayout.Columns > midLibraryLayout.Columns &&
+    maxLibraryLayout.TileWidth < midLibraryLayout.TileWidth &&
+    maxLibraryLayout.VisibleRows > minLibraryLayout.VisibleRows &&
+    midLibraryLayout.Columns * (midLibraryLayout.TileWidth + EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.TileGapX) <= 1664.1 &&
+    collapsedLibraryLayout.Columns == 7 &&
+    collapsedLibraryLayout.Columns * (collapsedLibraryLayout.TileWidth + EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.TileGapX) <= 1824.1 &&
+    narrowLibraryLayout.Columns == 5 &&
+    narrowLibraryLayout.Columns * (narrowLibraryLayout.TileWidth + EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.TileGapX) <= 800.1,
+    $"min={minLibraryLayout.Columns}/{minLibraryLayout.TileWidth:0.#} mid={midLibraryLayout.Columns}/{midLibraryLayout.TileWidth:0.#} max={maxLibraryLayout.Columns}/{maxLibraryLayout.TileWidth:0.#} rows={midLibraryLayout.VisibleRows}->{maxLibraryLayout.VisibleRows}");
+Check("Library crumb separators are empty for root and shown for children",
+    new EmbyLauncher.App.ViewModels.LibraryCrumb("Libraries", -1, false).Separator == string.Empty &&
+    new EmbyLauncher.App.ViewModels.LibraryCrumb("Movies", 0, true).Separator == "›");
+
+var settingsDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "artwork-settings-" + Guid.NewGuid().ToString("N"));
+var settingsManager = new SettingsManager(testLogger, settingsDir);
+settingsManager.Current.General.SidebarCollapsed = true;
+settingsManager.Current.Display.HomeArtworkSize = "Large";
+settingsManager.Current.Display.HomeArtworkWidth = 210;
+settingsManager.Current.HomeScreen.ShowNextUp = true;
+settingsManager.Save();
+var reloadedArtworkSettings = new SettingsManager(testLogger, settingsDir);
+Check("Sidebar and artwork size settings persist across restarts",
+    reloadedArtworkSettings.Current.General.SidebarCollapsed &&
+    reloadedArtworkSettings.Current.Display.HomeArtworkWidth == 210 &&
+    reloadedArtworkSettings.Current.Display.HomeArtworkSize == "Large" &&
+    reloadedArtworkSettings.Current.HomeScreen.ShowNextUp);
+var librarySettingsDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "library-settings-" + Guid.NewGuid().ToString("N"));
+var librarySettings = new SettingsManager(testLogger, librarySettingsDir);
+librarySettings.Current.Display.LibraryDensity = 4;
+librarySettings.Current.Display.ListViewByDefault = true;
+librarySettings.Save();
+var reloadedLibrarySettings = new SettingsManager(testLogger, librarySettingsDir);
+Check("Library artwork density and grid/list preference persist",
+    reloadedLibrarySettings.Current.Display.LibraryDensity == 4 &&
+    reloadedLibrarySettings.Current.Display.ResolveLibraryDensity() == 4 &&
+    reloadedLibrarySettings.Current.Display.ListViewByDefault);
+
+var settingsViewXaml = Read("src", "EmbyLauncher.App", "Views", "SettingsView.xaml");
+Check("Settings Display exposes the Library density slider and no conflicting legacy size controls",
+    settingsViewXaml.Contains("Value=\"{Binding LibraryDensity, Mode=TwoWay}\"") &&
+    settingsViewXaml.Contains("Minimum=\"{Binding LibraryDensityMin}\"") &&
+    settingsViewXaml.Contains("Maximum=\"{Binding LibraryDensityMax}\"") &&
+    settingsViewXaml.Contains("IsSnapToTickEnabled=\"True\"") &&
+    !settingsViewXaml.Contains("LibraryArtworkWidth") &&
+    !settingsViewXaml.Contains("LibraryArtworkSize"));
+
+var libraryXaml = Read("src", "EmbyLauncher.App", "Views", "LibraryView.xaml");
+Check("Library view has one vertical scroll owner with hidden scrollbar and no horizontal scroll",
+    System.Text.RegularExpressions.Regex.Matches(libraryXaml, "<ScrollViewer\\b").Count == 1 &&
+    libraryXaml.Contains("VerticalScrollBarVisibility=\"Hidden\"") &&
+    libraryXaml.Contains("HorizontalScrollBarVisibility=\"Disabled\"") &&
+    libraryXaml.Contains("PreviewMouseWheel=\"OnLibraryPreviewMouseWheel\"") &&
+    libraryXaml.Contains("TargetType=\"ScrollViewer\""));
+var libraryGridStart = libraryXaml.IndexOf("x:Key=\"LibraryArtworkTile\"", StringComparison.Ordinal);
+var libraryListStart = libraryXaml.IndexOf("x:Key=\"LibraryListTile\"", StringComparison.Ordinal);
+var libraryGridTemplate = libraryGridStart >= 0 && libraryListStart > libraryGridStart
+    ? libraryXaml[libraryGridStart..libraryListStart] : string.Empty;
+Check("Library artwork tiles are borderless 16:9 landscape items",
+    libraryGridTemplate.Length > 0 &&
+    libraryGridTemplate.Contains("ArtworkWidth") &&
+    libraryGridTemplate.Contains("ArtworkHeight") &&
+    libraryGridTemplate.Contains("Stretch=\"UniformToFill\"") &&
+    libraryGridTemplate.Contains("ClipToBounds=\"True\"") &&
+    !libraryGridTemplate.Contains("CardBrush") &&
+    !libraryGridTemplate.Contains("BorderBrush") &&
+    !libraryGridTemplate.Contains("DropShadowEffect"));
+Check("Library grid uses a responsive horizontal WrapPanel and no ListBox scroll owner",
+    libraryXaml.Contains("<WrapPanel Orientation=\"Horizontal\"/>") &&
+    !libraryXaml.Contains("<ListBox") &&
+    libraryXaml.Contains("ItemsControl ItemsSource=\"{Binding Items}\""));
+Check("Library layout fills the content area with symmetric gutters and viewport-aware sizing",
+    libraryXaml.Contains("<Grid Margin=\"16,18,16,12\">") &&
+    libraryGridTemplate.Contains("Margin=\"0,0,16,18\"") &&
+    libraryXaml.Contains("SizeChanged=\"OnLibraryScrollViewerSizeChanged\"") &&
+    !libraryXaml.Contains("Margin=\"-"));
+Check("Library media context menu exposes play, favorite and watched actions",
+    Headers(mediaMenu).ContainsAll("Play", "Toggle favorite", "Toggle watched"));
+
+Console.WriteLine();
+Console.WriteLine("== Emby Remote protocol, auth, discovery & server ==");
+try
+{
+    Check("Remote command whitelist mirrors the source protocol",
+        EmbyLauncher.Core.Remote.RemoteCommands.All.Count >= 28 &&
+        EmbyLauncher.Core.Remote.RemoteCommands.Get("play.toggle") is not null &&
+        EmbyLauncher.Core.Remote.RemoteCommands.Get("play.previous") is not null &&
+        EmbyLauncher.Core.Remote.RemoteCommands.Get("play.next") is not null &&
+        EmbyLauncher.Core.Remote.RemoteCommands.Get("volume.mute") is not null &&
+        EmbyLauncher.Core.Remote.RemoteCommands.Get("chapter.next") is not null &&
+        EmbyLauncher.Core.Remote.RemoteCommands.Get("shell.exec") is null);
+
+    Check("Remote network guard allows only loopback/private LAN and allowed origins",
+        EmbyLauncher.Core.Remote.RemoteNetwork.IsLocalNetworkAddress("127.0.0.1") &&
+        EmbyLauncher.Core.Remote.RemoteNetwork.IsLocalNetworkAddress("192.168.1.50") &&
+        EmbyLauncher.Core.Remote.RemoteNetwork.IsLocalNetworkAddress("10.0.0.5") &&
+        EmbyLauncher.Core.Remote.RemoteNetwork.IsLocalNetworkAddress("172.20.1.2") &&
+        EmbyLauncher.Core.Remote.RemoteNetwork.IsLocalNetworkAddress("::ffff:192.168.0.7") &&
+        !EmbyLauncher.Core.Remote.RemoteNetwork.IsLocalNetworkAddress("8.8.8.8") &&
+        !EmbyLauncher.Core.Remote.RemoteNetwork.IsLocalNetworkAddress("203.0.113.9") &&
+        EmbyLauncher.Core.Remote.RemoteNetwork.IsAllowedOrigin("http://appassets.local") &&
+        EmbyLauncher.Core.Remote.RemoteNetwork.IsAllowedOrigin("http://localhost:3000") &&
+        !EmbyLauncher.Core.Remote.RemoteNetwork.IsAllowedOrigin("https://evil.example"));
+
+    var remoteDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "remote-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(remoteDir);
+    var remoteLogger = new AppLogger(Path.Combine(remoteDir, "logs"));
+    using var remoteStubEmby = new StubEmbyServer();
+    var remoteSettingsDir = Path.Combine(remoteDir, "settings");
+    var remoteSettings = new SettingsManager(remoteLogger, remoteSettingsDir);
+    var remoteProfile = new ServerProfile
+    {
+        Name = "Stub Emby",
+        Url = remoteStubEmby.Url,
+        AuthMethod = AuthMethod.UserPassword,
+        Username = StubEmbyServer.Username,
+        UserId = StubEmbyServer.UserId,
+        ServerId = StubEmbyServer.ServerId,
+        RememberCredentials = true
+    };
+    remoteSettings.Current.Profiles.Add(remoteProfile);
+    remoteSettings.Current.ActiveProfileId = remoteProfile.Id;
+    remoteSettings.Save();
+    using var remoteConnection = new ConnectionManager(remoteSettings, remoteLogger);
+    var remoteSessionPath = Path.Combine(remoteDir, "remote_sessions.json");
+    var remoteSessions = new RemoteSessionStore(remoteSessionPath, remoteLogger);
+    var remotePlayback = new TestRemotePlaybackController();
+    var remoteInjector = new FakeRemoteInputInjector();
+    var remoteBindingStore = new RemoteKeyBindingStore(remoteSettings.Current.Remote.KeyBindings);
+    var remoteCommandExecutor = new RemoteInputExecutor(remoteBindingStore, remoteInjector, remoteLogger);
+    var remoteServer = new EmbyRemoteServer(new RemoteServerOptions
+    {
+        BindAddress = "127.0.0.1",
+        Port = 0,
+        Pin = "4321",
+        InstanceId = "remote-test-instance",
+        DiscoveryEnabled = true,
+        SessionStorePath = remoteSessionPath
+    }, new RemoteAuthService(remoteConnection, remoteSettings, remoteLogger),
+        remotePlayback, remoteSessions, remoteLogger, remoteCommandExecutor, remoteBindingStore);
+
+    var remoteStarted = remoteServer.StartAsync().GetAwaiter().GetResult();
+    Check("Remote server starts in-process and exposes a LAN port",
+        remoteStarted && remoteServer.IsRunning && remoteServer.Port > 0,
+        remoteServer.StatusMessage);
+
+    var remoteHealth = RemoteHttp(remoteServer.Port, "GET", "/api/health");
+    Check("Remote health endpoint is available without credentials",
+        remoteHealth.Status == 200 && remoteHealth.Body.Contains("emby-launcher-remote") &&
+        remoteHealth.Body.Contains("\"ok\":true"), remoteHealth.Body);
+
+    var forbiddenOrigin = RemoteHttp(remoteServer.Port, "GET", "/api/health", null,
+        new Dictionary<string, string> { ["Origin"] = "http://evil.example" });
+    Check("Remote server rejects disallowed browser origins",
+        forbiddenOrigin.Status == 403 && forbiddenOrigin.Body.Contains("FORBIDDEN_ORIGIN"));
+
+    var allowedOrigin = RemoteHttp(remoteServer.Port, "GET", "/api/health", null,
+        new Dictionary<string, string> { ["Origin"] = "http://appassets.local" });
+    Check("Remote server allows the Android WebView origin with CORS",
+        allowedOrigin.Status == 200 &&
+        allowedOrigin.Headers.TryGetValue("Access-Control-Allow-Origin", out var cors) &&
+        cors == "http://appassets.local");
+
+    var badRemoteAuth = RemoteHttp(remoteServer.Port, "POST", "/api/auth",
+        "{\"username\":\"alice\",\"password\":\"wrong\"}");
+    var goodRemoteAuth = RemoteHttp(remoteServer.Port, "POST", "/api/auth",
+        "{\"username\":\"alice\",\"password\":\"secret\",\"deviceName\":\"Test Phone\"}");
+    string remoteToken = string.Empty;
+    try
+    {
+        using var authDoc = JsonDocument.Parse(goodRemoteAuth.Body);
+        remoteToken = authDoc.RootElement.GetProperty("token").GetString() ?? string.Empty;
+    }
+    catch { /* checked below */ }
+    Check("Remote Emby account login rejects bad credentials and issues an opaque session token",
+        badRemoteAuth.Status == 401 && goodRemoteAuth.Status == 200 && remoteToken.Length >= 32 &&
+        remoteSessions.Count > 0 && goodRemoteAuth.Body.Contains("\"authMode\":\"emby\"") &&
+        !goodRemoteAuth.Body.Contains("secret"), $"bad={badRemoteAuth.Status}, good={goodRemoteAuth.Status}");
+
+    var noAuthStatus = RemoteHttp(remoteServer.Port, "GET", "/api/status");
+    Check("Remote status and command endpoints require token or PIN",
+        noAuthStatus.Status == 401 && noAuthStatus.Body.Contains("AUTH_REQUIRED"));
+    var bearerHeaders = new Dictionary<string, string> { ["Authorization"] = "Bearer " + remoteToken };
+    var remoteStatus = RemoteHttp(remoteServer.Port, "GET", "/api/status", null, bearerHeaders);
+    var pinStatus = RemoteHttp(remoteServer.Port, "GET", "/api/status", null,
+        new Dictionary<string, string> { ["X-Pairing-Pin"] = "4321" });
+    Check("Remote status works with Emby session token and legacy PIN",
+        remoteStatus.Status == 200 && remoteStatus.Body.Contains("play.toggle") &&
+        remoteStatus.Body.Contains("\"playback\"") &&
+        pinStatus.Status == 200 && pinStatus.Body.Contains("\"ok\":true"));
+
+    var httpCommand = RemoteHttp(remoteServer.Port, "POST", "/api/command",
+        "{\"command\":\"play.toggle\"}", bearerHeaders);
+    Check("Remote HTTP command resolves the saved logical key binding and injects it",
+        httpCommand.Status == 200 && httpCommand.Body.Contains("\"ok\":true") &&
+        remoteInjector.LastKeyGesture is { } injectedKey &&
+        injectedKey.ToShortcutString() == "Space" &&
+        remoteInjector.LastKeyGestureCount == 1,
+        httpCommand.Body);
+    var unknownHttp = RemoteHttp(remoteServer.Port, "POST", "/api/command",
+        "{\"command\":\"shell.exec\"}", bearerHeaders);
+    Check("Remote command whitelist rejects unknown commands over HTTP",
+        unknownHttp.Status == 400 && unknownHttp.Body.Contains("UNKNOWN_COMMAND"));
+
+    using var remoteWs = new ClientWebSocket();
+    remoteWs.ConnectAsync(new Uri($"ws://127.0.0.1:{remoteServer.Port}/ws"), CancellationToken.None)
+        .GetAwaiter().GetResult();
+    var wsHello = WsReceiveJson(remoteWs);
+    Check("Remote WebSocket sends hello handshake",
+        wsHello.Contains("\"type\":\"hello\"") && wsHello.Contains("emby-launcher-remote"), wsHello);
+    WsSendJson(remoteWs, "{\"type\":\"auth\",\"username\":\"alice\",\"password\":\"secret\",\"client\":\"android-webview\",\"deviceName\":\"Test Phone\"}");
+    var wsReady = WsReceiveJson(remoteWs);
+    string wsToken = string.Empty;
+    bool wsReadyOk = false;
+    try
+    {
+        using var readyDoc = JsonDocument.Parse(wsReady);
+        var ready = readyDoc.RootElement;
+        wsReadyOk = ready.GetProperty("type").GetString() == "ready" &&
+                    ready.GetProperty("authMode").GetString() == "emby" &&
+                    ready.GetProperty("commands").TryGetProperty("play.toggle", out _);
+        wsToken = ready.TryGetProperty("token", out var t) ? t.GetString() ?? string.Empty : string.Empty;
+    }
+    catch { /* checked below */ }
+    Check("Remote WebSocket authenticates Emby account and returns ready command catalog",
+        wsReadyOk && wsToken.Length >= 32, wsReady);
+
+    WsSendJson(remoteWs, "{\"type\":\"command\",\"id\":\"cmd-1\",\"command\":\"volume.up\"}");
+    var wsResult = WsReceiveMatching(remoteWs, "result", "cmd-1");
+    Check("Remote WebSocket command executes the configured binding and returns id/result",
+        wsResult.Contains("\"type\":\"result\"") && wsResult.Contains("\"id\":\"cmd-1\"") &&
+        wsResult.Contains("\"ok\":true") &&
+        remoteInjector.LastKeyGesture is { } wsKey && wsKey.ToShortcutString() == "F10" &&
+        remoteInjector.LastKeyGestureCount == 2, wsResult);
+    WsSendJson(remoteWs, "{\"type\":\"ping\"}");
+    var wsPong = WsReceiveMatching(remoteWs, "pong");
+    WsSendJson(remoteWs, "{\"type\":\"status\"}");
+    var wsStatus = WsReceiveMatching(remoteWs, "status");
+    Check("Remote WebSocket supports ping and playback status",
+        wsPong.Contains("\"type\":\"pong\"") && wsStatus.Contains("\"type\":\"status\"") &&
+        wsStatus.Contains("\"playback\""), wsPong + " | " + wsStatus);
+    Check("Remote server reports the authenticated Android device",
+        remoteServer.GetConnectedDevices().Any(d => d.DeviceName == "Test Phone" && d.UserName == "alice" && d.AuthMode == "emby"));
+
+    RemoteKeyGesture spaceGesture = default, comboGesture = default,
+        winGesture = default, altGesture = default, f10Gesture = default;
+    Check("Remote key gesture parser handles single keys and modifier combinations",
+        RemoteKeyGesture.TryParse("Space", out spaceGesture) &&
+        spaceGesture.Modifiers == RemoteKeyModifiers.None && spaceGesture.KeyToken == "Space" &&
+        spaceGesture.ToDisplayString() == "Space" &&
+        RemoteKeyGesture.TryParse("Ctrl+Shift+F", out comboGesture) &&
+        comboGesture.Modifiers == (RemoteKeyModifiers.Ctrl | RemoteKeyModifiers.Shift) &&
+        comboGesture.KeyToken == "F" && comboGesture.ToDisplayString() == "Ctrl + Shift + F" &&
+        RemoteKeyGesture.TryParse("Win + Up", out winGesture) &&
+        winGesture.Modifiers == RemoteKeyModifiers.Win && winGesture.KeyToken == "Up" &&
+        RemoteKeyGesture.TryParse("Alt+Left", out altGesture) &&
+        altGesture.ToDisplayString() == "Alt + Left" &&
+        RemoteKeyGesture.TryParse("F10", out f10Gesture) && f10Gesture.ToShortcutString() == "F10" &&
+        !RemoteKeyGesture.TryParse("Ctrl", out _) &&
+        !RemoteKeyGesture.TryParse("Ctrl+Shift", out _) &&
+        !RemoteKeyGesture.TryParse("Ctrl+", out _) &&
+        !RemoteKeyGesture.TryParse("NotAKey", out _));
+    var chordEvents = RemoteKeyChordBuilder.Build(comboGesture);
+    Check("Remote key chord compiler orders modifiers down, key down/up, modifiers up",
+        chordEvents.Count == 6 &&
+        chordEvents[0] == new RemoteKeyChordEvent(0x11, false, false) &&
+        chordEvents[1] == new RemoteKeyChordEvent(0x10, false, false) &&
+        chordEvents[2] == new RemoteKeyChordEvent(0x46, false, false) &&
+        chordEvents[3] == new RemoteKeyChordEvent(0x46, false, true) &&
+        chordEvents[4] == new RemoteKeyChordEvent(0x10, false, true) &&
+        chordEvents[5] == new RemoteKeyChordEvent(0x11, false, true) &&
+        RemoteKeyTokens.FromVirtualKey(0x11, RemoteKeyModifiers.None) is null &&
+        RemoteKeyTokens.FromVirtualKey(0x20, RemoteKeyModifiers.Ctrl) is { } fromVk &&
+        fromVk.ToDisplayString() == "Ctrl + Space" &&
+        RemoteKeyChordBuilder.ReleaseAllModifiers().Count == 4 &&
+        WindowsInputInjector.NativeInputSize == (Environment.Is64BitProcess ? 40 : 28),
+        $"inputSize={WindowsInputInjector.NativeInputSize}");
+    Check("Default remote key bindings cover all categories with unique gestures and aligned chapters",
+        RemoteKeyBindingStore.Defaults().Count == RemoteCommands.All.Count &&
+        RemoteCommands.All.Select(c => c.Category).Distinct().OrderBy(c => c)
+            .SequenceEqual(new[] { "Audio", "Audio Tracks", "Chapters", "Display", "Navigation", "Playback", "Subtitles" }) &&
+        RemoteCommands.Get("NEXT_CHAPTER")?.Id == "chapter.next" &&
+        RemoteCommands.Get("PREVIOUS_CHAPTER")?.Id == "chapter.previous" &&
+        RemoteCommands.Get("chapter.next")?.DefaultGesture == "Ctrl+PageDown" &&
+        RemoteCommands.Get("chapter.previous")?.DefaultGesture == "Ctrl+PageUp" &&
+        RemoteKeyBindingStore.Defaults().Values.Select(v => RemoteKeyGesture.Parse(v).ToShortcutString())
+            .Distinct(StringComparer.Ordinal).Count() == RemoteCommands.All.Count);
+
+    var updatedBindings = RemoteKeyBindingStore.Defaults();
+    updatedBindings["play.toggle"] = "Ctrl+Alt+Space";
+    remoteBindingStore.UpdateFromSettings(updatedBindings);
+    var bindingsPush = WsReceiveMatching(remoteWs, "bindings");
+    string pushedPlayToggleShortcut = string.Empty;
+    try
+    {
+        using var bindingsDoc = JsonDocument.Parse(bindingsPush);
+        pushedPlayToggleShortcut = bindingsDoc.RootElement.GetProperty("commands")
+            .GetProperty("play.toggle").GetProperty("shortcut").GetString() ?? string.Empty;
+    }
+    catch { /* checked below */ }
+    var catalogEntry = RemoteCommands.Catalog(remoteBindingStore)["play.toggle"].ToString() ?? string.Empty;
+    Check("Key binding updates broadcast to connected Android clients without restart/APK rebuild",
+        pushedPlayToggleShortcut == "Ctrl + Alt + Space" &&
+        remoteBindingStore.GetShortcutDisplay("play.toggle") == "Ctrl + Alt + Space" &&
+        catalogEntry.Contains("Ctrl + Alt + Space", StringComparison.Ordinal),
+        bindingsPush);
+    WsSendJson(remoteWs, "{\"type\":\"command\",\"id\":\"cmd-alias\",\"command\":\"PLAY_PAUSE\"}");
+    var aliasResult = WsReceiveMatching(remoteWs, "result", "cmd-alias");
+    Check("Logical action aliases resolve to the updated saved binding before injection",
+        aliasResult.Contains("\"ok\":true") &&
+        remoteInjector.LastKeyGesture is { } aliasGesture &&
+        aliasGesture.ToShortcutString() == "Ctrl+Alt+Space" &&
+        remoteInjector.LastKeyGestureCount == 3, aliasResult);
+
+    var unboundMap = RemoteKeyBindingStore.Defaults();
+    unboundMap["nav.home"] = "";
+    unboundMap["chapter.next"] = "PageDown";
+    remoteBindingStore.UpdateFromSettings(unboundMap);
+    var unboundPush = WsReceiveMatching(remoteWs, "bindings");
+    var beforeUnboundCount = remoteInjector.LastKeyGestureCount;
+    WsSendJson(remoteWs, "{\"type\":\"command\",\"id\":\"cmd-unbound\",\"command\":\"nav.home\"}");
+    var unboundResult = WsReceiveMatching(remoteWs, "result", "cmd-unbound");
+    Check("Cleared key bindings are rejected honestly and never inject a default",
+        unboundPush.Contains("Not set") &&
+        unboundResult.Contains("\"ok\":false") && unboundResult.Contains("NO_BINDING") &&
+        remoteInjector.LastKeyGestureCount == beforeUnboundCount, unboundResult);
+
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"mv1\",\"action\":\"move\",\"dx\":12,\"dy\":-4}");
+    var mouseMoveReply = WsReceiveMatching(remoteWs, "mouseResult", "mv1");
+    Check("Remote mouse move action is validated and reaches Windows mouse injector",
+        mouseMoveReply.Contains("\"ok\":true") &&
+        remoteInjector.LastMouseCommand == new RemoteMouseCommand(RemoteMouseAction.Move, 12, -4),
+        mouseMoveReply);
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"md1\",\"action\":\"leftDown\"}");
+    var mouseDownReply = WsReceiveMatching(remoteWs, "mouseResult", "md1");
+    Check("Remote mouse left button down tracks a held drag state",
+        mouseDownReply.Contains("\"ok\":true") && remoteInjector.LeftDown);
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"mu1\",\"action\":\"leftUp\"}");
+    var mouseUpReply = WsReceiveMatching(remoteWs, "mouseResult", "mu1");
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"mdbl\",\"action\":\"doubleClick\"}");
+    var mouseDoubleReply = WsReceiveMatching(remoteWs, "mouseResult", "mdbl");
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"mr1\",\"action\":\"rightClick\"}");
+    var mouseRightReply = WsReceiveMatching(remoteWs, "mouseResult", "mr1");
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"mw1\",\"action\":\"wheel\",\"delta\":-120}");
+    var mouseWheelReply = WsReceiveMatching(remoteWs, "mouseResult", "mw1");
+    Check("Remote mouse click, double-click, right-click and scroll actions execute",
+        mouseUpReply.Contains("\"ok\":true") && !remoteInjector.LeftDown &&
+        mouseDoubleReply.Contains("\"ok\":true") &&
+        mouseRightReply.Contains("\"ok\":true") &&
+        mouseWheelReply.Contains("\"ok\":true") &&
+        remoteInjector.MouseCommands.Any(c => c.Action == RemoteMouseAction.DoubleClick) &&
+        remoteInjector.MouseCommands.Any(c => c.Action == RemoteMouseAction.RightClick) &&
+        remoteInjector.MouseCommands.Any(c => c.Action == RemoteMouseAction.Wheel && c.Delta == -120));
+    var mouseCountBeforeBad = remoteInjector.MouseCommands.Count;
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"mbad1\",\"action\":\"drag\"}");
+    var mouseBadActionReply = WsReceiveMatching(remoteWs, "mouseResult", "mbad1");
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"mbad2\",\"action\":\"move\",\"dx\":5000,\"dy\":0}");
+    var mouseBadRangeReply = WsReceiveMatching(remoteWs, "mouseResult", "mbad2");
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"mbad3\",\"action\":\"move\",\"dx\":\"x\",\"dy\":0}");
+    var mouseBadTypeReply = WsReceiveMatching(remoteWs, "mouseResult", "mbad3");
+    Check("Unknown and out-of-range mouse commands are rejected without injection",
+        mouseBadActionReply.Contains("BAD_REQUEST") && mouseBadRangeReply.Contains("BAD_REQUEST") &&
+        mouseBadTypeReply.Contains("BAD_REQUEST") &&
+        remoteInjector.MouseCommands.Count == mouseCountBeforeBad);
+
+    WsSendJson(remoteWs, "{\"type\":\"mouse\",\"id\":\"hold1\",\"action\":\"leftDown\"}");
+    WsReceiveMatching(remoteWs, "mouseResult", "hold1");
+    remoteWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "disconnect during drag", CancellationToken.None)
+        .GetAwaiter().GetResult();
+    for (var i = 0; i < 20 && remoteInjector.ReleaseAllInputsCount == 0; i++) Thread.Sleep(50);
+    Check("Disconnecting during a drag releases held mouse buttons safely",
+        remoteInjector.ReleaseAllInputsCount > 0 && !remoteInjector.LeftDown,
+        $"releases={remoteInjector.ReleaseAllInputsCount}, leftDown={remoteInjector.LeftDown}");
+
+    using (var badTokenWs = new ClientWebSocket())
+    {
+        badTokenWs.ConnectAsync(new Uri($"ws://127.0.0.1:{remoteServer.Port}/ws"), CancellationToken.None)
+            .GetAwaiter().GetResult();
+        WsReceiveJson(badTokenWs);
+        WsSendJson(badTokenWs, "{\"type\":\"auth\",\"token\":\"invalid-token\"}");
+        var badTokenReply = WsReceiveJson(badTokenWs);
+        Check("Remote WebSocket rejects invalid/expired session token",
+            badTokenReply.Contains("AUTH_EXPIRED"), badTokenReply);
+    }
+    using (var badCredWs = new ClientWebSocket())
+    {
+        badCredWs.ConnectAsync(new Uri($"ws://127.0.0.1:{remoteServer.Port}/ws"), CancellationToken.None)
+            .GetAwaiter().GetResult();
+        WsReceiveJson(badCredWs);
+        WsSendJson(badCredWs, "{\"type\":\"auth\",\"username\":\"alice\",\"password\":\"wrong\"}");
+        var badCredReply = WsReceiveJson(badCredWs);
+        Check("Remote WebSocket rejects invalid Emby credentials",
+            badCredReply.Contains("AUTH_FAILED"), badCredReply);
+    }
+
+    var persistedSessions = new RemoteSessionStore(remoteSessionPath, remoteLogger);
+    var sessionFileText = File.ReadAllText(remoteSessionPath);
+    Check("Remote session tokens are hashed and persist for reconnect after restart",
+        persistedSessions.TryValidate(wsToken, out var storedSession) &&
+        storedSession is not null && storedSession.UserName == "alice" &&
+        !sessionFileText.Contains(wsToken));
+
+    using (var discoveryUdp = new UdpClient(AddressFamily.InterNetwork))
+    {
+        discoveryUdp.Client.ReceiveTimeout = 2500;
+        var probe = Encoding.UTF8.GetBytes(EmbyLauncher.Core.Remote.RemoteCommands.DiscoveryProbe);
+        discoveryUdp.Send(probe, probe.Length, new IPEndPoint(IPAddress.Loopback, remoteServer.Port));
+        IPEndPoint? discoverySender = null;
+        string discoveryText = string.Empty;
+        try
+        {
+            var received = discoveryUdp.Receive(ref discoverySender);
+            discoveryText = Encoding.UTF8.GetString(received);
+        }
+        catch (SocketException) { /* reported below */ }
+        Check("Remote UDP LAN discovery answers with non-secret service metadata",
+            discoveryText.Contains("emby-launcher-remote") && discoveryText.Contains("remote-test-instance") &&
+            discoveryText.Contains("\"port\":") && !discoveryText.Contains("secret") &&
+            !discoveryText.Contains(remoteToken), discoveryText);
+    }
+
+    try { remoteWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None).GetAwaiter().GetResult(); }
+    catch { /* ignore */ }
+    remoteServer.StopAsync().GetAwaiter().GetResult();
+    bool remoteRefusedAfterStop = false;
+    try { RemoteHttp(remoteServer.Port, "GET", "/api/health"); }
+    catch { remoteRefusedAfterStop = true; }
+    Check("Remote Stop closes the listener and rejects new connections",
+        !remoteServer.IsRunning && remoteRefusedAfterStop);
+    remoteServer.Dispose();
+    try { Directory.Delete(remoteDir, true); } catch { /* best effort */ }
+}
+catch (Exception ex)
+{
+    Check("Emby Remote protocol tests execute", false, ex.ToString());
+}
+
+var remoteXaml = Read("src", "EmbyLauncher.App", "Views", "RemoteView.xaml");
+Check("Emby Remote page exposes toggle, status, start/stop, addresses, QR, PIN and devices",
+    remoteXaml.Contains("IsEnabledSetting") && remoteXaml.Contains("StatusText") &&
+    remoteXaml.Contains("StartCommand") && remoteXaml.Contains("StopCommand") &&
+    remoteXaml.Contains("ServerAddress") && remoteXaml.Contains("LanUrls") &&
+    remoteXaml.Contains("QrCodeImage") && remoteXaml.Contains("ConnectedDevices") &&
+    remoteXaml.Contains("PinText") && remoteXaml.Contains("SecurityText"));
+Check("Emby Remote connected-device Run bindings are one-way (no read-only TwoWay crash)",
+    remoteXaml.Contains("Binding Address, Mode=OneWay") &&
+    remoteXaml.Contains("Binding ConnectedText, Mode=OneWay") &&
+    !remoteXaml.Contains("Run Text=\"{Binding Address}\"") &&
+    !remoteXaml.Contains("Run Text=\"{Binding ConnectedText}\""));
+Check("Main window sidebar exposes the Emby Remote page",
+    Read("src", "EmbyLauncher.App", "MainWindow.xaml").Contains("NavigateRemoteCommand"));
+
+var settingsEditorXaml = Read("src", "EmbyLauncher.App", "Views", "SettingsView.xaml");
+Check("Settings exposes Remote Controls key-binding editor with record/clear/reset/save controls",
+    settingsEditorXaml.Contains("app-remote-controls") &&
+    settingsEditorXaml.Contains("RemoteBindingGroups") &&
+    settingsEditorXaml.Contains("RemoteRecordingHint") &&
+    settingsEditorXaml.Contains("RecordButtonText") &&
+    settingsEditorXaml.Contains("ResetRemoteBindingCommand") &&
+    settingsEditorXaml.Contains("ClearRemoteBindingCommand") &&
+    settingsEditorXaml.Contains("SaveRemoteBindingsCommand") &&
+    settingsEditorXaml.Contains("CancelRemoteBindingsCommand") &&
+    settingsEditorXaml.Contains("RestoreDefaultRemoteBindingsCommand"));
+
+var androidHtml = Read("android", "app", "src", "main", "assets", "www", "index.html");
+var androidJs = Read("android", "app", "src", "main", "assets", "www", "app.js");
+var androidCss = Read("android", "app", "src", "main", "assets", "www", "styles.css");
+var androidActivity = Read("android", "app", "src", "main", "java", "com", "mediaremote", "app", "MainActivity.kt");
+Check("Android remote has a dedicated Mouse entry and full-screen touchpad overlay",
+    androidHtml.Contains("id=\"mouseModeBtn\"") &&
+    androidHtml.Contains("id=\"touchpadOverlay\"") &&
+    androidHtml.Contains("id=\"touchpadSurface\"") &&
+    androidHtml.Contains("id=\"touchpadExitBtn\"") &&
+    androidHtml.Contains("id=\"touchpadRightClickBtn\"") &&
+    androidHtml.Contains("id=\"i-mouse\"") &&
+    androidCss.Contains(".touchpad-overlay") && androidCss.Contains("position: fixed") &&
+    androidCss.Contains("inset: 0") && androidCss.Contains("touch-action: none") &&
+    androidCss.Contains(".touchpad-surface") && androidCss.Contains(".mouse-pill"));
+Check("Android touchpad implements relative move, tap/double-tap, right-click, drag and scroll gestures",
+    androidJs.Contains("type: 'mouse'") &&
+    androidJs.Contains("pointerdown") && androidJs.Contains("pointermove") && androidJs.Contains("pointerup") &&
+    androidJs.Contains("'doubleClick'") && androidJs.Contains("'leftClick'") &&
+    androidJs.Contains("'leftDown'") && androidJs.Contains("'leftUp'") &&
+    androidJs.Contains("'rightClick'") && androidJs.Contains("'wheel'") &&
+    androidJs.Contains("touchpadTap") && androidJs.Contains("longPressTimer") &&
+    androidJs.Contains("requestAnimationFrame") && androidJs.Contains("handleTouchpadDisconnected"));
+Check("Android remote sends logical action IDs and applies live Windows binding updates",
+    androidJs.Contains("type: 'command'") && androidJs.Contains("command: command") &&
+    androidJs.Contains("applyReceiverCommands") &&
+    (androidJs.Contains("'bindings'") || androidJs.Contains("\"bindings\"")) &&
+    androidHtml.Contains("data-command=\"play.toggle\"") &&
+    androidHtml.Contains("data-command=\"chapter.next\"") &&
+    androidHtml.Contains("data-command=\"chapter.previous\"") &&
+    androidActivity.Contains("fun discover()") && androidActivity.Contains("getDeviceName"));
+
+Console.WriteLine();
 Console.WriteLine("== WPF view smoke test ==");
 try
 {
@@ -1103,25 +1890,26 @@ try
     var diagnosticsView = new EmbyLauncher.App.Views.DiagnosticsView();
     var settingsView = new EmbyLauncher.App.Views.SettingsView();
     var searchView = new EmbyLauncher.App.Views.SearchView();
+    var remoteView = new EmbyLauncher.App.Views.RemoteView();
 
     // MainViewModel resolves pages from the application's view registry.
     EmbyLauncher.App.App.Views.Clear();
     foreach (var registered in new object[]
              { setupView, dashboardView, libraryView, detailsSmoke, serverSmoke,
-               playersView, diagnosticsView, settingsView, searchView })
+               playersView, diagnosticsView, settingsView, searchView, remoteView })
         EmbyLauncher.App.App.Views.Add(registered);
 
     var smokeMain = new EmbyLauncher.App.ViewModels.MainViewModel(
         smokeLogger, smokeSettings, smokeConnection,
         setupView, dashboardView, libraryView, detailsSmoke,
-        serverSmoke, playersView, diagnosticsView, settingsView, searchView);
+        serverSmoke, playersView, diagnosticsView, settingsView, searchView, remoteView);
 
     // DataContexts are now attached; force a layout pass so every binding is
     // evaluated (this is what catches TwoWay bindings on read-only properties).
     var views = new UserControl[]
     {
         setupView, dashboardView, libraryView, detailsSmoke,
-        serverSmoke, playersView, diagnosticsView, settingsView, searchView
+        serverSmoke, playersView, diagnosticsView, settingsView, searchView, remoteView
     };
     foreach (var view in views)
     {
@@ -1141,9 +1929,10 @@ try
     // The settings center must expose every requested section.
     var sectionKeys = smokeMain.SettingsVm.Navigation.Select(n => n.Key).ToList();
     Check("Settings center exposes all groups and sections",
-        sectionKeys.Count == 21 &&
+        sectionKeys.Count == 22 &&
         sectionKeys.Contains("app-general") && sectionKeys.Contains("app-playback") &&
-        sectionKeys.Contains("app-keyboard") && sectionKeys.Contains("user-display") &&
+        sectionKeys.Contains("app-keyboard") && sectionKeys.Contains("app-remote-controls") &&
+        sectionKeys.Contains("user-display") &&
         sectionKeys.Contains("user-home") && sectionKeys.Contains("user-playback") &&
         sectionKeys.Contains("user-subtitles") && sectionKeys.Contains("user-profile") &&
         sectionKeys.Contains("user-notifications") && sectionKeys.Contains("server-dashboard") &&
@@ -1153,6 +1942,207 @@ try
         sectionKeys.Contains("server-transcoding") && sectionKeys.Contains("server-database") &&
         sectionKeys.Contains("server-conversions") && sectionKeys.Contains("server-tasks") &&
         sectionKeys.Contains("server-logs"), string.Join(", ", sectionKeys));
+
+    // Homepage artwork-first layout with real tiles + live artwork size setting.
+    try
+    {
+        var movieTile = new EmbyLauncher.App.ViewModels.ItemTile(new BaseItemDto
+        {
+            Id = "home-movie", Name = "A Very Long Movie Title That Should Marquee Smoothly",
+            Type = "Movie", MediaType = "Video", ProductionYear = 2024,
+            RunTimeTicks = TimeSpan.FromMinutes(112).Ticks,
+            ImageTags = new Dictionary<string, string> { ["Primary"] = "tag-m" }
+        });
+        var episodeTile = new EmbyLauncher.App.ViewModels.ItemTile(new BaseItemDto
+        {
+            Id = "home-episode", Name = "Pilot", Type = "Episode", MediaType = "Video",
+            ParentIndexNumber = 1, IndexNumber = 2, SeriesName = "Stub Show",
+            RunTimeTicks = TimeSpan.FromMinutes(42).Ticks
+        });
+        var homeSection = new EmbyLauncher.App.ViewModels.HomeSection("test", "Continue Watching", false, "Empty");
+        homeSection.Items.Add(movieTile);
+        homeSection.Items.Add(episodeTile);
+        homeSection.NotifyContents();
+        smokeMain.Dashboard.Sections.Add(homeSection);
+        smokeMain.Dashboard.RefreshArtworkMetrics();
+        Check("Homepage tiles use poster and wide artwork dimensions",
+            Math.Abs(movieTile.ArtworkWidth - movieTile.ArtworkHeight / 1.5) < 0.6 &&
+            episodeTile.ArtworkWidth > episodeTile.ArtworkHeight &&
+            episodeTile.ArtworkWidth > movieTile.ArtworkWidth,
+            $"{movieTile.ArtworkWidth}x{movieTile.ArtworkHeight}, {episodeTile.ArtworkWidth}x{episodeTile.ArtworkHeight}");
+        var artworkBefore = movieTile.ArtworkWidth;
+        smokeMain.SettingsVm.HomeArtworkSize = "Large";
+        smokeMain.Dashboard.RefreshArtworkMetrics();
+        Check("Artwork size setting applies immediately to homepage tiles",
+            movieTile.ArtworkWidth > artworkBefore &&
+            Math.Abs(movieTile.ArtworkWidth - 220) < 0.6 &&
+            Math.Abs(episodeTile.ArtworkWidth - Math.Round(220 * 1.8)) < 0.6,
+            $"{movieTile.ArtworkWidth}, {episodeTile.ArtworkWidth}");
+        smokeMain.SettingsVm.HomeArtworkWidth = 250;
+        smokeMain.Dashboard.RefreshArtworkMetrics();
+        Check("Precise artwork width slider updates tiles and persists",
+            Math.Abs(movieTile.ArtworkWidth - 250) < 0.6 &&
+            smokeSettings.Current.Display.HomeArtworkWidth == 250,
+            $"{movieTile.ArtworkWidth}/{smokeSettings.Current.Display.HomeArtworkWidth}");
+        dashboardView.Measure(new Size(1200, 820));
+        dashboardView.Arrange(new Rect(0, 0, 1200, 820));
+        dashboardView.UpdateLayout();
+        Check("Homepage with media tiles lays out without errors", true);
+
+        // Library tile metrics, 16:9 ratio and grid/list persistence.
+        Check("Emby Remote view model starts stopped in the smoke environment",
+            !smokeMain.Remote.IsRunning && smokeMain.Remote.StatusText == "Stopped" &&
+            smokeMain.Remote.IsEnabledSetting == false &&
+            smokeMain.Remote.ConnectedDevices.Count == 0);
+
+        var bindingVm = smokeMain.SettingsVm;
+        var bindingRows = bindingVm.RemoteBindingGroups.SelectMany(g => g.Items).ToList();
+        Check("Remote Controls key-binding editor lists all actions in organized categories",
+            bindingVm.RemoteBindingGroups.Count == 7 &&
+            bindingVm.RemoteBindingGroups.Select(g => g.Title).SequenceEqual(
+                new[] { "Navigation", "Playback", "Chapters", "Audio", "Audio Tracks", "Subtitles", "Display" }) &&
+            bindingRows.Count == EmbyLauncher.Core.Remote.RemoteCommands.All.Count &&
+            bindingRows.All(r => !string.IsNullOrWhiteSpace(r.Label) && !string.IsNullOrWhiteSpace(r.DisplayGesture)),
+            $"groups={bindingVm.RemoteBindingGroups.Count}, rows={bindingRows.Count}");
+        var navHomeRow = bindingRows.First(r => r.ActionId == "nav.home");
+        var skipForwardRow = bindingRows.First(r => r.ActionId == "play.skipForward");
+        bindingVm.ToggleRecordRemoteBinding(navHomeRow);
+        Check("Record Key enters recording mode with a clear prompt",
+            navHomeRow.IsRecording && bindingVm.IsRecordingRemoteBinding &&
+            navHomeRow.DisplayGesture.Contains("Press a key") &&
+            bindingVm.RemoteRecordingHint.Contains("press a key"));
+        var modifierOnly = bindingVm.CaptureRemoteWpfKey(Key.LeftShift, ModifierKeys.Shift, out _);
+        Check("Modifier-only input is not saved as a binding",
+            modifierOnly == EmbyLauncher.App.ViewModels.RemoteBindingCaptureOutcome.ModifierOnly &&
+            navHomeRow.IsRecording && navHomeRow.Gesture == "Home" &&
+            bindingVm.RemoteRecordingHint.Contains("modifiers held"));
+        var conflictOutcome = bindingVm.CaptureRemoteWpfKey(Key.F,
+            ModifierKeys.Control | ModifierKeys.Shift, out var conflictRow);
+        Check("Duplicate binding raises a conflict without overwriting either action",
+            conflictOutcome == EmbyLauncher.App.ViewModels.RemoteBindingCaptureOutcome.Conflict &&
+            conflictRow?.ActionId == "play.skipForward" &&
+            navHomeRow.Gesture == "Home" && navHomeRow.IsRecording &&
+            conflictRow!.Gesture == "Ctrl+Shift+F");
+        bindingVm.ConfirmReplacePendingRemoteBinding(conflictRow!);
+        Check("Confirming conflict replaces the old binding and shows recorded combination immediately",
+            navHomeRow.Gesture == "Ctrl+Shift+F" && navHomeRow.DisplayGesture == "Ctrl + Shift + F" &&
+            skipForwardRow.Gesture == string.Empty && !navHomeRow.IsRecording &&
+            bindingVm.HasRemoteBindingChanges);
+        bindingVm.SaveRemoteBindings();
+        var reloadedRemoteSettings = new SettingsManager(smokeLogger, smokeDir);
+        var reloadedMap = reloadedRemoteSettings.Current.Remote.KeyBindings;
+        Check("Saved remote key bindings persist across restarts and update live store",
+            reloadedMap.TryGetValue("nav.home", out var reloadedNavHome) && reloadedNavHome == "Ctrl+Shift+F" &&
+            reloadedMap.TryGetValue("play.skipForward", out var reloadedSkipForward) && reloadedSkipForward == string.Empty &&
+            smokeMain.Remote.KeyBindings.GetGesture("nav.home")?.ToShortcutString() == "Ctrl+Shift+F" &&
+            !bindingVm.HasRemoteBindingChanges,
+            $"keys={reloadedMap.Count}, nav.home={(reloadedMap.TryGetValue("nav.home", out var v) ? v : "<missing>")}");
+        bindingVm.ClearRemoteBinding(navHomeRow);
+        Check("Clear binding displays Not set in the editor",
+            navHomeRow.Gesture == string.Empty && navHomeRow.DisplayGesture == "Not set" &&
+            bindingVm.HasRemoteBindingChanges);
+        bindingVm.ResetRemoteBinding(navHomeRow);
+        Check("Reset individual binding restores its default immediately",
+            navHomeRow.Gesture == "Home" && navHomeRow.DisplayGesture == "Home");
+        bindingVm.RestoreDefaultRemoteBindings();
+        Check("Restore Default Bindings restores every action in the editor",
+            bindingRows.All(r =>
+            {
+                var def = EmbyLauncher.Core.Remote.RemoteCommands.Get(r.ActionId);
+                return def is not null &&
+                       r.Gesture == EmbyLauncher.Core.Remote.RemoteKeyGesture.Parse(def.DefaultGesture).ToShortcutString();
+            }));
+        bindingVm.SaveRemoteBindings();
+        bindingVm.ToggleRecordRemoteBinding(navHomeRow);
+        bindingVm.CaptureRemoteWpfKey(Key.K, ModifierKeys.Control, out _);
+        bindingVm.CancelRemoteBindings();
+        var refreshedNavHome = bindingVm.RemoteBindingGroups.SelectMany(g => g.Items)
+            .First(r => r.ActionId == "nav.home");
+        Check("Cancel Changes discards unsaved bindings and ends recording",
+            refreshedNavHome.Gesture == "Home" && !bindingVm.HasRemoteBindingChanges &&
+            !bindingVm.IsRecordingRemoteBinding && refreshedNavHome.DisplayGesture == "Home");
+
+        var libraryTile = new EmbyLauncher.App.ViewModels.ItemTile(new BaseItemDto
+        {
+            Id = "lib-movie", Name = "Sample Movie", Type = "Movie", MediaType = "Video",
+            ProductionYear = 2024, RunTimeTicks = TimeSpan.FromMinutes(95).Ticks
+        });
+        smokeMain.Library.Items.Add(libraryTile);
+        smokeMain.Library.UpdateViewport(1664, 770);
+        smokeMain.Library.RefreshLibraryMetrics();
+        var effectiveLibraryDensity = smokeSettings.Current.Display.ResolveLibraryDensity();
+        var initialLibraryMetrics = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(
+            1664, 770, effectiveLibraryDensity);
+        Check("Library tiles use responsive density-based 16:9 metrics",
+            effectiveLibraryDensity == 6 &&
+            smokeMain.Library.ColumnCount == initialLibraryMetrics.Columns &&
+            Math.Abs(libraryTile.ArtworkWidth - initialLibraryMetrics.TileWidth) < 0.6 &&
+            Math.Abs(libraryTile.ArtworkHeight - initialLibraryMetrics.TileHeight) < 0.6 &&
+            Math.Abs(libraryTile.ArtworkWidth / libraryTile.ArtworkHeight - 16.0 / 9.0) < 0.01,
+            $"{libraryTile.ArtworkWidth:0.##}x{libraryTile.ArtworkHeight:0.##}, cols={smokeMain.Library.ColumnCount}");
+
+        smokeMain.SettingsVm.LibraryDensity = 1;
+        Check("Library density minimum creates one large artwork per row immediately",
+            smokeMain.Library.ColumnCount == 1 &&
+            smokeSettings.Current.Display.LibraryDensity == 1 &&
+            Math.Abs(libraryTile.ArtworkWidth - 1648) < 0.6 &&
+            Math.Abs(libraryTile.ArtworkHeight / libraryTile.ArtworkWidth - 9.0 / 16.0) < 0.001,
+            $"{libraryTile.ArtworkWidth:0.##}x{libraryTile.ArtworkHeight:0.##}, cols={smokeMain.Library.ColumnCount}");
+
+        smokeMain.SettingsVm.LibraryDensity = 10;
+        Check("Library density maximum creates a dense multi-column 16:9 grid",
+            smokeMain.Library.ColumnCount > initialLibraryMetrics.Columns &&
+            smokeMain.Library.VisibleRowCount > 1 &&
+            libraryTile.ArtworkWidth < initialLibraryMetrics.TileWidth &&
+            Math.Abs(libraryTile.ArtworkWidth / libraryTile.ArtworkHeight - 16.0 / 9.0) < 0.01 &&
+            smokeSettings.Current.Display.LibraryDensity == 10,
+            $"cols={smokeMain.Library.ColumnCount}, rows={smokeMain.Library.VisibleRowCount}, tile={libraryTile.ArtworkWidth:0.##}");
+
+        smokeMain.SettingsVm.LibraryDensity = 4;
+        Check("Library density intermediate value applies immediately and persists",
+            smokeMain.Library.ColumnCount == 4 &&
+            Math.Abs(libraryTile.ArtworkWidth - 400) < 0.6 &&
+            Math.Abs(libraryTile.ArtworkHeight - 225) < 0.6 &&
+            smokeMain.SettingsVm.LibraryDensityText == "4 / 10" &&
+            smokeSettings.Current.Display.LibraryDensity == 4,
+            $"{libraryTile.ArtworkWidth:0.##}x{libraryTile.ArtworkHeight:0.##}, cols={smokeMain.Library.ColumnCount}");
+
+        smokeMain.Library.UpdateViewport(1824, 770);
+        var collapsedMetrics = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(1824, 770, 4);
+        Check("Library grid reflows when the available width grows",
+            smokeMain.Library.ColumnCount == collapsedMetrics.Columns &&
+            Math.Abs(libraryTile.ArtworkWidth - collapsedMetrics.TileWidth) < 0.6,
+            $"cols={smokeMain.Library.ColumnCount}, tile={libraryTile.ArtworkWidth:0.##}");
+
+        smokeMain.SettingsVm.LibraryDensity = 6;
+        smokeMain.Library.UpdateViewport(1664, 770);
+        var listBefore = smokeSettings.Current.Display.ListViewByDefault;
+        smokeMain.Library.IsGrid = !smokeMain.Library.IsGrid;
+        Check("Library grid/list toggle persists to settings",
+            smokeSettings.Current.Display.ListViewByDefault != listBefore &&
+            smokeSettings.Current.Display.ListViewByDefault == !smokeMain.Library.IsGrid);
+        smokeMain.Library.IsGrid = true;
+    }
+    catch (Exception ex)
+    {
+        Check("Homepage with media tiles lays out without errors", false, ex.Message);
+    }
+
+    try
+    {
+        var mainWindow = new EmbyLauncher.App.MainWindow { DataContext = smokeMain };
+        Check("Main window is borderless fullscreen with minimal sidebar hooks",
+            mainWindow.WindowStyle == WindowStyle.None &&
+            mainWindow.ResizeMode == ResizeMode.NoResize &&
+            mainWindow.WindowState == WindowState.Maximized &&
+            smokeMain.IsSidebarCollapsed == smokeSettings.Current.General.SidebarCollapsed &&
+            smokeMain.SidebarToggleLabel is "Collapse" or "Expand");
+        mainWindow.Close();
+    }
+    catch (Exception ex)
+    {
+        Check("Main window is borderless fullscreen with minimal sidebar hooks", false, ex.Message);
+    }
 
     Check("Keyboard shortcut gestures parse", ShortcutService.TryParseGesture("Ctrl+F", out _) &&
                                               ShortcutService.TryParseGesture("Alt+Left", out _) &&
@@ -1212,12 +2202,15 @@ if (Environment.GetEnvironmentVariable("EMBY_TEST_INTERNAL_PLAYBACK") == "1" && 
     var playBundle = playProfile is null ? null : playSettings.LoadCredentials(playProfile.Id);
     var playSecret = playBundle?.ApiKey ?? playBundle?.AccessToken;
 
-    if (playProfile is not null && !string.IsNullOrWhiteSpace(playSecret))
+    if (playProfile is not null && (!string.IsNullOrWhiteSpace(playSecret) || !string.IsNullOrWhiteSpace(playBundle?.Password)))
     {
-        using var api = new EmbyApiClient(testUrl, "tests-internal-device", playLogger, 30);
-        var auth = playBundle!.ApiKey is not null
-            ? api.AuthenticateApiKeyAsync(playBundle.ApiKey, playProfile.UserId).GetAwaiter().GetResult()
-            : api.AuthenticateTokenAsync(playBundle.AccessToken!, playProfile.UserId).GetAwaiter().GetResult();
+        var playUrl = string.IsNullOrWhiteSpace(playProfile.Url) ? testUrl : playProfile.Url;
+        using var api = new EmbyApiClient(playUrl, "tests-internal-device", playLogger, 30);
+        var auth = playProfile.AuthMethod == AuthMethod.UserPassword && !string.IsNullOrWhiteSpace(playBundle?.Password)
+            ? api.AuthenticatePasswordAsync(playProfile.Username ?? string.Empty, playBundle!.Password).GetAwaiter().GetResult()
+            : playBundle?.ApiKey is not null
+                ? api.AuthenticateApiKeyAsync(playBundle.ApiKey, playProfile.UserId).GetAwaiter().GetResult()
+                : api.AuthenticateTokenAsync(playBundle?.AccessToken ?? string.Empty, playProfile.UserId).GetAwaiter().GetResult();
         Check("Internal playback authenticates against the live server", auth.Success, auth.Error);
         if (auth.Success)
         {
@@ -1311,6 +2304,8 @@ internal sealed class StubEmbyServer : IDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _acceptLoop;
+    private readonly object _requestSync = new();
+    private readonly List<(string Method, string Path, string Body)> _requests = new();
 
     public StubEmbyServer()
     {
@@ -1322,6 +2317,10 @@ internal sealed class StubEmbyServer : IDisposable
 
     public int Port { get; }
     public string Url => $"http://127.0.0.1:{Port}";
+    public IReadOnlyList<(string Method, string Path, string Body)> Requests
+    {
+        get { lock (_requestSync) return _requests.ToList(); }
+    }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
@@ -1378,6 +2377,7 @@ internal sealed class StubEmbyServer : IDisposable
                     ? ExtractToken(authorization)
                     : null;
 
+            lock (_requestSync) _requests.Add((method, path, bodyText));
             var (status, json) = Route(method, path, token, bodyText);
             var payload = Encoding.UTF8.GetBytes(json);
             var reason = status switch
@@ -1479,6 +2479,43 @@ internal sealed class StubEmbyServer : IDisposable
             return (200, """
                 {"Items":[{"Id":"ep-1","Name":"Pilot","Type":"Episode","SeriesName":"Stub Show"}],"TotalRecordCount":1}
                 """);
+
+        if (method == "POST" && path.Equals("/Items/item-1/PlaybackInfo", StringComparison.OrdinalIgnoreCase))
+            return (200, """
+                {
+                  "PlaySessionId": "pi-session-123",
+                  "MediaSources": [
+                    {
+                      "Id": "source-pi",
+                      "Container": "mkv",
+                      "RunTimeTicks": 72000000000,
+                      "SupportsDirectPlay": true,
+                      "SupportsDirectStream": true,
+                      "SupportsTranscoding": true,
+                      "DirectStreamUrl": "/videos/item-1/stream.mkv?Static=true&MediaSourceId=source-pi",
+                      "TranscodingUrl": "/videos/item-1/master.m3u8?MediaSourceId=source-pi",
+                      "DefaultAudioStreamIndex": 1,
+                      "DefaultSubtitleStreamIndex": 2,
+                      "MediaStreams": [
+                        {"Index":0,"Type":"Video","Codec":"h264","Width":1920,"Height":1080},
+                        {"Index":1,"Type":"Audio","Codec":"aac","Language":"eng","IsDefault":true},
+                        {"Index":2,"Type":"Subtitle","Codec":"srt","Language":"eng","IsExternal":true,"DeliveryUrl":"/Videos/item-1/source-pi/Subtitles/2/Stream.srt"}
+                      ],
+                      "Chapters": [
+                        {"StartPositionTicks": 0, "Name": "Intro"},
+                        {"StartPositionTicks": 300000000, "Name": "Scene"}
+                      ]
+                    }
+                  ]
+                }
+                """);
+
+        if (method == "POST" && path.Equals("/Sessions/Playing", StringComparison.OrdinalIgnoreCase))
+            return (200, "{}");
+        if (method == "POST" && path.Equals("/Sessions/Playing/Progress", StringComparison.OrdinalIgnoreCase))
+            return (200, "{}");
+        if (method == "POST" && path.Equals("/Sessions/Playing/Stopped", StringComparison.OrdinalIgnoreCase))
+            return (200, "{}");
 
         if (path.Equals($"/Users/{UserId}/Items/Latest", StringComparison.OrdinalIgnoreCase))
             return (200, """
@@ -1637,6 +2674,145 @@ internal sealed class StubHttpServer : IDisposable
     }
 }
 
+internal sealed class FakeRemoteInputInjector : EmbyLauncher.Core.Remote.IRemoteInputInjector
+{
+    public List<EmbyLauncher.Core.Remote.RemoteKeyGesture> KeyGestures { get; } = new();
+    public List<EmbyLauncher.Core.Remote.RemoteMouseCommand> MouseCommands { get; } = new();
+    public bool LeftDown { get; private set; }
+    public bool RightDown { get; private set; }
+    public int ReleaseAllInputsCount { get; private set; }
+    public int LastKeyGestureCount => KeyGestures.Count;
+    public EmbyLauncher.Core.Remote.RemoteKeyGesture? LastKeyGesture =>
+        KeyGestures.Count == 0 ? null : KeyGestures[^1];
+    public EmbyLauncher.Core.Remote.RemoteMouseCommand? LastMouseCommand =>
+        MouseCommands.Count == 0 ? null : MouseCommands[^1];
+
+    public EmbyLauncher.Core.Remote.RemoteInputResult InjectKeyChord(
+        EmbyLauncher.Core.Remote.RemoteKeyGesture gesture)
+    {
+        KeyGestures.Add(gesture);
+        return EmbyLauncher.Core.Remote.RemoteInputResult.Success();
+    }
+
+    public EmbyLauncher.Core.Remote.RemoteInputResult InjectMouse(
+        EmbyLauncher.Core.Remote.RemoteMouseCommand command)
+    {
+        MouseCommands.Add(command);
+        switch (command.Action)
+        {
+            case EmbyLauncher.Core.Remote.RemoteMouseAction.LeftDown: LeftDown = true; break;
+            case EmbyLauncher.Core.Remote.RemoteMouseAction.LeftUp: LeftDown = false; break;
+            case EmbyLauncher.Core.Remote.RemoteMouseAction.RightDown: RightDown = true; break;
+            case EmbyLauncher.Core.Remote.RemoteMouseAction.RightUp: RightDown = false; break;
+        }
+        return EmbyLauncher.Core.Remote.RemoteInputResult.Success();
+    }
+
+    public void ReleaseAllInputs()
+    {
+        ReleaseAllInputsCount++;
+        LeftDown = false;
+        RightDown = false;
+    }
+}
+
+internal sealed class TestRemotePlaybackController : EmbyLauncher.Core.Remote.IRemotePlaybackController
+{
+    private readonly object _sync = new();
+    private readonly EmbyLauncher.Core.Remote.RemotePlaybackState _state = new()
+    {
+        HasMedia = true,
+        IsPlaying = true,
+        IsPaused = false,
+        CanSeek = true,
+        PositionTicks = TimeSpan.FromSeconds(20).Ticks,
+        DurationTicks = TimeSpan.FromSeconds(120).Ticks,
+        Volume = 50,
+        IsMuted = false,
+        ItemId = "remote-item-1",
+        Title = "Stub Movie",
+        Subtitle = "Remote test",
+        MediaType = "Video",
+        State = "playing"
+    };
+
+    public string? LastCommand { get; private set; }
+    public List<string> Commands { get; } = new();
+
+    public Task<EmbyLauncher.Core.Remote.RemotePlaybackState> GetStateAsync(CancellationToken ct = default)
+    {
+        lock (_sync) return Task.FromResult(Clone());
+    }
+
+    public Task<EmbyLauncher.Core.Remote.RemoteCommandResult> ExecuteAsync(string commandId, CancellationToken ct = default)
+    {
+        lock (_sync)
+        {
+            LastCommand = commandId;
+            Commands.Add(commandId);
+            switch (commandId)
+            {
+                case "play.toggle":
+                case "play.toggleAlt":
+                    if (!_state.HasMedia) break;
+                    if (_state.IsPaused) { _state.IsPaused = false; _state.IsPlaying = true; }
+                    else if (_state.IsPlaying) { _state.IsPlaying = false; _state.IsPaused = true; }
+                    else { _state.IsPlaying = true; }
+                    _state.State = _state.IsPaused ? "paused" : _state.IsPlaying ? "playing" : "stopped";
+                    break;
+                case "play.stop":
+                    _state.HasMedia = false;
+                    _state.IsPlaying = false;
+                    _state.IsPaused = false;
+                    _state.State = "idle";
+                    break;
+                case "play.rewind":
+                case "play.rewindArrow":
+                    _state.PositionTicks = Math.Max(0, _state.PositionTicks - TimeSpan.FromSeconds(10).Ticks);
+                    break;
+                case "play.fastForward":
+                case "play.fastForwardArrow":
+                    _state.PositionTicks = Math.Min(_state.DurationTicks, _state.PositionTicks + TimeSpan.FromSeconds(10).Ticks);
+                    break;
+                case "volume.up":
+                    _state.Volume = Math.Min(100, _state.Volume + 5);
+                    break;
+                case "volume.down":
+                    _state.Volume = Math.Max(0, _state.Volume - 5);
+                    break;
+                case "volume.mute":
+                case "volume.muteAlt":
+                    _state.IsMuted = !_state.IsMuted;
+                    break;
+                default:
+                    return Task.FromResult(EmbyLauncher.Core.Remote.RemoteCommandResult.Success(Clone()));
+            }
+            return Task.FromResult(EmbyLauncher.Core.Remote.RemoteCommandResult.Success(Clone()));
+        }
+    }
+
+    private EmbyLauncher.Core.Remote.RemotePlaybackState Clone() => new()
+    {
+        HasMedia = _state.HasMedia,
+        IsPlaying = _state.IsPlaying,
+        IsPaused = _state.IsPaused,
+        IsAudio = _state.IsAudio,
+        CanSeek = _state.CanSeek,
+        PositionTicks = _state.PositionTicks,
+        DurationTicks = _state.DurationTicks,
+        Volume = _state.Volume,
+        IsMuted = _state.IsMuted,
+        ItemId = _state.ItemId,
+        Title = _state.Title,
+        Subtitle = _state.Subtitle,
+        MediaType = _state.MediaType,
+        AudioStreamIndex = _state.AudioStreamIndex,
+        SubtitleStreamIndex = _state.SubtitleStreamIndex,
+        ChapterTitle = _state.ChapterTitle,
+        State = _state.State
+    };
+}
+
 /// <summary>Reachable HTTP server that is deliberately not an Emby Server.</summary>
 internal sealed class StubHtmlServer : IDisposable
 {
@@ -1724,3 +2900,4 @@ internal sealed class StubConnectServer : IDisposable
         return values;
     }
 }
+

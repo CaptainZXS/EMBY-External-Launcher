@@ -17,7 +17,7 @@ public sealed class LibVlcEngine : IPlaybackEngine, IDisposable
     private DateTime _lastPush = DateTime.MinValue;
     private PlaybackSource? _source;
     private Media? _media;
-    private bool _audioOnly;
+    private readonly bool _audioOnly;
     private bool _disposed;
     private int _volumePercent = 80;
     private bool _muted;
@@ -27,7 +27,9 @@ public sealed class LibVlcEngine : IPlaybackEngine, IDisposable
     /// <summary>Unthrottled status for smooth UI progress bars; never sent to Emby.</summary>
     public event EventHandler<PlaybackStatusSnapshot>? UiStatusChanged;
     public event EventHandler<string>? Error;
-    public bool IsPlaying => Player.State is VLCState.Playing or VLCState.Buffering or VLCState.Opening;
+    public bool IsPlaying => !_disposed &&
+                             Player.State is VLCState.Playing or VLCState.Buffering or VLCState.Opening;
+    public bool IsDisposed => _disposed;
 
     public LibVlcEngine(AppLogger logger, bool audioOnly, bool hardwareAcceleration)
     {
@@ -39,12 +41,11 @@ public sealed class LibVlcEngine : IPlaybackEngine, IDisposable
             var options = new List<string>
             {
                 "--no-video-title-show",
-                "--network-caching=1000",
+                "--network-caching=1500",
                 "--file-caching=300",
                 "--live-caching=300",
-                audioOnly ? "--no-video" : "--avcodec-hw=none"
+                audioOnly ? "--no-video" : (hardwareAcceleration ? "--avcodec-hw=any" : "--avcodec-hw=none")
             };
-            if (!audioOnly && hardwareAcceleration) options[options.Count - 1] = "--avcodec-hw=any";
             _libVlc = new LibVLC(options.ToArray());
             Player = new MediaPlayer(_libVlc);
 
@@ -67,31 +68,68 @@ public sealed class LibVlcEngine : IPlaybackEngine, IDisposable
 
     public Task<bool> PlayAsync(PlaybackSource source, long startTicks, CancellationToken ct = default)
     {
+        if (_disposed) return Task.FromResult(false);
         _source = source;
         try
         {
+            // Stop the previous item before releasing its Media object so VLC is
+            // never left decoding a disposed resource.
+            if (Player.State is VLCState.Playing or VLCState.Paused or VLCState.Opening or VLCState.Buffering)
+            {
+                try { Player.Stop(); }
+                catch (Exception ex) { _logger.Debug("Playback", $"Previous media stop: {ex.Message}"); }
+            }
             _media?.Dispose();
+            _media = null;
+
+            if (string.IsNullOrWhiteSpace(source.Url))
+            {
+                Error?.Invoke(this, "The media URL is invalid or empty.");
+                return Task.FromResult(false);
+            }
+
             var media = new Media(_libVlc, source.Url, FromType.FromLocation);
             _media = media;
-            if (startTicks > 0) media.AddOption($":start-time={startTicks / TicksPerMillisecond / 1000d:F3}");
+            if (startTicks > 0)
+                media.AddOption($":start-time={Math.Max(0, startTicks) / TicksPerMillisecond / 1000d:F3}");
+            foreach (var header in source.RequiredHttpHeaders)
+            {
+                if (string.IsNullOrWhiteSpace(header.Key) || string.IsNullOrWhiteSpace(header.Value)) continue;
+                if (header.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase))
+                    media.AddOption($":http-user-agent={header.Value}");
+                else if (header.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase))
+                    media.AddOption($":http-referrer={header.Value}");
+                else
+                    media.AddOption($":http-header={header.Key}: {header.Value}");
+            }
             if (_audioOnly)
             {
                 media.AddOption(":no-video");
-                if (!string.IsNullOrWhiteSpace(source.AudioTracks.FirstOrDefault(t => t.IsDefault)?.Language))
-                    media.AddOption($":audio-language={source.AudioTracks.First(t => t.IsDefault).Language}");
+                var defaultAudio = source.AudioTracks.FirstOrDefault(t => t.IsDefault)
+                                   ?? source.AudioTracks.FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(defaultAudio?.Language) &&
+                    !string.Equals(defaultAudio!.Language, "und", StringComparison.OrdinalIgnoreCase))
+                    media.AddOption($":audio-language={defaultAudio.Language}");
             }
             else
             {
-                var subtitle = source.SubtitleTracks.FirstOrDefault(t => t.IsDefault) ??
-                               source.SubtitleTracks.FirstOrDefault();
+                var subtitle = source.SubtitleTracks.FirstOrDefault(t => t.IsDefault);
                 if (subtitle?.IsExternal == true && !string.IsNullOrWhiteSpace(subtitle.ExternalUrl))
                     media.AddOption($":sub-file={subtitle.ExternalUrl}");
-                if (!string.IsNullOrWhiteSpace(subtitle?.Language))
-                    media.AddOption($":sub-language={subtitle!.Language}");
+                if (!string.IsNullOrWhiteSpace(subtitle?.Language) &&
+                    !string.Equals(subtitle!.Language, "und", StringComparison.OrdinalIgnoreCase))
+                    media.AddOption($":sub-language={subtitle.Language}");
             }
 
             ct.ThrowIfCancellationRequested();
-            Player.Play(media);
+            var started = Player.Play(media);
+            if (!started)
+            {
+                _logger.Warning("Playback", $"LibVLC refused to start playback for {Redact(source.Url)}.");
+                Error?.Invoke(this, "The internal player could not start the stream. " +
+                                    "The media may be unavailable or the format unsupported.");
+                return Task.FromResult(false);
+            }
             _logger.Info("Playback", $"Internal engine playing {source.Method} stream: {Redact(source.Url)}");
             Push(PlaybackStateKind.Opening, force: true);
             return Task.FromResult(true);
@@ -106,13 +144,15 @@ public sealed class LibVlcEngine : IPlaybackEngine, IDisposable
 
     public Task PauseAsync(CancellationToken ct = default)
     {
-        if (Player.CanPause) Player.Pause();
+        if (_disposed) return Task.CompletedTask;
+        if (Player.CanPause && Player.State == VLCState.Playing) Player.Pause();
         Push(PlaybackStateKind.Paused, force: true);
         return Task.CompletedTask;
     }
 
     public Task ResumeAsync(CancellationToken ct = default)
     {
+        if (_disposed) return Task.CompletedTask;
         if (Player.State == VLCState.Paused) Player.Pause();
         Push(PlaybackStateKind.Playing, force: true);
         return Task.CompletedTask;
@@ -120,74 +160,142 @@ public sealed class LibVlcEngine : IPlaybackEngine, IDisposable
 
     public Task StopAsync(CancellationToken ct = default)
     {
-        Player.Stop();
+        if (_disposed) return Task.CompletedTask;
+        try { Player.Stop(); }
+        catch (Exception ex) { _logger.Debug("Playback", $"Engine stop: {ex.Message}"); }
         Push(PlaybackStateKind.Stopped, force: true);
         return Task.CompletedTask;
     }
 
     public Task SeekAsync(long ticks, CancellationToken ct = default)
     {
-        Player.Time = ticks / TicksPerMillisecond;
+        if (_disposed) return Task.CompletedTask;
+        if (Player.IsSeekable)
+            Player.Time = Math.Max(0, ticks) / TicksPerMillisecond;
         Push(CurrentState(), force: true);
+        UiStatusChanged?.Invoke(this, Snapshot());
         return Task.CompletedTask;
     }
 
     public Task SetVolumeAsync(int level, bool muted, CancellationToken ct = default)
     {
+        if (_disposed) return Task.CompletedTask;
         _volumePercent = Math.Clamp(level, 0, 100);
         _muted = muted;
-        // LibVLC uses 0..200 where 100 is unity gain.
-        Player.Volume = _muted ? 0 : _volumePercent * 2;
-        Player.Mute = _muted;
-        return Task.FromResult(0);
+        // LibVLC volume is a percentage (0 = mute, 100 = 0 dB). Never scale it.
+        try
+        {
+            Player.Volume = _volumePercent;
+            Player.Mute = _muted;
+        }
+        catch (Exception ex) { _logger.Debug("Playback", $"Volume change failed: {ex.Message}"); }
+        UiStatusChanged?.Invoke(this, Snapshot());
+        return Task.CompletedTask;
     }
 
     public Task SelectAudioTrackAsync(int index, CancellationToken ct = default)
     {
-        Player.SetAudioTrack(index);
+        if (_disposed) return Task.CompletedTask;
+        try { Player.SetAudioTrack(index); }
+        catch (Exception ex) { _logger.Debug("Playback", $"Audio track selection: {ex.Message}"); }
         return Task.CompletedTask;
     }
 
     public Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default)
     {
-        Player.SetSpu(index);
+        if (_disposed) return Task.CompletedTask;
+        try { Player.SetSpu(index); }
+        catch (Exception ex) { _logger.Debug("Playback", $"Subtitle track selection: {ex.Message}"); }
         return Task.CompletedTask;
     }
 
-    public PlaybackStatusSnapshot Snapshot() => new()
+    public Task<bool> SetRateAsync(float rate, CancellationToken ct = default)
     {
-        State = CurrentState(),
-        PositionTicks = Player.Time * TicksPerMillisecond,
-        DurationTicks = Player.Length * TicksPerMillisecond,
-        VolumeLevel = _volumePercent,
-        IsMuted = _muted,
-        CanSeek = Player.IsSeekable
-    };
+        if (_disposed) return Task.FromResult(false);
+        try
+        {
+            var clamped = Math.Clamp(rate, 0.25f, 4.0f);
+            var result = Player.SetRate(clamped);
+            return Task.FromResult(result == 0);
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("Playback", $"Playback rate change failed: {ex.Message}");
+            return Task.FromResult(false);
+        }
+    }
 
-    private PlaybackStateKind CurrentState() => Player.State switch
+    public PlaybackStatusSnapshot Snapshot()
     {
-        VLCState.Playing => PlaybackStateKind.Playing,
-        VLCState.Paused => PlaybackStateKind.Paused,
-        VLCState.Opening or VLCState.Buffering => PlaybackStateKind.Opening,
-        VLCState.Ended => PlaybackStateKind.Completed,
-        VLCState.Error => PlaybackStateKind.Failed,
-        VLCState.Stopped or VLCState.NothingSpecial => PlaybackStateKind.Stopped,
-        _ => PlaybackStateKind.None
-    };
+        if (_disposed) return new PlaybackStatusSnapshot { State = PlaybackStateKind.Stopped };
+        try
+        {
+            var time = Math.Max(0, Player.Time);
+            var length = Math.Max(0, Player.Length);
+            return new PlaybackStatusSnapshot
+            {
+                State = CurrentState(),
+                PositionTicks = time * TicksPerMillisecond,
+                DurationTicks = length * TicksPerMillisecond,
+                VolumeLevel = _volumePercent,
+                IsMuted = _muted,
+                CanSeek = Player.IsSeekable
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("Playback", $"Engine snapshot unavailable: {ex.Message}");
+            return new PlaybackStatusSnapshot
+            {
+                State = PlaybackStateKind.Stopped,
+                VolumeLevel = _volumePercent,
+                IsMuted = _muted
+            };
+        }
+    }
+
+    private PlaybackStateKind CurrentState()
+    {
+        if (_disposed) return PlaybackStateKind.Stopped;
+        return Player.State switch
+        {
+            VLCState.Playing => PlaybackStateKind.Playing,
+            VLCState.Paused => PlaybackStateKind.Paused,
+            VLCState.Opening or VLCState.Buffering => PlaybackStateKind.Opening,
+            VLCState.Ended => PlaybackStateKind.Completed,
+            VLCState.Error => PlaybackStateKind.Failed,
+            VLCState.Stopped or VLCState.NothingSpecial => PlaybackStateKind.Stopped,
+            _ => PlaybackStateKind.None
+        };
+    }
 
     private void OnTimeChanged(object? sender, EventArgs e)
     {
+        if (_disposed) return;
         UiStatusChanged?.Invoke(this, Snapshot());
         Push(CurrentState());
     }
-    private void OnLengthChanged(object? sender, EventArgs e) => Push(CurrentState(), force: true);
+    private void OnLengthChanged(object? sender, EventArgs e)
+    {
+        Push(CurrentState(), force: true);
+        UiStatusChanged?.Invoke(this, Snapshot());
+    }
     private void OnPlaying(object? sender, EventArgs e) => Push(PlaybackStateKind.Playing, force: true);
     private void OnPaused(object? sender, EventArgs e) => Push(PlaybackStateKind.Paused, force: true);
     private void OnStopped(object? sender, EventArgs e) => Push(PlaybackStateKind.Stopped, force: true);
     private void OnOpening(object? sender, EventArgs e) => Push(PlaybackStateKind.Opening, force: true);
     private void OnBuffering(object? sender, EventArgs e) => Push(PlaybackStateKind.Opening);
     private void OnEndReached(object? sender, EventArgs e) => Push(PlaybackStateKind.Completed, force: true);
-    private void OnError(object? sender, EventArgs e) => Error?.Invoke(this, "The media could not be decoded by the internal player.");
+    private void OnError(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        var message = _source?.IsTranscode == true
+            ? "The server could not start the transcoded stream. The media may be unavailable or the server could not transcode it."
+            : "The stream could not be opened. The codec or container may be unsupported, or the network connection was interrupted.";
+        _logger.Warning("Playback", $"LibVLC encountered an error opening the stream: {message}");
+        Error?.Invoke(this, message);
+        Push(PlaybackStateKind.Failed, force: true);
+    }
 
     /// <summary>Throttle TimeChanged (which fires several times per second) to
     /// a sensible Emby progress interval, while always forwarding transitions.</summary>

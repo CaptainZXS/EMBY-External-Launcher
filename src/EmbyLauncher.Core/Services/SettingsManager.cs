@@ -29,6 +29,12 @@ public sealed class SettingsManager
 
     public AppSettings Current { get; private set; } = new();
 
+    /// <summary>Folder containing settings.json, secrets.dat and local service state.</summary>
+    public string DataDirectory => _folder;
+
+    /// <summary>Raised after settings.json has been saved successfully.</summary>
+    public event EventHandler? SettingsSaved;
+
     public SettingsManager(AppLogger logger, string? folder = null)
     {
         _logger = logger;
@@ -80,6 +86,8 @@ public sealed class SettingsManager
             {
                 WriteAllBytesAtomic(_settingsPath, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(Current, JsonOptions)));
             }
+            try { SettingsSaved?.Invoke(this, EventArgs.Empty); }
+            catch (Exception ex) { _logger.Warning("Settings", $"A settings change listener failed: {ex.Message}"); }
         }
         catch (Exception ex)
         {

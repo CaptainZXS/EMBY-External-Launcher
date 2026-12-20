@@ -36,6 +36,9 @@ public sealed class PlaybackEngineRouter : IPlaybackEngine
     private void OnStatus(object? sender, PlaybackStatusSnapshot status) => StatusChanged?.Invoke(this, status);
     private void OnError(object? sender, string message) => Error?.Invoke(this, message);
 
+    public PlaybackStatusSnapshot Snapshot() =>
+        _active?.Snapshot() ?? new PlaybackStatusSnapshot { State = PlaybackStateKind.Stopped };
+
     public Task<bool> PlayAsync(PlaybackSource source, long startTicks, CancellationToken ct = default) =>
         _active?.PlayAsync(source, startTicks, ct) ?? Task.FromResult(false);
     public Task PauseAsync(CancellationToken ct = default) => _active?.PauseAsync(ct) ?? Task.CompletedTask;
@@ -48,4 +51,6 @@ public sealed class PlaybackEngineRouter : IPlaybackEngine
         _active?.SelectAudioTrackAsync(index, ct) ?? Task.CompletedTask;
     public Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default) =>
         _active?.SelectSubtitleTrackAsync(index, ct) ?? Task.CompletedTask;
+    public Task<bool> SetRateAsync(float rate, CancellationToken ct = default) =>
+        _active?.SetRateAsync(rate, ct) ?? Task.FromResult(false);
 }

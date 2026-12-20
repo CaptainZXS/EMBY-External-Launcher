@@ -62,6 +62,10 @@ public sealed class AppPlaybackFacade
     public Task SetPausedAsync(bool paused, CancellationToken ct = default) => Current?.SetPausedAsync(paused, ct) ?? Task.CompletedTask;
     public Task SetVolumeAsync(int level, bool muted, CancellationToken ct = default) =>
         Current?.SetVolumeAsync(level, muted, ct) ?? Task.CompletedTask;
+    public Task SetVolumeLiveAsync(int level, bool muted, CancellationToken ct = default) =>
+        Current?.SetVolumeLiveAsync(level, muted, ct) ?? Task.CompletedTask;
+    public Task<bool> SetRateAsync(float rate, CancellationToken ct = default) =>
+        Current?.SetRateAsync(rate, ct) ?? Task.FromResult(false);
     public Task SelectAudioTrackAsync(int index, CancellationToken ct = default) =>
         Current?.SelectAudioTrackAsync(index, ct) ?? Task.CompletedTask;
     public Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default) =>

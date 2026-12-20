@@ -270,12 +270,153 @@
                                   IsChecked="{Binding KeyboardPrefs.RemoteControlEnabled}"/>
                     </StackPanel>
 
+                    <!-- ================================================ REMOTE CONTROLS / KEY BINDINGS -->
+                    <StackPanel Visibility="{Binding SelectedSectionKey, Converter={StaticResource IsSection}, ConverterParameter=app-remote-controls}">
+                        <TextBlock Text="Remote Controls / Key Bindings" Style="{StaticResource GroupTitle}" Margin="0,0,0,6"/>
+                        <TextBlock Text="The Android remote sends logical actions. Windows looks up each action's saved key combination and injects it into the currently focused application. When Emby External Launcher itself is the active foreground player, playback actions control the launcher directly."
+                                   Style="{StaticResource Hint}" MaxWidth="760" HorizontalAlignment="Left"/>
+
+                        <Border Background="#14263B" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1"
+                                CornerRadius="8" Padding="12,9" Margin="0,12,0,4"
+                                Visibility="{Binding IsRecordingRemoteBinding, Converter={StaticResource BoolToVis}}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Ellipse Width="8" Height="8" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                                <TextBlock Grid.Column="1" Text="{Binding RemoteRecordingHint}" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="2" Content="Cancel recording" Style="{StaticResource SmallButton}"
+                                        Margin="10,0,0,0" Command="{Binding CancelRemoteRecordingCommand}"/>
+                            </Grid>
+                        </Border>
+
+                        <Grid Margin="0,12,0,8">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Save Changes" Style="{StaticResource PrimaryButton}"
+                                        Command="{Binding SaveRemoteBindingsCommand}"/>
+                                <Button Content="Cancel Changes" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
+                                        Command="{Binding CancelRemoteBindingsCommand}"/>
+                                <Button Content="Restore Default Bindings" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
+                                        Command="{Binding RestoreDefaultRemoteBindingsCommand}"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding RemoteBindingStatus}" Style="{StaticResource Muted}"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="16,0,0,0"
+                                       TextWrapping="Wrap" MaxWidth="380"/>
+                        </Grid>
+
+                        <ItemsControl ItemsSource="{Binding RemoteBindingGroups}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,0,0,14">
+                                        <TextBlock Text="{Binding Title}" Foreground="{StaticResource AccentBrush}"
+                                                   FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                        <ItemsControl ItemsSource="{Binding Items}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border CornerRadius="6" Padding="12,8" Margin="0,0,0,2">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="Transparent"/>
+                                                                <Setter Property="BorderBrush" Value="{StaticResource BorderBrushKey}"/>
+                                                                <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsRecording}" Value="True">
+                                                                        <Setter Property="Background" Value="#1B3047"/>
+                                                                        <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="250"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="13"/>
+                                                                <TextBlock Text="{Binding ActionId}" Style="{StaticResource Muted}"
+                                                                           FontFamily="Consolas" FontSize="10.5" Margin="0,2,0,0"/>
+                                                            </StackPanel>
+                                                            <Border Grid.Column="1" Background="{StaticResource InputBrush}"
+                                                                    BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1"
+                                                                    CornerRadius="6" Padding="10,6" Margin="0,0,12,0"
+                                                                    VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding DisplayGesture}" FontFamily="Consolas"
+                                                                           FontSize="12" FontWeight="SemiBold"
+                                                                           Foreground="{StaticResource TextBrush}"
+                                                                           TextTrimming="CharacterEllipsis"/>
+                                                            </Border>
+                                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <Button Content="{Binding RecordButtonText}" Style="{StaticResource SmallButton}"
+                                                                        MinWidth="86"
+                                                                        Command="{Binding DataContext.ToggleRecordRemoteBindingCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                        CommandParameter="{Binding}"/>
+                                                                <Button Content="Reset" Style="{StaticResource SmallButton}" Margin="6,0,0,0"
+                                                                        Command="{Binding DataContext.ResetRemoteBindingCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                        CommandParameter="{Binding}"/>
+                                                                <Button Content="Clear" Style="{StaticResource SmallButton}" Margin="6,0,0,0"
+                                                                        Command="{Binding DataContext.ClearRemoteBindingCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                        CommandParameter="{Binding}"/>
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <TextBlock Text="Tip: click Record Key, press a single key or a modifier combination (for example Ctrl + Shift + F), then click Save Changes. Press Esc while recording to cancel. Duplicate combinations are detected and can replace the existing binding only after you confirm."
+                                   Style="{StaticResource Hint}" MaxWidth="760" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+                    </StackPanel>
+
                     <!-- ================================================ DISPLAY -->
                     <StackPanel Visibility="{Binding SelectedSectionKey, Converter={StaticResource IsSection}, ConverterParameter=user-display}">
-                        <TextBlock Text="Appearance" Style="{StaticResource GroupTitle}" Margin="0,0,0,6"/>
-                        <TextBlock Text="Poster width (pixels)" Style="{StaticResource Label}"/>
+                        <TextBlock Text="Homepage artwork" Style="{StaticResource GroupTitle}" Margin="0,0,0,6"/>
+                        <TextBlock Text="Artwork size" Style="{StaticResource Label}"/>
+                        <ComboBox Width="260" HorizontalAlignment="Left"
+                                  ItemsSource="{Binding HomeArtworkSizePresets}"
+                                  SelectedItem="{Binding HomeArtworkSize, Mode=TwoWay}"/>
+                        <TextBlock Text="Fine adjustment: artwork size on the homepage" Style="{StaticResource Label}"/>
+                        <StackPanel Orientation="Horizontal">
+                            <Slider Width="260" Minimum="{Binding HomeArtworkWidthMin}"
+                                    Maximum="{Binding HomeArtworkWidthMax}" SmallChange="5" LargeChange="20"
+                                    IsSnapToTickEnabled="False" VerticalAlignment="Center"
+                                    Value="{Binding HomeArtworkWidth, Mode=TwoWay}"/>
+                            <TextBlock Text="{Binding HomeArtworkWidthText}" Style="{StaticResource Muted}"
+                                       VerticalAlignment="Center" Margin="10,0,0,0"/>
+                        </StackPanel>
+                        <TextBlock Text="Changes apply immediately to every homepage artwork row and are saved."
+                                   Style="{StaticResource Hint}"/>
+
+                        <TextBlock Text="Library artwork" Style="{StaticResource GroupTitle}" Margin="0,16,0,6"/>
+                        <TextBlock Text="Artwork density (1 = large artwork per row, 10 = dense grid)"
+                                   Style="{StaticResource Label}"/>
+                        <StackPanel Orientation="Horizontal">
+                            <Slider Width="260" Minimum="{Binding LibraryDensityMin}"
+                                    Maximum="{Binding LibraryDensityMax}" SmallChange="1" LargeChange="1"
+                                    TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    Value="{Binding LibraryDensity, Mode=TwoWay}"
+                                    ToolTip="Controls how many library artwork columns and rows are visible"/>
+                            <TextBlock Text="{Binding LibraryDensityText}" Style="{StaticResource Muted}"
+                                       VerticalAlignment="Center" Margin="10,0,0,0"/>
+                            <TextBlock Text="{Binding LibraryDensityDetail}" Style="{StaticResource Muted}"
+                                       VerticalAlignment="Center" Margin="10,0,0,0"/>
+                        </StackPanel>
+                        <TextBlock Text="Artwork dimensions are calculated from the available window space and density, keeping the 16:9 landscape ratio. Columns and visible rows reflow automatically as the sidebar or slider changes; changes apply and save immediately."
+                                   Style="{StaticResource Hint}"/>
+
+                        <TextBlock Text="Appearance" Style="{StaticResource GroupTitle}" Margin="0,16,0,6"/>
+                        <TextBlock Text="Poster width for details and search (pixels)" Style="{StaticResource Label}"/>
                         <TextBox Style="{StaticResource Field}" Text="{Binding Display.PosterWidth}"/>
-                        <TextBlock Text="Grid density (1 = comfortable, 2 = dense)" Style="{StaticResource Label}"/>
+                        <TextBlock Text="Poster tile density for details and search (1 = comfortable, 2 = dense)"
+                                   Style="{StaticResource Label}"/>
                         <TextBox Style="{StaticResource Field}" Text="{Binding Display.GridDensity}"/>
                         <CheckBox Content="Show metadata under artwork" Style="{StaticResource Toggle}" IsChecked="{Binding Display.ShowMetadata}"/>
                         <CheckBox Content="Enable animations" Style="{StaticResource Toggle}" IsChecked="{Binding Display.AnimationsEnabled}"/>
@@ -287,6 +428,7 @@
                         <TextBlock Text="Home sections" Style="{StaticResource GroupTitle}" Margin="0,0,0,6"/>
                         <CheckBox Content="My Libraries" Style="{StaticResource Toggle}" IsChecked="{Binding HomeScreen.ShowLibraries}"/>
                         <CheckBox Content="Continue Watching" Style="{StaticResource Toggle}" IsChecked="{Binding HomeScreen.ShowContinueWatching}"/>
+                        <CheckBox Content="Next Up" Style="{StaticResource Toggle}" IsChecked="{Binding HomeScreen.ShowNextUp}"/>
                         <CheckBox Content="Recently Added" Style="{StaticResource Toggle}" IsChecked="{Binding HomeScreen.ShowRecentlyAdded}"/>
                         <CheckBox Content="Favorites" Style="{StaticResource Toggle}" IsChecked="{Binding HomeScreen.ShowFavorites}"/>
                         <CheckBox Content="Recently Watched (recommended)" Style="{StaticResource Toggle}" IsChecked="{Binding HomeScreen.ShowRecommended}"/>

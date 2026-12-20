@@ -74,7 +74,7 @@ public static class ContextMenuBehavior
         ContextMenuKind.Text => TextItems(element),
         ContextMenuKind.Profile => ProfileItems(ResolveProfile(element)),
         ContextMenuKind.ConnectionInfo => ProfileItems(App.Connection?.Profile),
-        ContextMenuKind.MediaItem => MediaItems(ResolveItem(element)),
+        ContextMenuKind.MediaItem => MediaItems(element),
         ContextMenuKind.InfoRow => InfoRowItems(element.DataContext),
         ContextMenuKind.LogEntry => LogEntryItems(element.DataContext),
         _ => new List<object>()
@@ -135,8 +135,10 @@ public static class ContextMenuBehavior
         };
     }
 
-    private static List<object> MediaItems(BaseItemDto? item)
+    private static List<object> MediaItems(FrameworkElement element)
     {
+        var item = ResolveItem(element);
+        var tile = element.DataContext as ItemTile;
         var api = App.Connection?.Api;
         var authorized = api?.IsAuthenticated == true;
         var mediaUrl = authorized && item?.Id is not null
@@ -144,14 +146,67 @@ public static class ContextMenuBehavior
             : string.Empty;
         var path = item is null ? string.Empty : CopyPayload.FilePath(item);
         var info = item is null ? string.Empty : CopyPayload.MediaInfo(item);
+        var canUseItem = item?.Id is not null && authorized;
+
+        var play = new RelayCommand(_ => PlayFromMenu(item), _ => canUseItem && App.MainVm is not null);
+        var favorite = new RelayCommand(_ => _ = ToggleFavoriteAsync(item, tile),
+            _ => canUseItem && tile is not null);
+        var played = new RelayCommand(_ => _ = TogglePlayedAsync(item, tile),
+            _ => canUseItem && tile is not null);
 
         return new List<object>
         {
-            CreateItem("Copy title", CopyCommand(item?.Name), icon: "♪"),
-            CreateItem("Copy media information", CopyCommand(info), icon: "☰"),
-            CreateItem("Copy file path", CopyCommand(path), icon: "▤"),
-            CreateItem("Copy media URL", CopyCommand(mediaUrl), icon: "🔗")
+            CreateItem("Play", play),
+            CreateItem("Toggle favorite", favorite),
+            CreateItem("Toggle watched", played),
+            CreateSeparator(),
+            CreateItem("Copy title", CopyCommand(item?.Name)),
+            CreateItem("Copy media information", CopyCommand(info)),
+            CreateItem("Copy file path", CopyCommand(path)),
+            CreateItem("Copy media URL", CopyCommand(mediaUrl))
         };
+    }
+
+    private static void PlayFromMenu(BaseItemDto? item)
+    {
+        if (item is null || App.MainVm is null) return;
+        var libraryItems = App.MainVm.Library.Items.Select(t => t.Item).ToList();
+        var queue = libraryItems.Any(i => string.Equals(i.Id, item.Id, StringComparison.OrdinalIgnoreCase))
+            ? libraryItems
+            : null;
+        _ = App.MainVm.PlayItemAsync(item, false, queue);
+    }
+
+    private static async Task ToggleFavoriteAsync(BaseItemDto? item, ItemTile? tile)
+    {
+        var api = App.Connection?.Api;
+        if (item?.Id is null || api is null) return;
+        var next = !(item.UserData?.IsFavorite ?? false);
+        try
+        {
+            await api.SetFavoriteAsync(item.Id, next);
+            tile?.ApplyUserData(favorite: next);
+        }
+        catch (Exception ex)
+        {
+            App.Logger?.Warning("Library", $"Could not update favorite state: {ex.Message}");
+        }
+    }
+
+    private static async Task TogglePlayedAsync(BaseItemDto? item, ItemTile? tile)
+    {
+        var api = App.Connection?.Api;
+        if (item?.Id is null || api is null) return;
+        var next = !(item.UserData?.Played ?? false);
+        try
+        {
+            await api.SetPlayedAsync(item.Id, next);
+            tile?.ApplyUserData(played: next);
+        }
+        catch (Exception ex)
+        {
+            App.Logger?.Warning("Library", $"Could not update played state: {ex.Message}");
+        }
     }
 
     private static List<object> InfoRowItems(object? dataContext)

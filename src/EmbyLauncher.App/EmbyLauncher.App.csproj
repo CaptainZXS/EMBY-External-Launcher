@@ -6,6 +6,8 @@
 
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <!-- Local LAN QR code for the Emby Remote connection page. -->
+    <PackageReference Include="QRCoder" Version="1.6.0" />
     <!-- Internal playback engine. LibVLCSharp is the managed binding;
          VideoLAN.LibVLC.Windows carries the native libvlc binaries for x86/x64.
          These are used by the dedicated video and audio players, not by external

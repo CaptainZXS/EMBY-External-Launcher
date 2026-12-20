@@ -3,29 +3,80 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:EmbyLauncher.App.ViewModels"
         xmlns:ctx="clr-namespace:EmbyLauncher.App.Services"
-        Title="Emby External Launcher" Height="820" Width="1360"
-        MinHeight="620" MinWidth="980"
+        xmlns:conv="clr-namespace:EmbyLauncher.App.Converters"
+        Title="Emby External Launcher"
+        WindowStyle="None" ResizeMode="NoResize" WindowState="Maximized"
+        MinHeight="480" MinWidth="640"
         Background="{StaticResource WindowBrush}"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
-        <Style x:Key="NavButtonActive" TargetType="Button" BasedOn="{StaticResource NavButton}">
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding RelativeSource={RelativeSource Self}, Path=Tag}" Value="True">
-                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
-                    <Setter Property="Background" Value="{StaticResource CardBrush}"/>
-                </DataTrigger>
-            </Style.Triggers>
+        <conv:InverseBoolConverter x:Key="InverseBool"/>
+
+        <Style x:Key="SidebarNavButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8"
+                                Margin="6,2" Padding="0">
+                            <Grid>
+                                <Border x:Name="Indicator" Width="3" Height="22" HorizontalAlignment="Left"
+                                        VerticalAlignment="Center" Background="{StaticResource AccentBrush}"
+                                        CornerRadius="2" Visibility="Collapsed"/>
+                                <ContentPresenter Margin="14,10" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource CardBrush}"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#263F8EFF"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                <Setter TargetName="Indicator" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="1"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SidebarLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="12,0,0,0"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="Visibility" Value="{Binding DataContext.IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource InverseBool}}"/>
+        </Style>
+
+        <Style x:Key="SidebarIcon" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Width" Value="24"/>
+            <Setter Property="TextAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
         </Style>
     </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="228"/>
+            <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- Sidebar -->
-        <Border Grid.Column="0" Background="{StaticResource SidebarBrush}" BorderThickness="0,0,1,0"
-                BorderBrush="{StaticResource BorderBrushKey}">
+        <!-- Minimal collapsible sidebar (width animated in code-behind) -->
+        <Border x:Name="SidebarPanel" Grid.Column="0" Width="224" Background="{StaticResource SidebarBrush}"
+                BorderThickness="0,0,1,0" BorderBrush="{StaticResource BorderBrushKey}"
+                Visibility="{Binding IsChromeVisible, Converter={StaticResource BoolToVis}}">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -33,50 +84,137 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <StackPanel Margin="0,26,0,22">
-                    <Border Width="42" Height="42" CornerRadius="11" Background="{StaticResource AccentBrush}"
-                            HorizontalAlignment="Left" Margin="20,0,0,0">
-                        <TextBlock Text="E" FontSize="22" FontWeight="Bold" Foreground="White"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    </Border>
-                    <TextBlock Text="EMBERA" FontSize="16" FontWeight="SemiBold" Margin="20,12,0,0"
-                               Foreground="{StaticResource TextBrush}"/>
-                    <TextBlock Text="External Player Client" Style="{StaticResource Muted}" Margin="20,2,0,0"/>
+                <!-- Branding + expand/collapse control -->
+                <StackPanel Margin="12,18,12,8">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                            <Border Width="38" Height="38" CornerRadius="10" Background="{StaticResource AccentBrush}">
+                                <TextBlock Text="E" FontSize="20" FontWeight="Bold" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Margin="10,0,0,0" VerticalAlignment="Center"
+                                        Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBool}}">
+                                <TextBlock Text="EMBERA" FontSize="15" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextBrush}"/>
+                                <TextBlock Text="External Player Client" Style="{StaticResource Muted}" FontSize="10"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                    <Button Command="{Binding ToggleSidebarCommand}" Style="{StaticResource GhostButton}"
+                            Margin="0,12,0,0" Padding="8,7" HorizontalContentAlignment="Center"
+                            ToolTip="Expand or collapse the sidebar">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <TextBlock Text="☰" FontSize="14" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding SidebarToggleLabel}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                       Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBool}}"/>
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
+                <!-- Navigation -->
                 <StackPanel Grid.Row="1">
-                    <TextBlock Text="BROWSE" Style="{StaticResource Muted}" Margin="26,6,0,8"/>
-                    <Button Content="⌂   Home" Style="{StaticResource NavButtonActive}" Tag="{Binding IsHomeActive}"
-                            Command="{Binding NavigateDashboardCommand}"/>
-                    <Button Content="▦   Libraries" Style="{StaticResource NavButtonActive}" Tag="{Binding IsLibrariesActive}"
-                            Command="{Binding NavigateLibrariesCommand}"/>
-                    <Button Content="⌕   Search" Style="{StaticResource NavButtonActive}" Tag="{Binding IsSearchActive}"
-                            Command="{Binding NavigateSearchCommand}"/>
-                    <Button Content="ⓘ   Server info" Style="{StaticResource NavButtonActive}" Tag="{Binding IsServerActive}"
-                            Command="{Binding NavigateServerCommand}"/>
+                    <TextBlock Text="BROWSE" Style="{StaticResource Muted}" Margin="22,6,0,6"
+                               Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBool}}"/>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsHomeActive}"
+                            Command="{Binding NavigateDashboardCommand}" ToolTip="Home">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="⌂" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Home" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsLibrariesActive}"
+                            Command="{Binding NavigateLibrariesCommand}" ToolTip="Libraries">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="▦" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Libraries" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsSearchActive}"
+                            Command="{Binding NavigateSearchCommand}" ToolTip="Search">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="⌕" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Search" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsServerActive}"
+                            Command="{Binding NavigateServerCommand}" ToolTip="Server info">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="ⓘ" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Server info" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsRemoteActive}"
+                            Command="{Binding NavigateRemoteCommand}" ToolTip="Emby Remote">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="▣" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Emby Remote" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
 
-                    <TextBlock Text="SETTINGS" Style="{StaticResource Muted}" Margin="26,22,0,8"/>
-                    <Button Content="⚙   Settings" Style="{StaticResource NavButtonActive}" Tag="{Binding IsSettingsActive}"
-                            Command="{Binding NavigateSettingsCommand}"/>
-                    <Button Content="▶   Players" Style="{StaticResource NavButtonActive}" Tag="{Binding IsPlayersActive}"
-                            Command="{Binding NavigatePlayersCommand}"/>
-                    <Button Content="◈   Connection" Style="{StaticResource NavButtonActive}" Tag="{Binding IsConnectionActive}"
-                            Command="{Binding NavigateSetupCommand}"/>
-                    <Button Content="☷   Diagnostics" Style="{StaticResource NavButtonActive}" Tag="{Binding IsDiagnosticsActive}"
-                            Command="{Binding NavigateDiagnosticsCommand}"/>
+                    <TextBlock Text="SETTINGS" Style="{StaticResource Muted}" Margin="22,18,0,6"
+                               Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBool}}"/>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsSettingsActive}"
+                            Command="{Binding NavigateSettingsCommand}" ToolTip="Settings">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="⚙" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Settings" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsPlayersActive}"
+                            Command="{Binding NavigatePlayersCommand}" ToolTip="Players">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="▶" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Players" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsConnectionActive}"
+                            Command="{Binding NavigateSetupCommand}" ToolTip="Connection">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="◈" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Connection" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IsDiagnosticsActive}"
+                            Command="{Binding NavigateDiagnosticsCommand}" ToolTip="Diagnostics">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="☷" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Diagnostics" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
-                <StackPanel Grid.Row="2" Margin="18,0,18,20">
-                    <Border Background="{StaticResource CardBrush}" CornerRadius="8" Padding="12">
+                <!-- Status + actions -->
+                <StackPanel Grid.Row="2" Margin="10,0,10,14">
+                    <Border Background="{StaticResource CardBrush}" CornerRadius="8" Padding="10,8" Margin="2,0,2,8"
+                            Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBool}}">
                         <StackPanel>
                             <TextBlock Text="STATUS" Style="{StaticResource Muted}" FontSize="10"/>
                             <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                       Foreground="{StaticResource SuccessBrush}" FontSize="12"
+                                       Foreground="{StaticResource SuccessBrush}" FontSize="11.5"
                                        ctx:ContextMenuBehavior.Kind="Text"/>
                         </StackPanel>
                     </Border>
-                    <Button Content="Disconnect" Style="{StaticResource GhostButton}" Margin="0,10,0,0"
-                            Command="{Binding DisconnectCommand}"/>
+                    <Button Style="{StaticResource SidebarNavButton}" Command="{Binding DisconnectCommand}"
+                            ToolTip="Disconnect from the server">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="⏻" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Disconnect" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Command="{Binding MinimizeCommand}"
+                            ToolTip="Minimize Emby External Launcher">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="—" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Minimize" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource SidebarNavButton}" Command="{Binding ExitCommand}"
+                            ToolTip="Exit Emby External Launcher">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="✕" Style="{StaticResource SidebarIcon}"/>
+                            <TextBlock Text="Exit" Style="{StaticResource SidebarLabel}"/>
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Grid>
         </Border>
@@ -84,12 +222,13 @@
         <!-- Main content -->
         <Grid Grid.Column="1">
             <Grid.RowDefinitions>
-                <RowDefinition Height="68"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <Border Grid.Row="0" BorderThickness="0,0,0,1" BorderBrush="{StaticResource BorderBrushKey}"
-                    Background="{StaticResource PanelBrush}" Padding="30,0">
+            <Border Grid.Row="0" MinHeight="64" BorderThickness="0,0,0,1"
+                    BorderBrush="{StaticResource BorderBrushKey}" Background="{StaticResource PanelBrush}"
+                    Padding="30,0" Visibility="{Binding IsChromeVisible, Converter={StaticResource BoolToVis}}">
                 <Grid>
                     <TextBlock Text="{Binding PageTitle}" Style="{StaticResource Heading}"
                                VerticalAlignment="Center"/>
@@ -101,7 +240,7 @@
 
             <!-- Compact music player stays visible while browsing -->
             <ContentControl Grid.Row="2" Content="{Binding MiniPlayer}"
-                            Visibility="{Binding IsMiniPlayerVisible, Converter={StaticResource BoolToVis}}"/>
+                            Visibility="{Binding ShowMiniPlayer, Converter={StaticResource BoolToVis}}"/>
 
             <!-- In-app notification toast -->
             <Border Grid.Row="1" VerticalAlignment="Bottom" HorizontalAlignment="Right"

@@ -1,0 +1,340 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using EmbyLauncher.App.Services.Remote;
+using EmbyLauncher.Core.Models;
+using EmbyLauncher.Core.Remote;
+using QRCoder;
+
+namespace EmbyLauncher.App.ViewModels;
+
+public sealed class RemoteDeviceRow
+{
+    public RemoteDeviceRow(RemoteDeviceInfo device) => Device = device;
+    public RemoteDeviceInfo Device { get; }
+    public string Name => string.IsNullOrWhiteSpace(Device.DeviceName) ? Device.Client : Device.DeviceName;
+    public string Address => Device.RemoteAddress;
+    public string AuthText => Device.AuthMode switch
+    {
+        "emby" => "Emby account",
+        "token" => "Saved Emby session",
+        "pin" => "Legacy pairing PIN",
+        _ => Device.AuthMode
+    };
+    public string UserText => string.IsNullOrWhiteSpace(Device.UserName)
+        ? "Authenticated remote session"
+        : "Emby user: " + Device.UserName;
+    public string ConnectedText => "Connected " + Device.ConnectedAt.ToString("HH:mm:ss");
+}
+
+/// <summary>Backs the Emby Remote page; owns the in-process server lifecycle and QR/status display.</summary>
+public sealed class RemoteViewModel : ObservableObject
+{
+    private readonly MainViewModel _main;
+    private readonly EmbyRemoteServer _server;
+    private readonly EmbyRemotePlaybackController _playbackController;
+    private readonly RemoteCommandRouter _commandRouter;
+    private readonly RemoteKeyBindingStore _bindings;
+    private readonly RemoteSessionStore _sessions;
+    private string _statusText = "Stopped";
+    private string _statusDetail = "Remote server is stopped.";
+    private string _statusKind = "muted";
+    private Brush _statusBrush = Frozen(0x8B, 0x94, 0x9E);
+    private string _primaryUrl = string.Empty;
+    private string _qrCaption = "Start the remote server to show a connection QR code.";
+    private ImageSource? _qrCodeImage;
+    private string _playbackText = "Nothing is playing on this PC.";
+    private bool _isBusy;
+    private bool _isInitialized;
+
+    public RemoteViewModel(MainViewModel main)
+    {
+        _main = main;
+        var remote = main.Settings.Current.Remote;
+        if (string.IsNullOrWhiteSpace(remote.InstanceId))
+        {
+            remote.InstanceId = Guid.NewGuid().ToString("N");
+            main.Settings.Save();
+        }
+
+        var storePath = Path.Combine(main.Settings.DataDirectory, "remote_sessions.json");
+        _sessions = new RemoteSessionStore(storePath, main.Logger);
+        var auth = new RemoteAuthService(main.Connection, main.Settings, main.Logger);
+        _bindings = new RemoteKeyBindingStore(main.Settings.Current.Remote.KeyBindings);
+        _playbackController = new EmbyRemotePlaybackController(main);
+        _commandRouter = new RemoteCommandRouter(main, _bindings, new WindowsInputInjector());
+        _server = new EmbyRemoteServer(new RemoteServerOptions
+        {
+            BindAddress = remote.BindAddress,
+            Port = remote.Port,
+            Pin = remote.Pin,
+            InstanceId = remote.InstanceId,
+            DiscoveryEnabled = remote.DiscoveryEnabled,
+            SessionStorePath = storePath
+        }, auth, _playbackController, _sessions, main.Logger, _commandRouter, _bindings);
+
+        _server.StatusChanged += (_, _) => OnUi(Refresh);
+        _server.DevicesChanged += (_, _) => OnUi(Refresh);
+        main.Settings.SettingsSaved += (_, _) => OnUi(() =>
+        {
+            _bindings.UpdateFromSettings(main.Settings.Current.Remote.KeyBindings);
+        });
+
+        StartCommand = new RelayCommand(async _ => await StartAsync(), _ => !IsRunning && !_isBusy);
+        StopCommand = new RelayCommand(async _ => await StopAsync(), _ => !IsStopped || _isBusy);
+        RefreshCommand = new RelayCommand(_ => { Refresh(); _ = RefreshPlaybackAsync(); });
+        CopyAddressCommand = new RelayCommand(_ =>
+        {
+            try { Clipboard.SetText(string.IsNullOrWhiteSpace(PrimaryUrl) ? ServerAddress : PrimaryUrl); } catch { /* ignore */ }
+        });
+        Refresh();
+    }
+
+    public EmbyRemoteServer Server => _server;
+    public RemoteKeyBindingStore KeyBindings => _bindings;
+    public ObservableCollection<string> LanUrls { get; } = new();
+    public ObservableCollection<RemoteDeviceRow> ConnectedDevices { get; } = new();
+
+    public RelayCommand StartCommand { get; }
+    public RelayCommand StopCommand { get; }
+    public ICommand RefreshCommand { get; }
+    public ICommand CopyAddressCommand { get; }
+
+    public bool IsEnabledSetting
+    {
+        get => _main.Settings.Current.Remote.Enabled;
+        set
+        {
+            if (_main.Settings.Current.Remote.Enabled == value) return;
+            _main.Settings.Current.Remote.Enabled = value;
+            _main.Settings.Save();
+            OnPropertyChanged();
+            if (value) _ = StartAsync();
+            else _ = StopAsync();
+        }
+    }
+
+    public bool IsRunning => _server.Status == RemoteServerStatus.Running;
+    public bool IsStopped => _server.Status == RemoteServerStatus.Stopped;
+    public bool IsError => _server.Status == RemoteServerStatus.Error;
+    public bool HasError => IsError && !string.IsNullOrWhiteSpace(_server.LastError ?? StatusDetail);
+    public bool IsBusy => _isBusy;
+
+    public string StatusText { get => _statusText; private set => Set(ref _statusText, value); }
+    public string StatusDetail { get => _statusDetail; private set => Set(ref _statusDetail, value); }
+    public string StatusKind { get => _statusKind; private set => Set(ref _statusKind, value); }
+    public Brush StatusBrush { get => _statusBrush; private set => Set(ref _statusBrush, value); }
+    public string BindAddressText => _server.BindAddress;
+    public string PortText => _server.Port.ToString();
+    public string ServerAddress => $"{_server.BindAddress}:{_server.Port}";
+    public string PrimaryUrl { get => _primaryUrl; private set => Set(ref _primaryUrl, value); }
+    public ImageSource? QrCodeImage { get => _qrCodeImage; private set => Set(ref _qrCodeImage, value); }
+    public string QrCaption { get => _qrCaption; private set => Set(ref _qrCaption, value); }
+    public string PinText => _server.Pin;
+    public string DiscoveryText
+    {
+        get
+        {
+            if (_main.Settings.Current.Remote.DiscoveryEnabled)
+                return IsRunning ? $"LAN discovery active on UDP {_server.Port}" : "LAN discovery starts with the server";
+            return "LAN discovery disabled";
+        }
+    }
+    public string SecurityText => "Local network only (loopback + private LAN addresses). Never exposed to the internet; no port forwarding is configured.";
+    public string ConnectedDevicesSummary => ConnectedDevices.Count == 0
+        ? "No devices connected"
+        : ConnectedDevices.Count == 1 ? "1 device connected" : $"{ConnectedDevices.Count} devices connected";
+    public bool HasConnectedDevices => ConnectedDevices.Count > 0;
+    public bool NoConnectedDevices => !HasConnectedDevices;
+    public string PlaybackText { get => _playbackText; private set => Set(ref _playbackText, value); }
+    public string UserNameHint => string.IsNullOrWhiteSpace(_main.Connection.User?.Name)
+        ? "The Android app signs in with your Emby username and password."
+        : $"Sign in on Android with your Emby account ({_main.Connection.User!.Name}).";
+
+    public async Task InitializeAsync()
+    {
+        if (_isInitialized) return;
+        _isInitialized = true;
+        if (_main.Settings.Current.Remote.Enabled)
+            await _server.StartAsync();
+        Refresh();
+    }
+
+    public async Task ShutdownAsync()
+    {
+        try { await _server.StopAsync(); } catch { /* best effort */ }
+    }
+
+    public async Task StartAsync()
+    {
+        if (_isBusy || _server.IsRunning) return;
+        SetBusy(true);
+        try
+        {
+            if (!_main.Settings.Current.Remote.Enabled)
+            {
+                _main.Settings.Current.Remote.Enabled = true;
+                _main.Settings.Save();
+                OnPropertyChanged(nameof(IsEnabledSetting));
+            }
+            await _server.StartAsync();
+        }
+        finally
+        {
+            SetBusy(false);
+            Refresh();
+        }
+    }
+
+    public async Task StopAsync()
+    {
+        if (_isBusy) return;
+        SetBusy(true);
+        try
+        {
+            if (_main.Settings.Current.Remote.Enabled)
+            {
+                _main.Settings.Current.Remote.Enabled = false;
+                _main.Settings.Save();
+                OnPropertyChanged(nameof(IsEnabledSetting));
+            }
+            await _server.StopAsync();
+        }
+        finally
+        {
+            SetBusy(false);
+            Refresh();
+        }
+    }
+
+    public void Refresh()
+    {
+        var status = _server.Status;
+        var (text, kind, brush) = status switch
+        {
+            RemoteServerStatus.Running => ("Running", "ok", Frozen(0x3F, 0xB9, 0x50)),
+            RemoteServerStatus.Starting => ("Starting...", "accent", Frozen(0x3F, 0x8E, 0xFF)),
+            RemoteServerStatus.Stopping => ("Stopping...", "accent", Frozen(0x3F, 0x8E, 0xFF)),
+            RemoteServerStatus.Error => ("Error", "error", Frozen(0xF8, 0x51, 0x49)),
+            _ => ("Stopped", "muted", Frozen(0x8B, 0x94, 0x9E))
+        };
+        StatusText = text;
+        StatusKind = kind;
+        StatusBrush = brush;
+        StatusDetail = status == RemoteServerStatus.Error
+            ? _server.LastError ?? _server.StatusMessage
+            : _server.StatusMessage;
+
+        LanUrls.Clear();
+        foreach (var endpoint in _server.GetLanEndpoints())
+            LanUrls.Add(endpoint.Url);
+        PrimaryUrl = LanUrls.FirstOrDefault() ?? string.Empty;
+
+        ConnectedDevices.Clear();
+        foreach (var device in _server.GetConnectedDevices())
+            ConnectedDevices.Add(new RemoteDeviceRow(device));
+        OnPropertyChanged(nameof(HasConnectedDevices));
+        OnPropertyChanged(nameof(NoConnectedDevices));
+        OnPropertyChanged(nameof(ConnectedDevicesSummary));
+        OnPropertyChanged(nameof(IsRunning));
+        OnPropertyChanged(nameof(IsStopped));
+        OnPropertyChanged(nameof(IsError));
+        OnPropertyChanged(nameof(HasError));
+        OnPropertyChanged(nameof(IsBusy));
+        OnPropertyChanged(nameof(PortText));
+        OnPropertyChanged(nameof(ServerAddress));
+        OnPropertyChanged(nameof(DiscoveryText));
+        OnPropertyChanged(nameof(PinText));
+        OnPropertyChanged(nameof(UserNameHint));
+        UpdateQrCode();
+        StartCommand.RaiseCanExecuteChanged();
+        StopCommand.RaiseCanExecuteChanged();
+    }
+
+    private void UpdateQrCode()
+    {
+        if (!IsRunning)
+        {
+            QrCodeImage = null;
+            QrCaption = "Start the remote server to show a connection QR code.";
+            return;
+        }
+        var payload = !string.IsNullOrWhiteSpace(PrimaryUrl)
+            ? PrimaryUrl
+            : $"http://127.0.0.1:{PortText}";
+        if (string.IsNullOrWhiteSpace(payload))
+        {
+            QrCodeImage = null;
+            QrCaption = "No LAN address is available.";
+            return;
+        }
+        try
+        {
+            using var generator = new QRCodeGenerator();
+            using var data = generator.CreateQrCode(payload, QRCodeGenerator.ECCLevel.M);
+            var png = new PngByteQRCode(data).GetGraphic(8);
+            using var stream = new MemoryStream(png);
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.StreamSource = stream;
+            image.EndInit();
+            image.Freeze();
+            QrCodeImage = image;
+            QrCaption = LanUrls.Count > 0
+                ? $"QR contains {payload} (LAN connection address)"
+                : "No private LAN interface found; QR contains loopback address only";
+            if (LanUrls.Count == 0)
+            {
+                QrCaption = $"QR contains {payload} (local only)";
+            }
+        }
+        catch (Exception ex)
+        {
+            _main.Logger.Debug("Remote", $"QR code could not be generated: {ex.Message}");
+            QrCodeImage = null;
+            QrCaption = "QR code unavailable.";
+        }
+    }
+
+    private async Task RefreshPlaybackAsync()
+    {
+        try
+        {
+            var state = await _playbackController.GetStateAsync();
+            PlaybackText = state.HasMedia
+                ? $"{(state.IsPaused ? "Paused" : state.IsPlaying ? "Playing" : "Stopped")}: {state.Title}" +
+                  (string.IsNullOrWhiteSpace(state.Subtitle) ? string.Empty : $" · {state.Subtitle}")
+                : "Nothing is playing on this PC.";
+        }
+        catch (Exception ex)
+        {
+            _main.Logger.Debug("Remote", $"Could not refresh remote playback status: {ex.Message}");
+        }
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _isBusy = busy;
+        OnPropertyChanged(nameof(IsBusy));
+        StartCommand.RaiseCanExecuteChanged();
+        StopCommand.RaiseCanExecuteChanged();
+    }
+
+    private void OnUi(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) action();
+        else dispatcher.BeginInvoke(action);
+    }
+
+    private static Brush Frozen(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+}

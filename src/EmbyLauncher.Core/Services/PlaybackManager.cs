@@ -103,29 +103,33 @@ public sealed class PlaybackManager : IDisposable
             if (_engine is not null)
             {
                 var source = await _sourceResolver.ResolveAsync(
-                    item, _settings.Current.Playback, forceTranscode, mediaSourceId, ct).ConfigureAwait(false);
+                    item, _settings.Current.Playback, forceTranscode, mediaSourceId, ct,
+                    startTicks: resume, audioStreamIndex: audioStreamIndex,
+                    subtitleStreamIndex: subtitleStreamIndex).ConfigureAwait(false);
                 if (source is null || string.IsNullOrWhiteSpace(source.Url))
                 {
-                    Message?.Invoke(this, "No playable source was found for this item.");
+                    Message?.Invoke(this, _sourceResolver.LastError
+                        ?? "No playable source was found for this item.");
                     return false;
                 }
 
-                if (audioStreamIndex.HasValue || subtitleStreamIndex.HasValue)
-                {
-                    // Selection is applied after the engine opens the stream so the
-                    // track indices are known to the engine, not guessed here.
-                    _pendingAudio = audioStreamIndex;
-                    _pendingSubtitle = subtitleStreamIndex;
-                }
+                _pendingAudio = audioStreamIndex;
+                _pendingSubtitle = subtitleStreamIndex;
 
                 _source = source;
+                var volume = (int)Math.Round(Math.Clamp(_settings.Current.Playback.DefaultVolume, 0f, 1f) * 100);
+                try { await _engine.SetVolumeAsync(volume, false, ct).ConfigureAwait(false); }
+                catch (Exception ex) { _logger.Warning("Playback", $"Initial volume could not be applied: {ex.Message}"); }
+
                 if (!await _engine.PlayAsync(source, resume, ct).ConfigureAwait(false))
                 {
-                    Message?.Invoke(this, "The internal player could not start playback.");
+                    Message?.Invoke(this, "The internal player could not open the media stream. " +
+                                          "The codec may be unsupported or the server stream may be unavailable.");
+                    _source = null;
                     return false;
                 }
-                await Session.StartAsync(item, source, resume, null, ct).ConfigureAwait(false);
-                _logger.Info("Playback", $"Started '{item.Name}' internally ({source.Method}).");
+                await Session.StartAsync(item, source, resume, null, ct, volume, false).ConfigureAwait(false);
+                _logger.Info("Playback", $"Started '{item.Name}' internally ({source.Method}, session {Session.PlaySessionId}).");
                 ApplyPendingTracks();
                 return true;
             }
@@ -240,6 +244,15 @@ public sealed class PlaybackManager : IDisposable
         var engine = _engine;
         var external = _externalPlayer;
         var position = Session.PositionTicks;
+        if (engine is not null)
+        {
+            try
+            {
+                var snapshot = engine.Snapshot();
+                if (snapshot.PositionTicks > 0) position = snapshot.PositionTicks;
+            }
+            catch (Exception ex) { _logger.Debug("Playback", $"Final position snapshot unavailable: {ex.Message}"); }
+        }
 
         // Report the final position before disposing engine resources so a
         // closing player cannot overwrite it with a zeroed snapshot.
@@ -298,11 +311,47 @@ public sealed class PlaybackManager : IDisposable
         await Session.SetVolumeAsync(level, muted, ct).ConfigureAwait(false);
     }
 
-    public Task SelectAudioTrackAsync(int index, CancellationToken ct = default) =>
-        _engine?.SelectAudioTrackAsync(index, ct) ?? Task.CompletedTask;
+    /// <summary>Apply volume to the engine immediately without a server report (slider drag).</summary>
+    public async Task SetVolumeLiveAsync(int level, bool muted, CancellationToken ct = default)
+    {
+        if (_engine is not null)
+            await _engine.SetVolumeAsync(level, muted, ct).ConfigureAwait(false);
+        else if (_externalPlayer is not null)
+            await _externalPlayer.SetVolumeAsync(level, ct).ConfigureAwait(false);
+    }
 
-    public Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default) =>
-        _engine?.SelectSubtitleTrackAsync(index, ct) ?? Task.CompletedTask;
+    public async Task<bool> SetRateAsync(float rate, CancellationToken ct = default)
+    {
+        if (_engine is null) return false;
+        var ok = await _engine.SetRateAsync(rate, ct).ConfigureAwait(false);
+        if (ok)
+        {
+            _logger.Info("Playback", $"Playback rate set to {rate:0.##}x.");
+            if (Session.HasSession)
+            {
+                // Report the new rate as an immediate progress update where supported.
+                try
+                {
+                    var snapshot = _engine.Snapshot();
+                    await Session.PushStatusAsync(snapshot, ct).ConfigureAwait(false);
+                }
+                catch { /* rate reporting is best effort */ }
+            }
+        }
+        return ok;
+    }
+
+    public async Task SelectAudioTrackAsync(int index, CancellationToken ct = default)
+    {
+        if (_engine is not null) await _engine.SelectAudioTrackAsync(index, ct).ConfigureAwait(false);
+        await Session.SetAudioStreamIndexAsync(index < 0 ? null : index, ct).ConfigureAwait(false);
+    }
+
+    public async Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default)
+    {
+        if (_engine is not null) await _engine.SelectSubtitleTrackAsync(index, ct).ConfigureAwait(false);
+        await Session.SetSubtitleStreamIndexAsync(index < 0 ? null : index, ct).ConfigureAwait(false);
+    }
 
     private void OnEngineStatusChanged(object? sender, PlaybackStatusSnapshot status) =>
         _ = Session.PushStatusAsync(status);

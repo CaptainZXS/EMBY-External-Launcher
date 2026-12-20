@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="remote_bg">#070A0F</color>
+    <color name="remote_accent">#63D67F</color>
+    <color name="remote_icon_bg">#0B2018</color>
+</resources>

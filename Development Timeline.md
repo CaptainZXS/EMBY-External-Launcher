@@ -9,16 +9,29 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
 
 ## A. Project Development Overview
 
-- Current stage: real Emby connection / login / API / metadata / library repair completed
-  (2026-12-20); remaining items below.
-- Last development update: 2026-12-20.
+- Current stage: homepage artwork-first redesign, fullscreen shell, collapsible minimal sidebar,
+  Library artwork density/grid, in-process Emby Remote server (Emby account auth, token
+  sessions, UDP discovery, QR, connected devices), configurable Remote Controls key-binding
+  editor with Windows SendInput key/mouse injection, and full-screen Android touchpad mode
+  implemented (2026-12-21); remaining items below.
+- Last development update: 2026-12-21 (customizable remote key bindings, Windows mouse input,
+  Android full-screen touchpad, builds and code-level verification; timeline updated).
 - Latest successful Debug build: `dotnet build EmbyExternalLauncher.slnx -c Debug` — 0 warnings,
-  0 errors (2026-12-20).
-- Latest test status: default `148 passed, 0 failed`; `EMBY_TEST_SAVED_PROFILE=1` `166 passed, 0 failed`;
-  with `EMBY_TEST_LIVE_CONNECT=1` `167 passed, 0 failed`.
+  0 errors (2026-12-21); `dotnet publish src\EmbyLauncher.App\EmbyLauncher.App.csproj -c Debug`
+  produced `artifacts\debug\EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` inspected and
+  points to that Debug executable (not launched for this task per instruction).
+- Latest test status: default `242 passed, 0 failed` (2026-12-21, includes remote key gesture
+  parsing/chords, binding conflicts/persistence, server logical action + mouse protocol,
+  drag-disconnect release safety, Android structure checks, XAML/WPF smoke); Android
+  `gradle assembleDebug` succeeded and produced a fresh APK. Earlier recorded live suites:
+  `EMBY_TEST_SAVED_PROFILE=1` `193 passed, 0 failed`; with `EMBY_TEST_INTERNAL_PLAYBACK=1`
+  `181 passed, 0 failed`. Live UI checks from earlier tasks were performed against local
+  Emby Server DESKTOP-HC6OTTK 4.10.3.0, a clean local Emby-protocol Library test server,
+  and LAN server V2408A 4.11.0.3 (316-movie library, page 1 loaded).
 - Debug executable: `artifacts\debug\EmbyLauncher.App.exe` (built by `Start Emby Client DEV.bat`).
 - Baseline note: `AGENTS.md` was not present in the repository root; working rules are in
   `Planned Features/Instruction.md` and were followed together with the master instructions.
+  The read-only reverse-engineering folder `EMBY Theater APP REA Invastigation Docs/` was not modified.
 
 ## B. Implementation Status Dashboard
 
@@ -32,11 +45,43 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
 | Authentication (password / key / token / Connect exchange) | VERIFIED | VERIFIED | Official authenticators + generated exchange API | Stub + live API key + live Connect route probe | VERIFIED |
 | Token/session management & persistence | VERIFIED | VERIFIED | DPAPI bundle + reserved Connect session key; atomic writes | Tests + settings.json token scan | VERIFIED |
 | API communication | VERIFIED | VERIFIED | Official generated services, per-profile client, pooled cloud HttpClient | Stub + live | VERIFIED |
-| Metadata/artwork | VERIFIED (existing) | VERIFIED (existing) | Real server metadata, tag-keyed image cache | Live smoke | VERIFIED |
-| Library retrieval/navigation | VERIFIED (existing) | VERIFIED (existing) | Views/items/seasons/episodes/music/search/paging | Stub + live | VERIFIED |
+| Metadata/artwork | VERIFIED (Landscape fallback chain added) | VERIFIED | Real server metadata, tag-keyed image cache; Library Backdrop→ParentBackdrop→Thumb→Primary candidate fallback with width/height cache keys | Stub + live cache verification | VERIFIED |
+| Library retrieval/navigation | VERIFIED (type-specific hierarchy, sort reload, persisted view, cancellation, clickable crumbs) | VERIFIED (live) | Views/items/seasons/episodes/music/search/paging; Movies→TV→Series→Season→Episode and breadcrumb navigation | Stub full hierarchy + live movie library (V2408A 60 tiles) + WPF smoke | VERIFIED (real movie library); IMPLEMENTED (real TV/music libraries unavailable) |
+| Library visual redesign & 16:9 landscape grid | VERIFIED (ImageCache landscape API + viewport layout math) | VERIFIED (live) | Artwork directly on page, no cards/borders, symmetric 16 px gutters, full-width responsive horizontal WrapPanel, 16:9 artwork with UniformToFill crop | Live first tile x=240 expanded / x=80 collapsed, row ends at 1904, 1–10 density layouts, XAML assertions | VERIFIED |
+| Library vertical wheel scrolling | VERIFIED (single ScrollViewer + PreviewMouseWheel) | VERIFIED (live) | Vertical-only scrolling over entire page, hidden scrollbar, no horizontal scrolling, reaches bottom/top | Live wheel over artwork/title/gap at density 6/10/1; bottom/top reached; horizontal X unchanged | VERIFIED |
+| Library artwork density settings | VERIFIED (LibraryDensity 1–10 + legacy migration + viewport input) | VERIFIED (live) | Single density slider in Settings → Display; calculates columns/tile size from viewport; 1 = one large artwork per row, 10 = dense grid; replaces conflicting fixed-width control | Live densities 1/4/6/10 saved and applied, 10×5 visible rows at max, restart restored density 4 and 4 columns; layout/persistence tests | VERIFIED |
 | Homepage server sections | VERIFIED | VERIFIED (live app log) | `HomeSections` + `Sections/{id}/Items`, Next Up, Latest (Emby ≥ 4.10.0.4) | Stub + live server (5 sections loaded in app run) | VERIFIED |
 | Connection error handling & cancellation | VERIFIED | VERIFIED | Distinct TLS/DNS/timeout/refused/not-Emby/not-linked/forbidden | Stub + HTML stub + cancellation test | VERIFIED |
+| Always-fullscreen application window | VERIFIED | VERIFIED (live) | Borderless full-monitor maximize, no restore to small window | Live 1920×1080 borderless app run; preferred monitor stored; multi-monitor not tested | VERIFIED |
+| Minimal collapsible sidebar | VERIFIED | VERIFIED (live) | Expanded branding/labels vs icon-only collapsed state, tooltips, selected indicator | Live collapse/expand; state saved/restored; WPF smoke | VERIFIED |
+| Homepage artwork-first design | VERIFIED | VERIFIED (live) | Artwork directly on page, labels above rows, title/meta overlay, no cards/borders | Live app screenshots with real server artwork/sections | VERIFIED |
+| Long-title marquee | VERIFIED (logic) | IMPLEMENTED (smoke/layout) | Animate only overflowing titles, pause at ends, stop on scroll/unload | `MarqueeTextBlock` layout smoke; visual animation not frame-captured | IMPLEMENTED |
+| Artwork size settings | VERIFIED (Home width; Library density with legacy migration) | VERIFIED (live) | Home presets/width and Library 1–10 density size; applied immediately and persisted | Live Home slider 170→280 px and Library densities 1/4/6/10; restart restored Library density 4 | VERIFIED |
+| Homepage data/loading/empty/error | VERIFIED | VERIFIED (live) | Server HomeSections, Next Up fallback, cancellation, keep old sections on error | Stub tests + live 4/5 section loads + empty-state screenshot | VERIFIED |
+| PlaybackInfo negotiation & stream URLs | VERIFIED | N/A | POST Items/{id}/PlaybackInfo + DeviceProfile, DirectStream/Transcode URLs, PlaySessionId | Stub body/response tests + live server negotiation + live stream GET 206 | VERIFIED |
+| LibVLC video playback & overlay | VERIFIED | VERIFIED (live) | Real stream opens, controls inside VideoView foreground overlay, volume 0–100 | Live playback of "The Uprising"; live pause/seek/volume/chapters/speed/stop | VERIFIED |
+| Emby playback session reporting | VERIFIED | N/A | Negotiated PlaySessionId on start/progress/stop; throttled timeupdate; stop once | Stub body assertions + live internal playback test + live stop without warning | VERIFIED |
+| Video player controls & chapters | VERIFIED | VERIFIED (live) | Timeline click/drag, volume/mute, prev/next, chapters, speed, fullscreen, auto-hide | Live control/UI tests; chapter navigator unit tests; queue navigator unit tests | VERIFIED (controls/chapters); IMPLEMENTED (live queue/series prev-next) |
+| Playback error handling | VERIFIED (classifier) | IMPLEMENTED | Specific messages for auth/network/codec/stream/init errors + retry | Classifier code + error overlay layout smoke; failure injection not live-tested | IMPLEMENTED |
 | Emby Connect sign-up / PIN linking | NOT INVESTIGATED | NOT INVESTIGATED | Out of scope for this task | Not tested | NOT REQUIRED (this task) |
+
+## B.1 Recovery Audit Table — 2026-12-21
+
+| Requirement | Backend Status | UI Status | Testing Status | Overall Status | Remaining Work |
+|---|---|---|---|---|---|
+| Homepage redesign, artwork-first rows, section labels, overlay title/time | VERIFIED (server sections) | VERIFIED | Live app + WPF smoke | VERIFIED | None in scope |
+| Minimal collapsible sidebar, selected indicator, tooltips, persistence | VERIFIED | VERIFIED | Live collapse/expand; settings restore test | VERIFIED | None in scope |
+| Always-fullscreen borderless window, monitor persistence | VERIFIED | VERIFIED | Live 1920×1080 fullscreen; window smoke | VERIFIED | Multi-monitor hardware not available |
+| Clean artwork-first layouts without nested cards/borders | VERIFIED | VERIFIED | Live Home & Library screenshots; XAML template assertions | VERIFIED | None in scope |
+| Landscape 16:9 artwork + responsive columns | VERIFIED (`ImageCache.GetLandscapeImageAsync`, viewport metrics) | VERIFIED | Live expanded 6 cols / collapsed 7 cols; density 1→10 from 1×1648 to 10×150.4 below 16:9 height; rows fill to viewport edge | VERIFIED | None in scope |
+| Artwork-density settings (Home + Library), live apply + persist | VERIFIED | VERIFIED | Live Library density 1/4/6/10 saved and applied immediately; restart restored 4; Home width setting verified separately | VERIFIED | None in scope |
+| Library left gap / full-width content area | VERIFIED (viewport width reported from ScrollViewer) | VERIFIED | Live first tile x=240 = sidebar 224 + 16 gutter; collapsed x=80 = 64 + 16; last column ends at window edge minus 16 | VERIFIED | None in scope |
+| Library page layout, breadcrumbs, clean toolbar, no visible scrollbar | VERIFIED | VERIFIED | Live stub UI + real V2408A library load | VERIFIED | None in scope |
+| Vertical-only mouse-wheel scrolling, hidden scrollbar, no horizontal scroll | VERIFIED (single ScrollViewer + wheel handler) | VERIFIED | Live wheel over artwork/title/empty; bottom/top reached; horizontal X unchanged; no scrollbar | VERIFIED | None in scope |
+| Library navigation, sorting, grid/list persistence, details/back | VERIFIED | VERIFIED | Live Movies→TV Shows→Series→Season→Episode→Details→Back; sort Descending reload; grid/list saved | VERIFIED | Real TV/music server libraries unavailable for live test |
+| Real Emby connection, authentication, API, library, artwork | VERIFIED | VERIFIED | Live V2408A login/API/library 60 tiles page 1 (316 total); stub clean UI test | IMPLEMENTED / VERIFIED (real movie library) | Local DELL profile credential absent in restored appdata; real TV/music libraries not present on test servers |
+| Video player playback, volume, seek, previous/next video, chapters | VERIFIED (PlaybackInfo/LibVLC/session) | VERIFIED | Prior live playback/controls tests; automated suite | VERIFIED | Live multi-episode queue previous/next not available |
+| Large-library performance / bounded page | VERIFIED (pagination + lazy images + cancellation) | VERIFIED | 60 items/page on stub and V2408A; lazy ImageCache | IMPLEMENTED | No true UI virtualization beyond 60-item paging |
 
 ## C. Issue Register
 
@@ -55,7 +100,37 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
 | CONN-011 | WebSocket AccessDenied | Session expiry from WS 401 | Not subscribed | `OnWebSocketAccessDenied` → `OnApiUnauthorized` (established session only) | Medium | VERIFIED | Code + stub WS 400 no false expiry |
 | HOME-001 | Server home sections | `Users/{id}/HomeSections` + `/Sections/{id}/Items`, Next Up, Latest | Fixed five local sections | `DashboardViewModel` server sections + fallback; new API wrappers | High | VERIFIED | Stub + live server/app run |
 | UI-001 | Connection UI | Emby Connect panel, server picker, discovery, cancel, stage | Manual-only editor | `SetupView.xaml(.cs)` + `SetupViewModel` | High | VERIFIED (smoke) | WPF layout smoke + view-model checks; no manual GUI click |
+| UI-002 | Always-fullscreen shell | Borderless window occupying entire monitor, no accidental restore, monitor memory | Resizable 1360×820 window with title bar | `MainWindow.xaml(.cs)`, `MonitorService.cs` (`WM_GETMINMAXINFO`, monitor restore), `WindowState` enforcement | High | VERIFIED | Live 1920×1080 borderless run; `MainWindow` smoke; multi-monitor not tested |
+| UI-003 | Collapsible minimal sidebar | Expanded 224 px vs icon-only 64 px, labels hidden, tooltips, selected indicator, persisted | Fixed 228 px labels-only sidebar | Animated `SidebarPanel` width, icon/label templates, `SidebarNavButton`, tooltips, settings persistence | High | VERIFIED | Live collapse/expand; settings persisted; WPF smoke |
+| HOME-002 | Homepage artwork-first redesign | Artwork directly on page background; no cards/borders/frames; section label above; title/meta overlay | Boxed `PosterTile` cards with borders/backgrounds | New `HomeMediaTileTemplate`/`HomeLibraryTileTemplate`, borderless hero, gradient overlays, `OverlayMeta`, progress bar | High | VERIFIED | Live screenshots with real server media; XAML structure assertions |
+| HOME-003 | Long-title marquee | Overflowing titles animate with end pauses; short titles static; stop on scroll/unload | `TextTrimming=CharacterEllipsis` only | `Controls/MarqueeTextBlock.cs` RenderTransform keyframes + scroll/unload guards | Medium | IMPLEMENTED | Layout smoke + code review; animation not frame-captured |
+| HOME-004 | Artwork size settings | Small/Medium/Large/ExtraLarge + precise width; immediate apply + persistence | Fixed 164 px poster width; restart-only display settings | `DisplaySettings.HomeArtworkSize/HomeArtworkWidth`, live settings proxies, `DashboardViewModel.RefreshArtworkMetrics`, image cache width keys | High | VERIFIED | Live 170→280 px apply; unit settings persistence; tile dimension tests |
+| HOME-005 | Homepage server data/state handling | Server sections, Next Up, cancellation, preserve sections on error, empty/loading states | Server sections + fallback, no cancellation, cleared sections on reload | Cancellation CTS/generation, temp section list swap, Next Up legacy section, error/empty/loading states | Medium | VERIFIED | Stub home-section tests; live 4/5 section loads; live empty-state screenshot |
+| PLAY-001 | PlaybackInfo & stream URL negotiation | POST `Items/{id}/PlaybackInfo` with DeviceProfile; select DirectPlay/DirectStream/Transcode; PlaySessionId | No PlaybackInfo call; `/Items/{id}/file` fallback; random session ID | `EmbyApiClient.GetPostedPlaybackInfoAsync`, `DeviceProfileFactory`, `MediaSourceResolver` rewrite, `GetStreamUrl`, URL absolute/token handling | Critical | VERIFIED | Stub body/URL tests; live PlaybackInfo negotiation; live `videos/478/original.mp4` stream GET 206 + playback |
+| PLAY-002 | LibVLC integration & overlay | Real stream opens in LibVLC; controls render above video; volume 0–100 | VideoView sibling controls covered by video HWND; volume doubled; hidden overlay not hit-testable | Controls moved into `VideoView.Content`, `#01000000` hit-testable overlay, volume scale fixed, media lifecycle/error state, `Snapshot`/`SetRateAsync` | Critical | VERIFIED | Live video playback, live pause/seek/volume/mute/chapter/speed tests; live audio-engine test |
+| PLAY-003 | Playback session reporting | Negotiated PlaySessionId on start/progress/stop; pause/volume immediate; timeupdate ≥10 s & ≥5 s; stop once; clean shutdown stop | Random session ID; progress every 2 s; stop report lost during shutdown | `PlaybackSessionManager` throttle/event/stop fixes; `PlaybackManager` final-position snapshot; `App.OnExit`/`MainWindow` shutdown stop | High | VERIFIED | Stub session body assertions; live internal playback test; live stop without warning/UserDataChanged |
+| PLAY-004 | Player transport controls | Working play/pause/stop, volume/mute with persistence, timeline click+drag seek, speed | Volume slider not applied to engine; timeline click did not seek; no speed | `VideoPlayerViewModel` scrub/volume/rate commands; `VideoPlayerView` mouse handlers; persisted `DefaultVolume` | Critical | VERIFIED | Live UI tests: pause/resume, click seek 0.55, drag 0.60, volume 0.35 saved, mute/unmute, speed 1.25×, Stop |
+| PLAY-005 | Chapter navigation | Prev/next chapter from Emby chapter metadata; restart current chapter if >3 s in; chapter title/time | No chapter support | `PlaybackChapterNavigator`, `PlaybackSource.Chapters`, chapters combo + command buttons, current-chapter tracking | High | VERIFIED | Unit chapter rules + live 20-chapter movie next/prev seeks and chapter display |
+| PLAY-006 | Previous/next video | Series episodes or queue order; disabled when none | Not implemented | `PlaybackSource` queue passed by Home/Library/Search, `GetSeriesEpisodesAsync`, `PlaybackQueueNavigator`, VM adjacent navigation | Medium | IMPLEMENTED | Queue navigator unit tests; live standalone movie buttons disabled; live multi-item queue/series UI not available |
+| PLAY-007 | Playback error handling | Specific messages for auth/network/invalid URL/media/codec/negotiation/engine errors + retry | Generic failure strings | `PlaybackErrorClassifier`, error overlay with Retry/Back, resolver LastError, engine failure state | High | IMPLEMENTED | Classifier code + overlay smoke; live failure injection not performed |
+| PLAY-008 | Player interaction/visibility | Mouse wake/auto-hide, controls don't seek, keyboard shortcuts, Escape behavior, cursor hidden | Sibling controls not clickable; no auto-wake | Overlay root mouse/key handlers, focus management, hide timer, cursor switching, full shortcuts | High | VERIFIED | Live auto-hide → mouse wake → real click pause; live fullscreen label toggle; code/key tests |
 | TEST-001 | Tests | Stub protocol tests for new flows | Legacy auth stub only | +44 checks (stubs + live sections + live connect probe) | High | VERIFIED | 148 default / 166 saved / 167 saved+liveconnect |
+| TEST-002 | New regression tests | PlaybackInfo, stream URL/fallback, session bodies, chapter/queue navigation, UI structure, artwork sizing | No coverage for new areas | +33 checks in `tests/EmbyLauncher.Tests/Program.cs` (181 with live internal playback; 193 saved profile; 175 default) | High | VERIFIED | `181 passed, 0 failed` (internal playback); `193 passed, 0 failed` (saved profile); `175 passed, 0 failed` (default) |
+| LIB-001 | Library artwork-first visual redesign | Remove nested card/border/background panels; present artwork directly | Boxed poster cards inside bordered filter/pagination cards | `LibraryView.xaml` rewrite: flat toolbar, borderless footer, borderless `LibraryArtworkTile`/`LibraryListTile` | High | VERIFIED | Live clean screenshot; XAML structure assertions; WPF smoke |
+| LIB-002 | 16:9 landscape artwork | Landscape 16:9 thumbnails with server artwork fallback (Backdrop→ParentBackdrop→Thumb→Primary) | Portrait 164×204 posters | `ImageCache.GetLandscapeImageAsync`, `ItemTile.LoadLibraryImageAsync`, 16:9 bound tile dimensions, `UniformToFill` crop | High | VERIFIED | Live 256×144/320×180 tiles; cache filenames show Backdrop used and Primary fallback; XAML/radio tests |
+| LIB-003 | Responsive Library grid | Multiple items per row; reflow on sidebar/resolution/size changes; no horizontal overflow | Non-virtualizing WrapPanel inside nested ListBox/ScrollViewer; horizontal scrollbar/clipping | `ItemsControl` + horizontal `WrapPanel` inside one viewport-width `ScrollViewer`; dynamic tile width/height | High | VERIFIED | Live 5 columns expanded → 6 collapsed → 4 at 320 px; X bounds unchanged after scroll |
+| LIB-004 | Library scrolling repair | Vertical mouse wheel everywhere in content; hidden scrollbar; no horizontal scroll; reach bottom | Nested ScrollViewer + ListBox own ScrollViewer; wheel consumed; horizontal scrollbar visible; broken vertical scroll | Single `HiddenScrollViewer` template (no scrollbar), `CanContentScroll=False`, `HorizontalScrollBarVisibility=Disabled`, `PreviewMouseWheel` handler | Critical | VERIFIED | Live wheel over artwork, title and empty space moved offset; bottom/top reached; horizontal X stayed unchanged; no scrollbar |
+| LIB-005 | Library artwork settings | Configurable Library landscape size, immediate apply + persist, separate from poster Home size | No Library size setting; header poster width only at startup | `DisplaySettings.LibraryArtworkSize/LibraryArtworkWidth`, Settings → Display presets + slider, `LibraryViewModel.RefreshLibraryMetrics`, `SettingsSaved` live apply (superseded in UI by LIB-009 density; legacy values migrate) | High | VERIFIED | Live slider 256→320 applied immediately (tile 340×250, 4 cols); settings persistence tests |
+| LIB-006 | Library backend/navigation fixes | Sort changes reload; grid/list persisted; TV/season/episode/music hierarchy; clickable breadcrumbs; cancellation/states | Sort didn't reload; grid/list not persisted; navigation generic folders; no ancestors; no empty/loading states | `LibraryViewModel` rewrite: auto sort/filter reload, persisted `IsGrid`, `DefaultChildType` for Series/Season/MusicArtist/MusicAlbum + library roots, clickable `LibraryCrumb` path, cancellation/generation, `IsEmpty`/`EmptyMessage`, queue Play/context menu Play/Favorite/Watched | High | VERIFIED | Live TV Shows→Series→Seasons→Episodes→Details→Back and breadcrumb click; sort reload to Movie 60; grid/list persistence; WPF smoke |
+| LIB-007 | Library regression tests | Automated coverage of Library settings, XAML structure, 16:9 metrics, scroll owner, menu actions | None for Library redesign | +10 checks in `tests/EmbyLauncher.Tests/Program.cs` | High | VERIFIED | Default suite `185 passed, 0 failed`; WPF smoke & structure checks passed |
+| LIB-008 | Library left-side gap and full-width grid | Grid fills available viewport width with symmetric 16 px gutters instead of 30/26 outer margins; no negative margins | `LibraryView` root margin `30,22,26,14` and fixed tile width left unused right space | `LibraryView.xaml` margin `16,18,16,12`, tile margin `16,18`; `LibraryView.xaml.cs` reports actual `ScrollViewer` viewport to `LibraryViewModel.UpdateViewport` | High | VERIFIED | Live first tile x=240 expanded / x=80 collapsed; last slot ends 1904 (window −16); column width fills row; XAML/WPF tests |
+| LIB-009 | Library artwork density slider | Single 1–10 slider replaces fixed-width/preset controls; computes 16:9 tile size and columns/rows from viewport + density; persists; legacy size migrated | Fixed-width `LibraryArtworkWidth` setting and presets; tile width unrelated to window space | `DisplaySettings.LibraryDensity` + `ResolveLibraryDensity` migration; `LibraryLayoutMetrics`; Settings → Display `LibraryDensity` slider; `LibraryViewModel` viewport metrics/columns/rows; debounced higher-resolution artwork reload | High | VERIFIED | Live density 1→1 col/1664×993 slot, 4→4 cols/416×291, 6→6 cols/277×213, 10→10 cols/166×150 (5 visible rows); saved + restart restored 4; WPF smoke and layout math (800/1200/1664/1824 widths) |
+| LIB-010 | Density and viewport verification | Automated + live verification of density, reflow, scrolling, hierarchy, persistence | No tests for density/viewport behavior | +6 checks in `tests/EmbyLauncher.Tests/Program.cs` | High | VERIFIED | `191 passed, 0 failed`; live stub Movies/TV/Seasons/Episodes/Music all 416×291 at density 4; wheel over artwork/title/gap at densities 6/10/1; no scrollbar/horizontal scroll |
+| REMOTE-001 | Remote Controls key-binding editor | Dedicated Settings section with all logical actions in Navigation/Playback/Chapters/Audio/Audio Tracks/Subtitles/Display; Record Key capture, modifier-only rejection, conflict confirm/replace, clear, reset individual, restore defaults, Save/Cancel, persistence | Fixed hardcoded shortcut strings and duplicate chapter/scroll defaults; no editor | `RemoteKeyBindings.cs`, `RemoteBindingSettingsViewModel.cs`, `SettingsView.xaml/.cs`, `SettingsViewModel` section + nav item | High | VERIFIED (code/WPF smoke) | 242 tests pass incl record/modifier/conflict/save/cancel/restart persistence; live key recording click not manually exercised |
+| REMOTE-002 | Configurable logical action injection | Android logical IDs resolved through saved binding store; Windows SendInput key chords with Ctrl/Alt/Shift/Win, modifiers down/key down/up/modifiers up, safe release; dynamic bindings push to Android | Source receiver had fixed commands.js shortcuts only | `WindowsInputInjector.cs`, `RemoteInputExecutor`, `RemoteKeyBindingStore`, server binding executor/catalog/broadcast, `RemoteCommandRouter` (direct launcher playback preserved when launcher is foreground player) | Critical | VERIFIED (protocol/unit); native SendInput live unverified | Stub injector tests verify Space/F10/updated Ctrl+Alt+Space/unbound/alias/conflict broadcast; SendInput layout size verified; real text editor/browser/media app injection not run per instruction |
+| REMOTE-003 | Windows mouse receiver | Relative move, left/right/middle click, double click, button down/up, drag, wheel; strict action/range validation; stuck-button release on disconnect/server stop | No mouse protocol or input | `type:"mouse"` WS handler + separate mouse rate limit, `RemoteMouseCommand`, `WindowsInputInjector` mouse state/release, server disconnect/stop release | Critical | VERIFIED (protocol/unit); native move/click live unverified | Stub tests cover move, leftDown/leftUp, double/right/wheel, invalid action/range/type, disconnect release |
+| REMOTE-004 | Android full-screen touchpad | Dedicated Mouse button; full-screen overlay, relative pointer moves batched via rAF, tap/double tap, hold-drag, right-click button, two-finger wheel scroll, exit/back handling, disconnect safety | No touchpad UI/protocol | `index.html` Mouse button + overlay, `styles.css` fixed inset touchpad, `app.js` pointer gesture engine + mouse protocol + binding update handling, chapter action buttons | High | VERIFIED (static/build); physical phone touch unverified | Android JS syntax + requested DOM IDs checks, Gradle debug APK built; physical touchscreen/WebView gesture test not available |
+| REMOTE-005 | Remote compatibility/regression tests | Stable logical action whitelist/aliases, dynamic binding synchronization, Android discovery/auth preserved, mouse/key separation | No configurable binding/mouse tests | +25 tests in `tests/EmbyLauncher.Tests/Program.cs`; Android `node --check`/ID audit; Gradle assembleDebug | High | VERIFIED | `242 passed, 0 failed`; APK built (863,163 bytes) |
 
 ## D. Completed Development History
 
@@ -120,6 +195,289 @@ action segment once on 404, so it works with both the original and current deplo
 **Final Status:** IMPLEMENTED / VERIFIED (stub + live local server + live app launch); real-account
 Emby Connect sign-in unverified (see remaining issues).
 
+#### Development Entry — 2026-12-21 — Homepage Redesign, Fullscreen Shell, Collapsible Sidebar, Artwork System & Video Player Repair
+
+**Issue IDs:** UI-002, UI-003, HOME-002…HOME-005, PLAY-001…PLAY-008, TEST-002
+
+**User Request:** Redesign the homepage around actual Emby artwork with configurable artwork size
+and long-title animation; make the sidebar minimal, collapsible and persistent; make the application
+always launch fullscreen; investigate and completely repair the internal video player and its Emby
+playback integration, including PlaybackInfo, volume, timeline seeking, previous/next video, chapter
+navigation, control visibility and error handling.
+
+**Research Documents Consulted:**
+- `README.md`, `00-Research-Overview.md`
+- `Pages/Home/README.md`, `Layout.md`, `Components.md`, `Data-and-API.md`, `Interactions.md`, `States-and-Errors.md`
+- `07-Media-Playback-Architecture.md`, `Backend/Playback-Data-Flow.md`, `Backend/API-Endpoint-Inventory.md`, `Backend/Data-Models.md`
+- `Pages/Playback/Video-Player.md`, `Playback-Session.md`, `Playback-Controls.md`, `Emby-Progress-Synchronization.md`, `Audio-Player.md`
+- `Migration/Acceptance-Tests.md`
+- Live evidence: `modules/common/playback/playbackmanager.js` (DirectPlay/DirectStream/TranscodingUrl selection, `getPlaybackInfo`), `modules/emby-apiclient/apiclient.js` (PlaybackInfo request body/query shape, subtitle normalization), `Backend/Metadata-and-Artwork.md`, `Backend/Caching-and-Storage.md`
+
+**Root Causes Found:**
+1. **Player did not negotiate PlaybackInfo.** `MediaSourceResolver` used the list item's
+   `MediaSources` directly and fell back to `/Items/{id}/file?api_key=...`, which was not the
+   browser-verified stream endpoint. It also never captured `PlaySessionId`, default tracks or
+   chapters, and reported a random session id.
+2. **LibVLC WPF controls were unusable.** Controls were siblings of `vlc:VideoView` (covered by the
+   native video HWND), and after moving them into `VideoView.Content` the overlay's fully
+   transparent background made the layered foreground window click-through once controls auto-hid.
+3. **Volume was mis-scaled** (`level * 2`, where LibVLC volume is 0–100) and the volume slider
+   reported only UI state, not the actual engine; timeline click/drag did not commit a seek.
+4. **Session reporting** sent progress every 2 s without the ≥10 s / ≥5 s throttle, used a random
+   session id, and `App.OnExit` disposed the API before the stop report completed (live log showed
+   `Stop report failed: The operation was canceled`).
+5. **Homepage UI** was card-based with fixed poster size, trimmed long titles, and no live size
+   setting; **shell** was a resizable bordered window with a fixed 228 px sidebar.
+
+**Implementation:**
+- **Backend:** Added `DeviceProfileFactory` (LibVLC DirectPlay profiles + HLS/TS + MP4/MP3 transcode
+  fallbacks), `EmbyApiClient.GetPostedPlaybackInfoAsync` via generated `MediaInfoServiceApi` and
+  `GetStreamUrl`/`ResolveServerUrl`/`ApplyToken`/`GetItemWithFieldsAsync`/`GetSeriesEpisodesAsync`.
+  Rewrote `MediaSourceResolver` to negotiate PlaybackInfo, select DirectStream/Transcode/DirectPlay,
+  use server `DirectStreamUrl`/`TranscodingUrl` or the documented `/Videos/{id}/stream.{ext}?Static=true`
+  fallback, and propagate `PlaySessionId`, default track indices, chapters and required headers.
+  `PlaybackSessionManager` now uses negotiated PlaySessionId, reports audio/subtitle indices,
+  throttles `timeupdate` by interval + 5 s position delta, reports pause/unpause/seek/volume
+  immediately, sends stop once (including `Failed`), and `PlaybackManager` snapshots final position
+  before stopping. Added `PlaybackChapterNavigator` and `PlaybackQueueNavigator`. `App.OnExit` and
+  `MainWindow.OnClosing` stop playback before disposing the API. `SettingsManager.SettingsSaved`
+  allows live artwork updates.
+- **Engine:** `LibVlcEngine` fixes volume to 0–100, exposes `SetRateAsync`, `Snapshot`, proper
+  per-media stop/dispose and specific stream/codec error messages; router/facade forward new
+  capabilities.
+- **Player UI:** Moved top bar, loading/error overlays and all controls inside `vlc:VideoView`
+  content with a `#01000000` hit-testable background; added timeline click/drag scrub with preview
+  bubble, volume slider with live preview + committed/persisted value, mute/unmute restore, play/pause/
+  stop, previous/next video, previous/next chapter, chapter selector and current chapter text,
+  playback speed (`0.5x`–`2x`), fullscreen chrome toggle, auto-hide controls with mouse wake and
+  cursor hide, keyboard shortcuts, and a specific error overlay with Retry/Back.
+- **Homepage:** Borderless hero with real artwork fallback (Backdrop → Thumb → Primary); new
+  artwork-first `HomeMediaTileTemplate`/`HomeLibraryTileTemplate` with no background/border/frame/
+  shadow, section labels above rows, gradient overlay title + `OverlayMeta` + progress bar;
+  `MarqueeTextBlock` for overflow titles; live artwork metrics from `Display.HomeArtworkWidth` with
+  presets + precise slider in Settings → Display; cancellation and preserve-old-sections on error;
+  legacy Next Up fallback; section/artwork queue context passed to the player.
+- **Shell:** `MainWindow` is borderless full-monitor (`WindowStyle=None`, `ResizeMode=NoResize`,
+  `WindowState=Maximized`, `WM_GETMINMAXINFO` full-monitor bounds, state enforcement, preferred
+  monitor persistence). Sidebar animates between 224 px expanded and 64 px collapsed, hides labels,
+  keeps tooltips and selected indicator, hides chrome during immersive video playback, persists
+  `General.SidebarCollapsed`, and provides Exit/Disconnect actions.
+
+**Files Modified / Created:**
+- Created: `src/EmbyLauncher.Core/Services/DeviceProfileFactory.cs`, `PlaybackChapterNavigator.cs`, `PlaybackQueueNavigator.cs`; `src/EmbyLauncher.App/Controls/MarqueeTextBlock.cs`, `Services/MonitorService.cs`, `Services/PlaybackErrorClassifier.cs`.
+- Modified: `src/EmbyLauncher.Core/Models/Settings.cs`, `Models/Dtos.cs`, `Services/SettingsManager.cs`, `Services/EmbyApiClient.cs`, `Services/ImageCache.cs`, `Services/MediaSourceResolver.cs`, `Services/PlaybackModels.cs`, `Services/PlaybackSessionManager.cs`, `Services/PlaybackManager.cs`; `src/EmbyLauncher.App/App.xaml.cs`, `MainWindow.xaml(.cs)`, `Services/Internal/LibVlcEngine.cs`, `PlaybackEngineRouter.cs`, `AppPlaybackFacade.cs`, `ViewModels/AppViewModels.cs`, `ViewModels/CatalogViewModels.cs`, `ViewModels/PlayerViewModels.cs`, `ViewModels/SettingsViewModels.cs`, `Views/DashboardView.xaml`, `Views/SettingsView.xaml`, `Views/VideoPlayerView.xaml(.cs)`; `tests/EmbyLauncher.Tests/Program.cs`; `Development Timeline.md`.
+- Not modified: `EMBY Theater APP REA Invastigation Docs/` (read-only), `src/Emby.ApiClient/` (vendored official client untouched), `Start Emby Client DEV.bat` (verified unchanged).
+
+**Tests Performed:**
+- `dotnet build EmbyExternalLauncher.slnx -c Debug`: 0 warnings, 0 errors.
+- Default suite: `175 passed, 0 failed`; with `EMBY_TEST_INTERNAL_PLAYBACK=1`: `181 passed, 0 failed`
+  (includes live internal LibVLC stream + Emby session report test); `EMBY_TEST_SAVED_PROFILE=1`:
+  `193 passed, 0 failed`.
+- New stub tests: PlaybackInfo request body/DeviceProfile, DirectStream/Transcode selection,
+  PlaySessionId/track/chapter propagation, stream-endpoint fallback (no `/Items/` URL), session
+  start/progress/pause/volume/stop payloads, single stop report, chapter navigation rules, queue
+  previous/next navigation, artwork preset widths, sidebar/artwork settings persistence, XAML
+  structure checks, populated homepage layout smoke, MainWindow fullscreen smoke.
+- Live Emby Server (DESKTOP-HC6OTTK 4.10.3.0): authenticated via saved token; 5 server home
+  sections loaded; PlaybackInfo negotiated item 478 "The Uprising" (DirectStream mp4, 20 chapters,
+  server PlaySessionId); stream `GET /videos/478/original.mp4` returned HTTP 206 `video/mp4`.
+- Live UI verification: 1920×1080 borderless fullscreen; sidebar collapsed to 64 px and expanded;
+  Settings → Display artwork slider changed 170→280 px and applied immediately; homepage displayed
+  real server artwork with borderless rows/overlay titles/hero backdrop; launched video playback,
+  confirmed LibVLC video rendering; real mouse tests: Pause→Play, timeline click seek (0.067→0.55),
+  drag seek (0.60), next chapter (0.55→0.6365), previous chapter (→0.566), volume click 0.35
+  (persisted `DefaultVolume=0.35`), mute→Unmute→Mute, speed 1.25× (log), fullscreen label toggle,
+  Stop returned to Details with no stop-report warning; auto-hide controls woke on mouse move.
+- Live `EMBY_TEST_INTERNAL_PLAYBACK=1` passed: auth, audio engine opens live stream, position
+  advances, Emby session start/progress/stop without conflict.
+
+**Executable Artifact:** `artifacts\debug\EmbyLauncher.App.exe` — rebuilt/published and launched;
+verified in live UI tests.
+
+**Development Launcher:** `Start Emby Client DEV.bat` — verified publishing Debug build and launching
+the executable; app closed normally with exit code 0.
+
+**Remaining / Unverified:**
+- Live multi-item queue and TV-series previous/next video UI was not exercised (local library had a
+  single movie/no TV series); queue/series ordering logic is covered by unit tests and buttons are
+  disabled for standalone movies as verified live.
+- Long-title marquee animation was verified only via layout smoke/code; no frame capture of motion.
+- Playback error paths (auth expiration, unreachable server, unsupported codec/stream failure) were
+  not injected live; classifier/overlay are implemented and smoke-tested.
+- Multi-monitor fullscreen placement was not tested (only one 1920×1080 display available);
+  preferred monitor persistence is implemented.
+- Old pre-existing remaining items below remain open.
+
+**Final Status:** IMPLEMENTED / VERIFIED (build, automated tests, live PlaybackInfo + LibVLC
+playback and live UI controls); listed unverified items remain.
+
+#### Development Entry — 2026-12-21 — Library Page Redesign, 16:9 Landscape Artwork, Scrolling Repair & Library Navigation Fixes
+
+**Issue IDs:** LIB-001…LIB-007
+
+**User Request:** Completely redesign and repair the Library page: remove unnecessary cards/borders/background containers; show landscape 16:9 artwork directly on the page; responsive multiple-column grid; vertical-only mouse-wheel scrolling everywhere with hidden scrollbar and no horizontal scrolling; preserve/improve library functionality and settings.
+
+**Research Documents Consulted:**
+- `Pages/Libraries/Library-Overview.md`, `Movies.md`, `TV-Shows.md`, `Seasons-and-Episodes.md`, `Music.md`, `Search-and-Filters.md`, `Data-and-API.md`
+- `Backend/Metadata-and-Artwork.md`, `Backend/Library-Data-Flow.md`, `Backend/Caching-and-Storage.md`
+- `04-Design-System.md`, `Migration/Existing-App-Audit.md`, `Migration/Acceptance-Tests.md`
+- Existing implementation: `LibraryView.xaml(.cs)`, `LibraryViewModel`, `ItemTile`, `Shared.xaml`, `ImageCache`, `EmbyApiClient`, `Settings`/`SettingsView`.
+
+**Root Causes Found:**
+1. **Nested scrolling architecture.** `LibraryView` wrapped a `ListBox` (with its own internal `ScrollViewer`) inside another `ScrollViewer`; the inner `ListBox`/`WrapPanel` consumed mouse-wheel input, had non-virtualizing `WrapPanel` with `VirtualizingPanel.IsVirtualizing=True`, and produced an unrelated horizontal scrollbar. Vertical scrolling did not reliably work.
+2. **Card-heavy presentation.** `PosterTile` put portrait artwork inside a bordered `CardBrush` Border plus inner `Border`, badges, metadata and buttons; filter/pagination toolbars were also inside bordered cards.
+3. **Portrait-only artwork.** `ItemTile.LoadImageAsync` loaded `Thumb` only for episodes and `Primary` otherwise; no landscape Backdrop/ParentBackdrop selection or 16:9 cropping.
+4. **Library backend gaps.** Sort/filter combo changes did not reload; grid/list toggle was not persisted; container navigation used generic child queries without type-specific Series/Season/MusicArtist/MusicAlbum handling; breadcrumbs were a plain string; no cancellation/generation guard or empty state.
+5. **No Library artwork-size setting.** Only a startup-only global `Display.PosterWidth` existed.
+
+**Implementation:**
+- **Library page UI:** Rewrote `LibraryView.xaml` as a clean artwork-first gallery: flat clickable breadcrumb header and flat toolbar buttons, no card/border containers, no visible scrollbars, minimal error/footer. New `LibraryArtworkTile` (16:9 image with `Stretch=UniformToFill`, subtle played/favorite badges, thin progress bar, title + optional metadata below, hover accent line, tooltips) and `LibraryListTile` (144×81 landscape row). Clicking a tile opens the item/folder; context menu gained Play/Toggle favorite/Toggle watched actions.
+- **Scrolling:** Single `ScrollViewer` (`HiddenScrollViewer` template with only `ScrollContentPresenter`, no ScrollBar elements) owns the content; `VerticalScrollBarVisibility=Hidden`, `HorizontalScrollBarVisibility=Disabled`, `CanContentScroll=False`. `LibraryView.xaml.cs` handles `PreviewMouseWheel` explicitly (60 px per notch) and scrolls only vertically. Grid uses one `ItemsControl` + horizontal `WrapPanel` (no ListBox internal ScrollViewer).
+- **Landscape artwork:** `ImageCache.GetLandscapeImageAsync` resolves real Emby artwork in order Backdrop → ParentBackdrop → Thumb → Primary (episodes/music prefer own still/Primary first), with width+height-aware cache keys and shared download concurrency. `ItemTile.LoadLibraryImageAsync` uses it; template crops via `UniformToFill` inside 16:9 bounds.
+- **Settings:** Added `DisplaySettings.LibraryArtworkSize/LibraryArtworkWidth` (default Medium 256×144; presets 224/256/320/384; slider 160–480) and Settings → Display controls with live apply + persistence; `LibraryViewModel` subscribes to `SettingsManager.SettingsSaved` and updates tile metrics immediately, preserving exact 16:9 ratio.
+- **Library ViewModel:** Rewrote `LibraryViewModel` with cancellation/generation, empty/error/loading states, auto-reload on SortBy/SortOrder and filter-combo changes, persisted `IsGrid`, clickable `LibraryCrumb` path, `DefaultChildType` (Movie/Series/Season/Episode/MusicArtist/MusicAlbum/MusicVideo/Video/BoxSet/Book/Photo) with recursive library-root queries, selected library ComboBox item template, and paging preserved (60 items/page, lazy artwork loading, bounded page size).
+- **Context menu:** `ContextMenuBehavior` MediaItem menu now includes Play, Toggle favorite, Toggle watched in addition to copy actions, preserving direct actions without adding visual clutter to tiles.
+
+**Files Modified / Created:**
+- Modified: `src/EmbyLauncher.Core/Models/Settings.cs`, `src/EmbyLauncher.Core/Services/ImageCache.cs`, `src/EmbyLauncher.App/ViewModels/CatalogViewModels.cs`, `ViewModels/SettingsViewModels.cs`, `Views/LibraryView.xaml`, `Views/LibraryView.xaml.cs`, `Views/SettingsView.xaml`, `Services/ContextMenuBehavior.cs`, `tests/EmbyLauncher.Tests/Program.cs`, `Development Timeline.md`.
+- Not modified: `EMBY Theater APP REA Invastigation Docs/` (read-only), `src/Emby.ApiClient/`.
+
+**Tests Performed:**
+- `dotnet build EmbyExternalLauncher.slnx -c Debug`: 0 warnings, 0 errors.
+- Default test suite: `185 passed, 0 failed` (includes Library settings preset/persistence, single-scroll-owner XAML assertions, 16:9 tile metrics/live settings apply, grid/list persistence, context-menu actions, WPF smoke).
+- Live clean UI verification using an isolated local Emby-protocol test server (neutral generated artwork; user appdata backed up/restored):
+  - 60 movies loaded (page 1/1) in 5 columns at 256 px; artwork tiles 256×144; row/column bounds and 16:9 layout verified via UI Automation and screenshot; no cards/borders/scrollbars.
+  - Mouse wheel over artwork, title and empty Space moved the library vertically; scrolled to actual bottom (last row bottom aligned with viewport) and back to top; no horizontal movement (item X unchanged); no visible scrollbar.
+  - Sidebar collapse reflowed 5 → 6 columns; expand returned to 5. Settings Library artwork slider 256→320 reflowed to 4 columns and tile bound 340×250 (320×180 artwork + title area).
+  - Sort change (ProductionYear Descending) auto-reloaded and showed Sample Movie 60 first; grid/list toggle persisted `ListViewByDefault`; Movies → TV Shows → Series → Season → Episode → Details → Back navigation worked; clickable TV Shows breadcrumb returned to series list.
+  - Image cache filenames confirmed Backdrop requests for items with backdrops and Primary fallback for items without.
+- Live real Emby Server (V2408A 4.11.0.3) verification: restored stored token, library view loaded 60 movie tiles for page 1 (server total 316); tile bounds 276×214; no errors. (Local DESKTOP profile stored credential is absent in the preserved user appdata snapshot, so the local 4.10.3.0 server was not re-authenticated live in this task.)
+
+**Executable Artifact:** `artifacts\debug\EmbyLauncher.App.exe` — published Debug build and launched for live verification.
+
+**Development Launcher:** `Start Emby Client DEV.bat` — verified in this task on 2026-12-21: the launcher published the latest Debug build (`BUILD OK`), launched `artifacts\debug\EmbyLauncher.App.exe`, the main window appeared, and the app closed normally with exit code 0 (`Application closed normally`, launcher exit 0).
+
+**Remaining / Unverified:**
+- Real TV Shows / Music libraries were not available on the reachable live movie server; TV/season/episode and music hierarchy were verified against the local Emby-protocol test server and code paths.
+- No true UI virtualization inside a 60-item page; bounded pagination + lazy artwork + cancellation provide large-library performance, but a single page still creates up to 60 lightweight tiles.
+- Library artwork size increases after initial load resize existing cached images immediately; higher-resolution artwork is requested at the then-current width on the next load (no automatic re-download while dragging the slider).
+
+**Final Status:** IMPLEMENTED / VERIFIED (automated tests, live scrolling/layout/navigation/settings UI checks, real-server library load).
+
+#### Development Entry — 2026-12-21 — Library Left-Gutter Fix & Viewport-Based Artwork Density Slider
+
+**Issue IDs:** LIB-008…LIB-010
+
+**User Request:** Remove the unnecessary empty gap on the left of the Library artwork grid, make the grid use the full available content area in expanded and collapsed sidebar states, and add an Artwork Density slider in Library Settings that controls how many artwork rows/columns are visible, recalculates 16:9 artwork size from window space, applies immediately, persists, works across all library types, and keeps vertical-only scrolling with no horizontal scroll.
+
+**Research Documents Consulted:**
+- `Pages/Libraries/Library-Overview.md` (responsive full-height items container, card/list structure, states)
+- `Pages/Libraries/Movies.md` (generic `/list` controller shared by Movies/TV/Music views)
+- `Pages/Libraries/Music.md`, `TV-Shows.md`, `Seasons-and-Episodes.md` (shared item grid behavior)
+- `04-Design-System.md`, `Migration/Acceptance-Tests.md`
+- Existing implementation: `LibraryView.xaml(.cs)`, `LibraryViewModel`, `ItemTile`, `LibraryLayoutMetrics`, `Settings`/`SettingsView`, `ImageCache`.
+
+**Root Causes Found:**
+1. `LibraryView` root used `Margin="30,22,26,14"` while tiles had a fixed `ArtworkWidth` from settings; the row started 30 px from the sidebar and left unused space on the right. There was no viewport-width feedback from the Library `ScrollViewer`.
+2. Two legacy Library controls (`LibraryArtworkSize` presets and `LibraryArtworkWidth` slider) controlled the same concept with fixed pixel widths, which conflicted with a viewport-based density model and could not guarantee one-artwork or dense-grid limits.
+3. Increasing tile size only resized already-loaded artwork; a large jump to low density could leave low-resolution cached images on screen.
+
+**Implementation:**
+- **Left gap / full-width grid:** `LibraryView.xaml` root margin changed to symmetric `16,18,16,12`; tile margin changed to `0,0,16,18`. `LibraryView.xaml.cs` forwards actual `LibraryScrollViewer` `SizeChanged`, `Loaded` and `DataContextChanged` viewport dimensions to `LibraryViewModel.UpdateViewport`. Sidebar collapse/expand and window/content changes now recalculate the grid. No negative margins or hard-coded positioning used.
+- **Viewport-based layout math:** New `LibraryLayoutMetrics.Calculate(viewportWidth, viewportHeight, density)` derives max columns from width at a 144 px minimum tile width, maps density 1–10 across 1…max columns, and computes tile width so `columns * (tileWidth + 16 px gap) <= viewport width` (no horizontal overflow), tile height as exact 16:9 (`width * 9 / 16`), and visible row count from viewport height.
+- **Density setting & migration:** `DisplaySettings.LibraryDensity` (1–10) is the single runtime setting. Legacy `LibraryArtworkSize`/`LibraryArtworkWidth` values are kept only for migration in `ResolveLibraryDensity()`; an explicit density overrides them. Default migrated density is 6.
+- **Settings slider:** Settings → Display → Library artwork now exposes one snapped 1–10 slider bound to `SettingsViewModel.LibraryDensity`, with live `LibraryDensityText` and `LibraryDensityDetail`; old preset/fixed-width controls were removed. Note text in Appearance clarifies the old `Display.GridDensity` field applies only to Details/Search poster tiles.
+- **Live application:** `SettingsViewModel.LibraryDensity` saves immediately and raises `SettingsSaved`; `LibraryViewModel.RefreshLibraryMetrics` recomputes columns/tile sizes from current viewport and applies them to all existing cards. When density/sidebar changes make tiles larger, a debounced (300 ms) higher-resolution artwork reload refreshes visible page tiles and cancels when the slider moves again or the page changes.
+- **Scrolling preserved:** Single hidden-scrollbar `ScrollViewer`, disabled horizontal scroll and `PreviewMouseWheel` vertical handler remain unchanged; density changes only alter tile metrics/panel wrap.
+
+**Files Modified / Created:**
+- Modified: `src/EmbyLauncher.Core/Models/Settings.cs`, `src/EmbyLauncher.App/ViewModels/CatalogViewModels.cs`, `src/EmbyLauncher.App/ViewModels/SettingsViewModels.cs`, `src/EmbyLauncher.App/Views/LibraryView.xaml`, `src/EmbyLauncher.App/Views/LibraryView.xaml.cs`, `src/EmbyLauncher.App/Views/SettingsView.xaml`, `tests/EmbyLauncher.Tests/Program.cs`, `Development Timeline.md`.
+- Created: `src/EmbyLauncher.App/ViewModels/LibraryLayout.cs`.
+- Not modified: `EMBY Theater APP REA Invastigation Docs/` (read-only), `src/Emby.ApiClient/`.
+
+**Tests Performed:**
+- `dotnet build EmbyExternalLauncher.slnx -c Debug`: 0 warnings, 0 errors.
+- Default test suite: `191 passed, 0 failed` (density migration, layout math at 800/1664/1824 widths, 16:9 ratio, persistence, Settings/Library XAML structure, WPF smoke immediate density changes with no manual refresh).
+- Live clean UI verification using local Emby-protocol test server (neutral generated artwork; user appdata backed up/restored):
+  - Expanded sidebar (224 px): first tile x=240 (16 px gutter), 6 columns at density 6, row slot width 277 px, last slot ends at 1904 (1920 − 16), no scrollbar elements.
+  - Collapsed sidebar (64 px): first tile x=80 (16 px gutter), 7 columns, row ends at 1904; expanding restored 6 columns and x=240.
+  - Settings → Display density slider values and persisted `settings.json`:
+    - 1 → 1 column, slot 1664×993 (artwork 1648×927), rows y=169, 1162, …
+    - 4 → 4 columns, slot 416×291 (artwork 400×225), last slot ends 1904
+    - 6 → 6 columns, slot 277×213
+    - 10 → 10 columns, slot 166×150 (artwork ~150.4×84.6), rows y=169, 319, 470, 620, 770, 920 (multiple visible rows)
+  - Mouse wheel: over artwork/title/gap moved first tile Y 169 → 49 → −71 → −191 while X stayed 240; bottom reached (last tile y=816) and top restored (y=169). At density 10 wheel moved y=169→128; at density 1 y=169→49; no horizontal movement.
+  - Hierarchy at density 4: Movies (60), TV Shows→Series→Seasons→Episodes, Music→Artists→Albums→Tracks all used 416×291 slots at x=240 and ended at 1904.
+  - Restart persistence: closed and relaunched app; Library reopened at 4 columns / 416×291 and Settings slider reported 4.
+  - Visual screenshot at density 4 inspected: clean borderless artwork grid aligned with toolbar/breadcrumb, symmetric 16 px gutters, titles readable, no cards/borders/scrollbar.
+- `Start Emby Client DEV.bat`: published Debug build (`BUILD OK`), launched app, main window worked; closed normally with exit code 0 (`Application closed normally`). Debug exe verified at `artifacts\debug\EmbyLauncher.App.exe`.
+
+**Remaining / Unverified:**
+- Application window is fixed borderless fullscreen; physical window resizing was not exercised live. Different widths were verified live via sidebar expanded/collapsed (1664 and 1824 px viewport), and via WPF smoke (1200×820) plus layout calculation at 800 px/narrow widths.
+- Legacy `LibraryArtworkSize`/`LibraryArtworkWidth` fields remain in `settings.json` only for one-time migration; they are ignored once `LibraryDensity` is set. Resetting Display uses default migration (density 6).
+- Density slider is snapped to 1–10 integer steps; columns change at responsive breakpoints and tile width recalculates immediately within the selected density (no fractional density).
+- Existing non-Library artwork size settings for Home/Details/Search remain separate and unchanged.
+
+**Final Status:** IMPLEMENTED / VERIFIED (automated suite, live density/sidebar/layout/scrolling/hierarchy/persistence checks, launcher build and runtime).
+
+## G. Emby Remote Integration Plan — 2026-12-21
+
+**Source inspected:** local read-only clone of `EMBY-Remote-WEB-APP` at `C:\Users\DELL\AppData\Local\Temp\opencode\EMBY-Remote-WEB-APP` (remote repository untouched).
+
+**Source findings:**
+- Windows receiver (`receiver/server.js`, `receiver/src/*`) is a Node HTTP + WebSocket server on port 8765 with PIN auth (`X-Pairing-Pin` / Bearer / WS `auth {pin}`), `GET /api/health`, `GET/POST /api/status|command`, command-ID whitelist (`receiver/src/commands.js`), local-network/origin guards, and Windows `SendInput` key injection into the foreground window.
+- Android project is the root Gradle project (`app/`, Kotlin `MainActivity` hosting assets `app/src/main/assets/www/index.html|app.js|styles.css` in a WebView with virtual `http://appassets.local`). Existing connection is manual PC IP + port + PIN saved in WebView localStorage; no Emby account login, no auto-discovery, no native bridge beyond `setOverlayOpen`.
+- `receiver/src/keycodes.js`/`platform/windows.js` only send keyboard shortcuts; no Emby API/playback integration exists in source.
+- Build environment: JDK 21/25, Android SDK platform 36 + build-tools 35/37, Gradle 8.14.4, Gradle cache has AGP 8.11.0/Kotlin 1.9.22. No physical Android device/emulator image available; APK build can be verified locally, phone UI test requires a device.
+
+**Integration plan:**
+1. Add C# native remote server inside `EmbyLauncher.Core/Remote` (no Node/EXE dependency): TCP HTTP + RFC6455 WebSocket using `TcpListener` + `WebSocket.CreateFromStream`, UDP LAN discovery responder on the same port, local-network/origin/PIN guards ported from source, command whitelist and status/health/command/auth/logout routes, bounded serial command queue and rate limiting, clean start/stop/dispose.
+2. Replace source key-injection command execution with an App-layer `EmbyRemotePlaybackController` wired to `MainViewModel`/`PlaybackManager`/`VideoPlayerViewModel`/`AudioPlayerViewModel`: real play/pause/stop/seek/rewind/fast-forward/previous/next/chapter/audio-track/subtitle-track/volume/mute/fullscreen/current-media status, plus launcher navigation/scroll commands where applicable. Return honest errors (`NO_PLAYBACK`, etc.) rather than simulated state.
+3. Add Emby-account authentication on the remote server: Android sends username/password over local LAN auth request; launcher validates against the configured Emby server using the official `EmbyApiClient.AuthenticatePasswordAsync`, requires the authenticated user to match the launcher’s active Emby user/server where known, issues a random opaque remote session token (SHA-256 hash persisted with expiry; password/token never logged/stored), accepts token/PIN for subsequent WS/HTTP requests, handles expiry/revocation/rate limits.
+4. Add UDP LAN discovery: launcher responds to `who is EmbyLauncherRemote?` with non-secret service metadata (name, id, port, version, auth modes); Android `MainActivity` gains a native bridge to broadcast/discover over UDP and return discovered servers to the WebView.
+5. Android changes: add auto-discovery UI and Emby username/password sign-in as the normal flow; keep manual host/port/PIN connection under a legacy/manual section for backward compatibility; use token auth for reconnect/persistence; handle expired sessions/reconnect; show current media/playback status from server `target`/`playback` payloads; add required error messages. Preserve existing remote controls/UI.
+6. Windows UI: add `RemoteView`/`RemoteViewModel` and sidebar page “Emby Remote” with enable toggle (persisted auto-start), Start/Stop, Running/Stopped/Error status, LAN addresses, QR code (QRCoder for LAN URL), connected devices, legacy PIN info, error reporting; page is backed by the in-process service. Stop service cleanly in `App.OnExit`; remove any separate receiver EXE dependency (no EXE copied/launched).
+7. Tests: Core unit/protocol tests for command catalog, network guards, auth/session token expiry, HTTP/WS endpoints over loopback, discovery UDP loopback, server start/stop/reject-after-stop, WPF smoke for Remote view/settings, end-to-end local client exercising auth + all playback commands against a test controller/real service; Android Gradle `assembleDebug` fresh APK; live launcher test with stub Emby server/library/profile. Clearly report physical-phone/APK unverified items if no device is available.
+
+### Development Entry — 2026-12-21 — Customizable Remote Key-Binding System, Windows Mouse Input & Android Full-Screen Touchpad
+
+**Issue IDs:** REMOTE-001…REMOTE-005
+
+**User Request:** Replace fixed remote keyboard shortcuts with a fully customizable Windows key-binding system (record/modifier combos, conflict handling, clear/reset/restore, save/cancel/persistence), ensure Android sends stable logical actions resolved against saved Windows bindings with live sync and no APK rebuild, and add a full-screen Android Mouse/touchpad mode with Windows native mouse injection (move, clicks, double-click, right-click, drag, scroll, safe release).
+
+**Inspection Findings (fixed mappings replaced):**
+- The source protocol's fixed `commands.js` shortcuts (ported into `RemoteCommands` as fixed `Shortcut` strings) were injected nowhere in the launcher C# path; the previous remote integration routed actions only to the direct playback controller, so user-configurable keys could not work and external foreground apps were not controlled.
+- Default mappings had a real collision: `nav.scrollUp`/`nav.scrollDown` (`PageUp`/`PageDown`) duplicated `chapter.previous`/`chapter.next` (`PageDown`/`PageUp`), and launcher chapter key handling was reversed relative to source defaults — chapter navigation was inconsistent. Defaults are now unique and aligned: chapter previous = `Ctrl+PageUp`, chapter next = `Ctrl+PageDown`; scroll = `PageUp`/`PageDown`; all bindings editable.
+- Android UI only sent `data-command` logical IDs (good), had no chapter buttons, no Mouse button/touchpad mode, no native mouse protocol, and relied on server-sent `commands` shortcuts; bindings can now be updated live through a `bindings` push.
+
+**Implementation:**
+- **Core key system (`RemoteKeyBindings.cs`):** `RemoteKeyGesture` parser/formatter (single keys, F1–F24, navigation/editing keys, digits, OEM keys, media keys; Ctrl/Alt/Shift/Win in canonical order), `RemoteKeyTokens` virtual-key map/reverse map, `RemoteKeyChordBuilder` ordered down/up chord + fail-safe release, `RemoteKeyBindingStore` (thread-safe snapshot, defaults, aliases, empty=unbound, change events, catalog shortcuts).
+- **Native Windows input (`WindowsInputInjector.cs`):** `SendInput` P/Invoke for keyboard/mouse; atomic key chords with modifier release on partial failure; relative mouse move, left/right/middle click, double click, down/up, wheel; tracks held buttons and releases them on disconnect/server stop/all-input release; `NativeInputSize` verified at 40 bytes on x64.
+- **Logical action execution (`RemoteInputExecutor`, `RemoteCommandRouter`):** strict whitelist (`RemoteCommands.Get`, uppercase aliases e.g. `NEXT_CHAPTER`), NO_BINDING when cleared, inject saved gesture into foreground app. App router preserves direct launcher playback control when Emby External Launcher is the foreground active player; other apps receive configured key injection. Mouse always uses native mouse injector.
+- **Server (`EmbyRemoteServer.cs`):** optional `IRemoteCommandExecutor`/binding store; commands execute through configured bindings; catalog reflects current bindings; `bindings` message pushed to all authenticated clients on settings save; separate `type:"mouse"` protocol (`move`,`leftClick`,`rightClick`,`doubleClick`,`middleClick`,`leftDown`,`leftUp`,`rightDown`,`rightUp`,`wheel`) with strict action/range/type validation, 240/180 mouse rate bucket, optional `mouseResult` for request ids; release held inputs on websocket disconnect, auth failure/stop/server disposal; HTTP status maps NO_BINDING.
+- **Settings UI (`RemoteBindingSettingsViewModel.cs`, `SettingsView.xaml/.cs`, `SettingsViewModels.cs`):** new Settings → Remote Controls nav section with categories Navigation/Playback/Chapters/Audio/Audio Tracks/Subtitles/Display; per-action label, action ID, current binding field, Record Key (prompts and captures at Window PreviewKeyDown), modifier-only rejection, conflict warning dialog with Replace/Cancel choice, Clear, Reset, Restore Default Bindings, Save Changes, Cancel Changes, live recording banner, unsaved status; persistence in `RemoteSettings.KeyBindings`; reset section support; `RemoteViewModel` updates live binding store on `SettingsSaved`.
+- **Android touchpad/UI (`android/app/src/main/assets/www/*`, `MainActivity.kt`):** header Mouse button opens full-screen overlay (`position:fixed; inset:0; touch-action:none`) covering entire screen; pointer gesture engine moves Windows cursor with relative deltas batched via `requestAnimationFrame`, tap = left click, double tap = double click, long press = leftDown drag with visual badge and leftUp on release/exit, dedicated Right click button, two-finger vertical drag = wheel scroll, Exit/Android back handling, disconnect cleanup with server-side release; added Prev/Next chapter logical action buttons; handles `type:"bindings"` pushes and updates shortcut hints; chapter/audio/subtitle labels/hints; error text for NO_BINDING/INJECTION_FAILED.
+- **Docs:** added `android/README.md` build/integration instructions; updated Development Timeline and progress log.
+
+**Files Modified / Created:**
+- Modified: `src/EmbyLauncher.Core/Models/Settings.cs`, `src/EmbyLauncher.Core/Remote/RemoteCommands.cs`, `EmbyRemoteServer.cs`, `src/EmbyLauncher.App/ViewModels/SettingsViewModels.cs`, `RemoteViewModel.cs`, `Views/SettingsView.xaml(.cs)`, `Views/RemoteView.xaml`, `tests/EmbyLauncher.Tests/Program.cs`, `Development Timeline.md`, `Planned Features/Progess.md`.
+- Created: `src/EmbyLauncher.Core/Remote/RemoteKeyBindings.cs`, `WindowsInputInjector.cs`, `src/EmbyLauncher.App/Services/Remote/RemoteCommandRouter.cs`, `src/EmbyLauncher.App/ViewModels/RemoteBindingSettingsViewModel.cs`, `android/README.md`, integrated Android project assets (`android/app/src/main/assets/www/index.html|app.js|styles.css` modified).
+- Not modified: `EMBY Theater APP REA Invastigation Docs/` (read-only), remote GitHub repositories (no commit/push).
+
+**Tests / Builds Performed:**
+- `dotnet build EmbyExternalLauncher.slnx -c Debug`: 0 warnings, 0 errors.
+- Default tests: `242 passed, 0 failed` — includes key gesture parse/display (Space, Ctrl+Shift+F, Alt+Left, Win+Up, F10, invalid modifier-only), chord ordering/x64 INPUT layout, unique defaults/categories/chapter alignment/aliases, binding store update/catalog, server logical action injection (`Space`, `F10`, `Ctrl+Alt+Space`, alias `PLAY_PAUSE`, cleared `NO_BINDING`), live bindings push to WS client, mouse protocol validation/action injection, drag-disconnect release, server stop/reject, settings editor recording/modifier/conflict/confirm/save/cancel/clear/reset/defaults/persistence, Android HTML/JS/CSS structural checks, XAML/WPF view smoke.
+- Android: `node --check app.js` passed; all 35 JS DOM IDs found in HTML; `gradle --offline --no-daemon assembleDebug` BUILD SUCCESSFUL → fresh `artifacts\apk\EmbyRemote-debug.apk` (863,163 bytes, SHA-256 `52F4CC2E...`); `aapt2 dump badging` valid package `com.mediaremote.app` 1.0.0.
+- Windows Debug publish: `dotnet publish src\EmbyLauncher.App\EmbyLauncher.App.csproj -c Debug` → `artifacts\debug\EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` inspected, points to that executable and publishes Debug (not launched per user instruction not to launch app for testing).
+
+**Remaining / Unverified:**
+- Native `SendInput` keyboard/mouse injection was code-level tested via injector abstraction/INPUT layout/chord tests, not exercised live against a real text editor/browser/media app or physical cursor because the task instructed not to launch the app for testing. Windows key combinations may be intercepted by Windows before WPF recording; parser/injector support Win modifier.
+- Physical Android touchscreen/WebView multi-touch touchpad gestures (tap/double-tap/hold-drag/right-click/two-finger scroll) and APK installation were not tested on a device (no device/emulator image available); verified by JS syntax/DOM/static checks and APK build.
+- Direct launcher playback remains the default when the launcher is foreground playing media; key injection applies when another app is foreground (or no active launcher media).
+- Legacy pairing PIN/manual connection remains for backward compatibility.
+
+**Final Status:** IMPLEMENTED / VERIFIED (code-level automated tests, XAML/WPF smoke, Windows Debug publish, Android Debug APK build); native live input/device gestures unverified by design/instruction.
+
 ## E. Known Remaining Work
 
 - Real Emby Connect account sign-in end-to-end (sign in → account servers → exchange → media) was not
@@ -129,8 +487,27 @@ Emby Connect sign-in unverified (see remaining issues).
   UDP protocol is verified with a loopback stub and sends broadcasts on all active IPv4 interfaces.
 - Manual GUI clicking of new Emby Connect/discovery controls not performed; WPF layout smoke tests
   and view-model checks pass, and the live app launch connected and loaded real server home sections.
-- Pre-existing backlog items outside this task (playback polish, settings live-apply, server admin
-  mutation tests, etc.) remain tracked in `Planned Features/Progess.md` sections B/C/D.
+- Live previous/next video with a real multi-item queue or TV series was not exercised (local server
+  has one movie and no TV series); queue and series ordering logic are unit-tested. Live standalone
+  movie buttons correctly show disabled.
+- Long-title marquee motion was not visually captured (layout/render-transform code and XAML checks
+  pass); verify with a long title in a narrow card on a live display.
+- Playback failure scenarios (expired session, unreachable server, unsupported codec, forced stream
+  open failure) were not injected against the live server; specific classifier + retry UI exist.
+- Multi-monitor fullscreen placement/memory was not tested (only one 1920×1080 display in the test
+  environment).
+- Real TV Shows / Music libraries were not available on the reachable live movie server
+  (V2408A); TV/season/episode and music artist→album→track hierarchy were verified against the
+  local Emby-protocol test server and automated/WPF smoke checks.
+- Local DESKTOP-HC6OTTK stored credentials are absent in the preserved user appdata snapshot;
+  real-server Library loading was verified on V2408A, while controlled interaction checks used
+  the clean local Emby-protocol test server to avoid exposing explicit library artwork.
+- Library pages are bounded to 60 items/page with lazy artwork loading and cancellation; there is
+  no true UI virtualization inside one page, so a full page creates up to 60 lightweight tiles.
+- Increasing Library artwork size resizes existing tiles immediately; higher-resolution artwork
+  is requested on the next load rather than re-downloaded while dragging the slider.
+- Pre-existing backlog items outside this task (Emby Connect real account, server admin mutation
+  tests, etc.) remain tracked in `Planned Features/Progess.md` sections B/C/D.
 - Environment note: first LibVLC engine creation after a fresh publish took ~15 s in this environment
   (native DLL scanning); warm launches create engines in <1 s and complete normally.
 
@@ -140,3 +517,6 @@ Emby Connect sign-in unverified (see remaining issues).
 |---|---|---|---|
 | Real Emby Connect account end-to-end test | No Emby Connect credentials in development environment | Local cloud+Emby protocol stub tests; live invalid-credential endpoint probe | User signs in once with their Emby Connect account on a network-enabled machine |
 | Real LAN discovery from another device | No second Emby Server device responding during test | Loopback UDP stub verifies payload/parse/timeout | Run "Find servers" on a LAN with an Android/other Emby Server |
+| Live series/queue previous-next video | Local server library provided a single movie and no TV series/queue of multiple items | `PlaybackQueueNavigator` unit tests + disabled-button live check | Test with a multi-episode series or multi-item library |
+| Live playback error injection | No safe way to force expired token/unreachable stream without disrupting server session | Unit/classifier code + error overlay layout smoke | Simulate with a local stub/invalid profile if needed |
+| Multi-monitor fullscreen | Only one display available | `MonitorService` implementation + single-display live fullscreen verified | Test on a multi-monitor Windows setup |

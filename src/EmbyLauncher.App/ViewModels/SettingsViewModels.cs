@@ -12,6 +12,7 @@ public static class SettingsSections
     public const string General = "app-general";
     public const string PlaybackApp = "app-playback";
     public const string Keyboard = "app-keyboard";
+    public const string RemoteControls = "app-remote-controls";
     public const string Display = "user-display";
     public const string HomeScreen = "user-home";
     public const string PlaybackUser = "user-playback";
@@ -164,7 +165,7 @@ public sealed class LibraryVisibility : ObservableObject
 /// server operations go through <see cref="ServerAdministrationService"/> and
 /// are only shown as available when the server grants the required permission.
 /// </summary>
-public sealed class SettingsViewModel : ObservableObject
+public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly MainViewModel _main;
     private SettingsNavItem? _selectedNav;
@@ -214,6 +215,7 @@ public sealed class SettingsViewModel : ObservableObject
         MoveSectionUpCommand = new RelayCommand(obj => MoveSection(obj as string, -1));
         MoveSectionDownCommand = new RelayCommand(obj => MoveSection(obj as string, +1));
         RefreshHomeLibrariesCommand = new RelayCommand(async _ => await LoadHomeLibraryOptionsAsync());
+        InitializeRemoteBindings();
     }
 
     // ----------------------------------------------------------- navigation
@@ -249,7 +251,8 @@ public sealed class SettingsViewModel : ObservableObject
         Add("EMBY WEB SETTINGS",
             (SettingsSections.General, "General", "⚙"),
             (SettingsSections.PlaybackApp, "Playback", "▶"),
-            (SettingsSections.Keyboard, "Keyboard & Remote", "⌨"));
+            (SettingsSections.Keyboard, "Keyboard & Remote", "⌨"),
+            (SettingsSections.RemoteControls, "Remote Controls", "🎮"));
         Add("USER PREFERENCES",
             (SettingsSections.Display, "Display", "▦"),
             (SettingsSections.HomeScreen, "Home Screen", "⌂"),
@@ -511,6 +514,109 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    // ------------------------------------------- homepage artwork size (live)
+    public string[] HomeArtworkSizePresets => new[] { "Small", "Medium", "Large", "ExtraLarge", "Custom" };
+    public double HomeArtworkWidthMin => 96;
+    public double HomeArtworkWidthMax => 360;
+
+    public static double ArtworkWidthForPreset(string? preset) => preset?.ToLowerInvariant() switch
+    {
+        "small" => 125,
+        "large" => 220,
+        "extralarge" => 280,
+        _ => 170
+    };
+
+    /// <summary>Preset selector for homepage artwork size; updates the exact width too.</summary>
+    public string HomeArtworkSize
+    {
+        get
+        {
+            var current = Display.HomeArtworkSize;
+            if (string.IsNullOrWhiteSpace(current)) return "Medium";
+            return HomeArtworkSizePresets.FirstOrDefault(p =>
+                       string.Equals(p, current, StringComparison.OrdinalIgnoreCase)) ?? "Custom";
+        }
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value) || value == "Custom") return;
+            var width = ArtworkWidthForPreset(value);
+            if (string.Equals(Display.HomeArtworkSize, value, StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs(Display.HomeArtworkWidth - width) < 0.01) return;
+            Display.HomeArtworkSize = value;
+            Display.HomeArtworkWidth = width;
+            RaiseHomeArtworkProxyChanges();
+            _main.Settings.Save();
+        }
+    }
+
+    /// <summary>Exact homepage artwork width in device-independent pixels.</summary>
+    public double HomeArtworkWidth
+    {
+        get => Math.Clamp(Display.HomeArtworkWidth > 0 ? Display.HomeArtworkWidth : 170, 96, 360);
+        set
+        {
+            var width = Math.Clamp(Math.Round(value), 96, 360);
+            if (Math.Abs(Display.HomeArtworkWidth - width) < 0.01) return;
+            Display.HomeArtworkWidth = width;
+            Display.HomeArtworkSize = HomeArtworkSizePresets.FirstOrDefault(p =>
+                Math.Abs(ArtworkWidthForPreset(p) - width) < 0.5) ?? "Custom";
+            RaiseHomeArtworkProxyChanges();
+            _main.Settings.Save();
+        }
+    }
+
+    public string HomeArtworkWidthText => $"{HomeArtworkWidth:0} px";
+
+    // ------------------------------------------- library artwork density (live)
+    public double LibraryDensityMin => DisplaySettings.LibraryDensityMinimum;
+    public double LibraryDensityMax => DisplaySettings.LibraryDensityMaximum;
+
+    /// <summary>
+    /// Overall Library artwork density: 1 = one large artwork per row,
+    /// 10 = dense multi-column/multi-row grid. The Library page derives actual
+    /// tile size and column count from this plus the current viewport width.
+    /// </summary>
+    public double LibraryDensity
+    {
+        get => Display.ResolveLibraryDensity();
+        set
+        {
+            var density = Math.Clamp(Math.Round(value, MidpointRounding.AwayFromZero),
+                LibraryDensityMin, LibraryDensityMax);
+            if (Display.LibraryDensity > 0 && Math.Abs(Display.LibraryDensity - density) < 0.01) return;
+            Display.LibraryDensity = density;
+            RaiseLibraryDensityProxyChanges();
+            _main.Settings.Save();
+        }
+    }
+
+    public string LibraryDensityText => $"{LibraryDensity:0} / 10";
+
+    public string LibraryDensityDetail => LibraryDensity switch
+    {
+        <= 2 => "Large artwork",
+        <= 5 => "Comfortable grid",
+        <= 8 => "Dense grid",
+        _ => "Very dense grid"
+    };
+
+    private void RaiseLibraryDensityProxyChanges()
+    {
+        OnPropertyChanged(nameof(Display));
+        OnPropertyChanged(nameof(LibraryDensity));
+        OnPropertyChanged(nameof(LibraryDensityText));
+        OnPropertyChanged(nameof(LibraryDensityDetail));
+    }
+
+    private void RaiseHomeArtworkProxyChanges()
+    {
+        OnPropertyChanged(nameof(Display));
+        OnPropertyChanged(nameof(HomeArtworkSize));
+        OnPropertyChanged(nameof(HomeArtworkWidth));
+        OnPropertyChanged(nameof(HomeArtworkWidthText));
+    }
+
     private void RaisePlaybackProxyChanges()
     {
         OnPropertyChanged(nameof(PlaybackUseInternalVideoPlayer));
@@ -577,9 +683,16 @@ public sealed class SettingsViewModel : ObservableObject
                 _main.Settings.Current.Keyboard = defaults.Keyboard;
                 OnPropertyChanged(nameof(KeyboardPrefs));
                 break;
+            case SettingsSections.RemoteControls:
+                _main.Settings.Current.Remote.KeyBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                ReloadRemoteBindings();
+                RemoteBindingStatus = "Default key bindings restored.";
+                break;
             case SettingsSections.Display:
                 _main.Settings.Current.Display = defaults.Display;
                 OnPropertyChanged(nameof(Display));
+                RaiseHomeArtworkProxyChanges();
+                RaiseLibraryDensityProxyChanges();
                 break;
             case SettingsSections.HomeScreen:
                 _main.Settings.Current.HomeScreen = defaults.HomeScreen;
@@ -719,6 +832,9 @@ public sealed class SettingsViewModel : ObservableObject
         {
             switch (key)
             {
+                case SettingsSections.RemoteControls:
+                    if (!IsRecordingRemoteBinding && !HasRemoteBindingChanges) ReloadRemoteBindings();
+                    break;
                 case SettingsSections.Profile: await LoadProfileAsync(); break;
                 case SettingsSections.HomeScreen: await LoadHomeLibraryOptionsAsync(); break;
                 case SettingsSections.Dashboard: await LoadDashboardAsync(); break;

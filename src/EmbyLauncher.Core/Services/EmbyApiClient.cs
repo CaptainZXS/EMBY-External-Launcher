@@ -84,6 +84,7 @@ public sealed class EmbyApiClient : IDisposable
     private PlaystateServiceApi _playstateApi = null!;
     private SessionsServiceApi _sessionsApi = null!;
     private ImageServiceApi _imageApi = null!;
+    private MediaInfoServiceApi _mediaInfoApi = null!;
     private ContentServiceApi _contentApi = null!;
     private TvShowsServiceApi _tvShowsApi = null!;
     private ConnectServiceApi _connectApi = null!;
@@ -167,6 +168,7 @@ public sealed class EmbyApiClient : IDisposable
         _playstateApi = new PlaystateServiceApi(_client);
         _sessionsApi = new SessionsServiceApi(_client);
         _imageApi = new ImageServiceApi(_client);
+        _mediaInfoApi = new MediaInfoServiceApi(_client);
         _contentApi = new ContentServiceApi(_client);
         _tvShowsApi = new TvShowsServiceApi(_client);
         _connectApi = new ConnectServiceApi(_client);
@@ -796,7 +798,7 @@ public sealed class EmbyApiClient : IDisposable
                 enableImages: true, enableUserData: true, imageTypeLimit: null,
                 enableImageTypes: null, person: query.Person, personIds: null, personTypes: null,
                 studios: query.Studios, studioIds: null, artists: null, artistIds: null,
-                albums: null, ids: null, videoTypes: null, containers: null, audioCodecs: null,
+                albums: null, ids: query.Ids, videoTypes: null, containers: null, audioCodecs: null,
                 audioLayouts: null, videoCodecs: null, extendedVideoTypes: null,
                 subtitleCodecs: null, path: null, userId: _userId, minOfficialRating: null,
                 isLocked: null, isPlaceHolder: null, hasOfficialRating: null,
@@ -968,6 +970,21 @@ public sealed class EmbyApiClient : IDisposable
             Limit = 500
         }, ct);
 
+    /// <summary>
+    /// All episodes of one series in broadcast order (across seasons), used for
+    /// previous/next episode navigation.
+    /// </summary>
+    public Task<QueryResultBaseItemDto?> GetSeriesEpisodesAsync(string seriesId, CancellationToken ct = default) =>
+        GetItemsAsync(new ItemQuery
+        {
+            ParentId = seriesId,
+            Recursive = true,
+            IncludeItemTypes = "Episode",
+            SortBy = "ParentIndexNumber,IndexNumber",
+            SortOrder = "Ascending",
+            Limit = 2000
+        }, ct);
+
     /// <summary>Server-side search across the media types the UI can open.</summary>
     public Task<QueryResultBaseItemDto?> SearchAsync(string term, int limit = 60, CancellationToken ct = default) =>
         GetItemsAsync(new ItemQuery
@@ -984,6 +1001,40 @@ public sealed class EmbyApiClient : IDisposable
     {
         EnsureUser();
         return ExecuteAsync(() => _userLibraryApi.GetUsersByUseridItemsById(_userId!, itemId), ct);
+    }
+
+    /// <summary>
+    /// Loads one item with an explicit Fields list (including Chapters and
+    /// MediaSources) using the documented user items query; falls back to the
+    /// single-item endpoint when the query is unavailable.
+    /// </summary>
+    public async Task<BaseItemDto?> GetItemWithFieldsAsync(string itemId,
+        string? fields = null, CancellationToken ct = default)
+    {
+        try
+        {
+            var result = await GetItemsAsync(new ItemQuery
+            {
+                Ids = itemId,
+                Fields = fields ?? ItemQuery.DefaultFields,
+                Limit = 1
+            }, ct).ConfigureAwait(false);
+            var item = result?.Items?.FirstOrDefault();
+            if (item is not null) return item;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (UnauthorizedException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("API", $"Fields query for item '{itemId}' failed; using item endpoint: {ex.Message}");
+        }
+        return await GetItemAsync(itemId, ct).ConfigureAwait(false);
     }
 
     public Task SetPlayedAsync(string itemId, bool played, CancellationToken ct = default)
@@ -1084,6 +1135,59 @@ public sealed class EmbyApiClient : IDisposable
         };
         AddIf(q, "MediaSourceId", mediaSourceId);
         return BuildUrl($"Items/{Esc(itemId)}/Stream.mkv?{ToQuery(q)}");
+    }
+
+    /// <summary>
+    /// Emby PlaybackInfo negotiation (<c>POST Items/{id}/PlaybackInfo</c>) through
+    /// the official generated <see cref="MediaInfoServiceApi"/>. The response
+    /// supplies negotiated MediaSources, stream URLs and the PlaySessionId used
+    /// for every playback report.
+    /// </summary>
+    public Task<PlaybackInfoResponse?> GetPostedPlaybackInfoAsync(
+        string itemId, PlaybackInfoRequest request, CancellationToken ct = default)
+    {
+        EnsureUser();
+        request.UserId ??= _userId;
+        request.Id ??= itemId;
+        return ExecuteAsync(() => _mediaInfoApi.PostItemsByIdPlaybackinfo(request, itemId), ct);
+    }
+
+    /// <summary>Direct HTTP stream URL used by the internal players.</summary>
+    public string GetStreamUrl(string itemId, string? mediaSourceId, string? container,
+        string? mediaType = null, bool isAudio = false)
+    {
+        var prefix = isAudio || string.Equals(mediaType, "Audio", StringComparison.OrdinalIgnoreCase)
+            ? "Audio" : "Videos";
+        var extension = (container ?? string.Empty).Trim().TrimStart('.').ToLowerInvariant()
+            .Replace("m4v", "mp4");
+        var path = string.IsNullOrWhiteSpace(extension)
+            ? $"{prefix}/{Esc(itemId)}/stream"
+            : $"{prefix}/{Esc(itemId)}/stream.{Esc(extension)}";
+        var q = new Dictionary<string, string?>
+        {
+            ["Static"] = "true",
+            ["api_key"] = _token
+        };
+        AddIf(q, "MediaSourceId", mediaSourceId);
+        AddIf(q, "DeviceId", _deviceId);
+        return BuildUrl($"{path}?{ToQuery(q)}");
+    }
+
+    /// <summary>Resolves a server-provided relative URL against the connected server.</summary>
+    public string ResolveServerUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return url;
+        if (Uri.TryCreate(url, UriKind.Absolute, out var absolute)) return absolute.ToString();
+        return BuildUrl(url);
+    }
+
+    /// <summary>Ensures the session token is present on a stream/subtitle URL.</summary>
+    public string ApplyToken(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return url;
+        if (url.Contains("api_key=", StringComparison.OrdinalIgnoreCase)) return url;
+        var separator = url.Contains('?') ? '&' : '?';
+        return $"{url}{separator}api_key={TokenForUrl}";
     }
 
     /// <summary>

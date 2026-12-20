@@ -140,6 +140,26 @@ public sealed class AppSettings
     public SubtitlePreferences Subtitles { get; set; } = new();
     public NotificationPreferences Notifications { get; set; } = new();
     public KeyboardSettings Keyboard { get; set; } = new();
+    public RemoteSettings Remote { get; set; } = new();
+}
+
+/// <summary>Persisted settings for the in-process Emby Remote LAN server.</summary>
+public sealed class RemoteSettings
+{
+    /// <summary>When true the remote server starts automatically with the launcher.</summary>
+    public bool Enabled { get; set; } = false;
+    public int Port { get; set; } = 8765;
+    public string BindAddress { get; set; } = "0.0.0.0";
+    /// <summary>Legacy pairing PIN kept for backward compatibility with manual clients.</summary>
+    public string Pin { get; set; } = "1234";
+    /// <summary>Stable non-secret service instance id used for LAN discovery dedupe.</summary>
+    public string InstanceId { get; set; } = Guid.NewGuid().ToString("N");
+    public bool DiscoveryEnabled { get; set; } = true;
+
+    // Logical remote action id -> canonical key gesture (for example "Ctrl+Shift+F").
+    // An empty string explicitly unbinds that action. Missing entries use the
+    // defaults from RemoteCommands.
+    public Dictionary<string, string> KeyBindings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>Tunables for large libraries. Every value is persisted and applied.</summary>
@@ -165,6 +185,10 @@ public sealed class GeneralSettings
     public string TimeFormat { get; set; } = "HH:mm";
     public bool ShowItemCounts { get; set; } = true;
     public bool ConfirmBeforeExit { get; set; } = false;
+    /// <summary>Preferred state of the navigation sidebar (true = icon-only).</summary>
+    public bool SidebarCollapsed { get; set; } = false;
+    /// <summary>Device name of the monitor last used in fullscreen, when available.</summary>
+    public string? PreferredMonitorDevice { get; set; }
 }
 
 public sealed class DisplaySettings
@@ -174,18 +198,71 @@ public sealed class DisplaySettings
     public bool ShowMetadata { get; set; } = true;
     public bool AnimationsEnabled { get; set; } = true;
     public bool ListViewByDefault { get; set; } = false;
+
+    // Homepage artwork sizing. Presets update HomeArtworkWidth; the slider can
+    // fine-tune it. Both are applied immediately by the dashboard.
+    public string HomeArtworkSize { get; set; } = "Medium";
+    public double HomeArtworkWidth { get; set; } = 170;
+
+    // Library artwork density (1 = one large 16:9 artwork per row;
+    // 10 = dense multi-column grid). The Library page derives tile width,
+    // height, columns and visible rows from this value and the viewport.
+    // 0 means the setting has not been saved yet, so the legacy artwork-size
+    // fields below are migrated to an equivalent density once.
+    public double LibraryDensity { get; set; } = 0;
+
+    // Legacy Library artwork-size fields. Kept only so existing settings.json
+    // files migrate cleanly; runtime layout uses LibraryDensity exclusively.
+    public string LibraryArtworkSize { get; set; } = "Medium";
+    public double LibraryArtworkWidth { get; set; } = 256;
+
+    public const double LibraryDensityMinimum = 1;
+    public const double LibraryDensityMaximum = 10;
+    public const double DefaultLibraryDensity = 6;
+
+    /// <summary>
+    /// Returns the persisted Library density, migrating the older fixed-width /
+    /// preset artwork setting when no density has been stored yet.
+    /// </summary>
+    public double ResolveLibraryDensity()
+    {
+        if (LibraryDensity > 0)
+            return Math.Clamp(LibraryDensity, LibraryDensityMinimum, LibraryDensityMaximum);
+
+        var preset = LibraryArtworkSize?.Trim().ToLowerInvariant();
+        var migrated = preset switch
+        {
+            "small" => 7d,
+            "medium" => 6d,
+            "large" => 5d,
+            "extralarge" => 4d,
+            _ => LibraryArtworkWidth switch
+            {
+                >= 420 => 3d,
+                >= 360 => 4d,
+                >= 288 => 5d,
+                >= 240 => 6d,
+                >= 208 => 7d,
+                >= 184 => 8d,
+                >= 160 => 10d,
+                _ => DefaultLibraryDensity
+            }
+        };
+        return Math.Clamp(migrated, LibraryDensityMinimum, LibraryDensityMaximum);
+    }
 }
 
 public sealed class HomeScreenSettings
 {
     public bool ShowLibraries { get; set; } = true;
     public bool ShowContinueWatching { get; set; } = true;
+    public bool ShowNextUp { get; set; } = true;
     public bool ShowRecentlyAdded { get; set; } = true;
     public bool ShowFavorites { get; set; } = true;
     public bool ShowRecommended { get; set; } = false;
     public int ItemLimit { get; set; } = 12;
     public string DefaultSort { get; set; } = "DateCreated";
-    public List<string> SectionOrder { get; set; } = new() { "Libraries", "ContinueWatching", "RecentlyAdded", "Favorites", "Recommended" };
+    public List<string> SectionOrder { get; set; } = new() { "Libraries", "ContinueWatching", "NextUp", "RecentlyAdded", "Favorites", "Recommended" };
     public List<string> HiddenLibraryIds { get; set; } = new();
 }
 

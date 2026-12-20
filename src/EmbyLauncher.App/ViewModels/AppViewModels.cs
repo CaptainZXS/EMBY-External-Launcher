@@ -44,7 +44,7 @@ public sealed class RelayCommand : ICommand
 public enum AppPage
 {
     Setup, Dashboard, Libraries, Details, Search, Server, Players, Diagnostics, Settings,
-    VideoPlayer, AudioPlayer
+    VideoPlayer, AudioPlayer, Remote
 }
 
 public sealed class MainViewModel : ObservableObject
@@ -74,6 +74,10 @@ public sealed class MainViewModel : ObservableObject
     public PlayersViewModel Players { get; }
     public DiagnosticsViewModel Diagnostics { get; }
     public SettingsViewModel SettingsVm { get; }
+    public RemoteViewModel Remote { get; }
+
+    /// <summary>Currently displayed application page (used by remote navigation).</summary>
+    public AppPage CurrentPage => _currentPage;
 
     // Dedicated in-app players (attached during startup; see App.xaml.cs).
     public VideoPlayerViewModel? VideoPlayerVm { get; private set; }
@@ -86,7 +90,41 @@ public sealed class MainViewModel : ObservableObject
     public bool IsMiniPlayerVisible
     {
         get => _isMiniPlayerVisible;
-        private set => Set(ref _isMiniPlayerVisible, value);
+        private set
+        {
+            if (Set(ref _isMiniPlayerVisible, value)) OnPropertyChanged(nameof(ShowMiniPlayer));
+        }
+    }
+
+    public bool ShowMiniPlayer => IsMiniPlayerVisible && IsChromeVisible;
+
+    private bool _isPlayerImmersive;
+
+    /// <summary>When true the sidebar and page header are hidden for an edge-to-edge player.</summary>
+    public bool IsChromeVisible => !_isPlayerImmersive;
+
+    public void SetPlayerImmersive(bool immersive)
+    {
+        if (_isPlayerImmersive == immersive) return;
+        _isPlayerImmersive = immersive;
+        OnPropertyChanged(nameof(IsChromeVisible));
+        OnPropertyChanged(nameof(ShowMiniPlayer));
+    }
+
+    public string SidebarToggleLabel => IsSidebarCollapsed ? "Expand" : "Collapse";
+
+    /// <summary>Persisted expand/collapse state of the minimal sidebar.</summary>
+    public bool IsSidebarCollapsed
+    {
+        get => _settings.Current.General.SidebarCollapsed;
+        set
+        {
+            if (_settings.Current.General.SidebarCollapsed == value) return;
+            _settings.Current.General.SidebarCollapsed = value;
+            _settings.Save();
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SidebarToggleLabel));
+        }
     }
 
     public void AttachPlayers(VideoPlayerViewModel videoVm, AudioPlayerViewModel audioVm,
@@ -105,12 +143,22 @@ public sealed class MainViewModel : ObservableObject
     }
 
     /// <summary>Play a video in the internal player, or with the configured external player.</summary>
-    public async Task PlayVideoAsync(BaseItemDto item, bool transcode = false)
+    public async Task PlayVideoAsync(BaseItemDto item, bool transcode = false,
+        IReadOnlyList<BaseItemDto>? queue = null)
     {
-        if (_settings.Current.Playback.UseInternalVideoPlayer && VideoPlayerVm is not null)
+        if (_settings.Current.Playback.UseInternalVideoPlayer)
         {
-            await VideoPlayerVm.OpenAsync(item, transcode);
+            if (VideoPlayerVm is null)
+            {
+                var info = Services.PlaybackErrorClassifier.EngineInitialization(App.PlaybackInitializationError);
+                ShowToast(info.Message);
+                return;
+            }
+            // Show the player surface first so LibVLCSharp can attach its native
+            // video output before the stream opens, then start playback.
             Navigate(AppPage.VideoPlayer);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+            await VideoPlayerVm.OpenAsync(item, transcode, queue);
         }
         else if (_connection.Playback is not null)
         {
@@ -121,10 +169,11 @@ public sealed class MainViewModel : ObservableObject
     }
 
     /// <summary>Route an item to the correct internal player based on its media type.</summary>
-    public Task PlayItemAsync(BaseItemDto item, bool transcode = false) =>
+    public Task PlayItemAsync(BaseItemDto item, bool transcode = false,
+        IReadOnlyList<BaseItemDto>? queue = null) =>
         string.Equals(item.MediaType, "Audio", StringComparison.OrdinalIgnoreCase)
             ? PlayAudioQueueAsync(new[] { item })
-            : PlayVideoAsync(item, transcode);
+            : PlayVideoAsync(item, transcode, queue);
 
     /// <summary>Start a music queue in the dedicated audio player.</summary>
     public async Task PlayAudioQueueAsync(IReadOnlyList<BaseItemDto> tracks, int startIndex = 0)
@@ -172,6 +221,7 @@ public sealed class MainViewModel : ObservableObject
     public bool CanBrowse => IsConnected;
 
     public bool IsHomeActive => _currentPage == AppPage.Dashboard;
+    public bool IsRemoteActive => _currentPage == AppPage.Remote;
     public bool IsLibrariesActive => _currentPage is AppPage.Libraries or AppPage.Details;
     public bool IsSearchActive => _currentPage == AppPage.Search;
     public bool IsSettingsActive => _currentPage == AppPage.Settings;
@@ -215,12 +265,17 @@ public sealed class MainViewModel : ObservableObject
     public ICommand NavigateDiagnosticsCommand { get; }
     public ICommand NavigateSettingsCommand { get; }
     public RelayCommand NavigateSearchCommand { get; }
+    public ICommand NavigateRemoteCommand { get; }
     public ICommand DisconnectCommand { get; }
+    public ICommand ToggleSidebarCommand { get; }
+    public ICommand MinimizeCommand { get; }
+    public ICommand ExitCommand { get; }
 
     public MainViewModel(AppLogger logger, SettingsManager settings, ConnectionManager connection,
         Views.SetupView setupView, Views.DashboardView dashboardView, Views.LibraryView libraryView,
         Views.DetailsView detailsView, Views.ServerView serverView, Views.PlayersView playersView,
-        Views.DiagnosticsView diagnosticsView, Views.SettingsView settingsView, Views.SearchView searchView)
+        Views.DiagnosticsView diagnosticsView, Views.SettingsView settingsView, Views.SearchView searchView,
+        Views.RemoteView remoteView)
     {
         _logger = logger;
         _settings = settings;
@@ -235,6 +290,7 @@ public sealed class MainViewModel : ObservableObject
         Players = new PlayersViewModel(this);
         Diagnostics = new DiagnosticsViewModel(this);
         SettingsVm = new SettingsViewModel(this);
+        Remote = new RemoteViewModel(this);
 
         setupView.DataContext = Setup;
         dashboardView.DataContext = Dashboard;
@@ -245,6 +301,7 @@ public sealed class MainViewModel : ObservableObject
         playersView.DataContext = Players;
         diagnosticsView.DataContext = Diagnostics;
         settingsView.DataContext = SettingsVm;
+        remoteView.DataContext = Remote;
 
         NavigateSetupCommand = new RelayCommand(_ => Navigate(AppPage.Setup));
         NavigateDashboardCommand = new RelayCommand(_ => Navigate(AppPage.Dashboard), _ => IsConnected);
@@ -254,7 +311,15 @@ public sealed class MainViewModel : ObservableObject
         NavigateDiagnosticsCommand = new RelayCommand(_ => Navigate(AppPage.Diagnostics));
         NavigateSettingsCommand = new RelayCommand(_ => Navigate(AppPage.Settings));
         NavigateSearchCommand = new RelayCommand(_ => Navigate(AppPage.Search), _ => IsConnected);
+        NavigateRemoteCommand = new RelayCommand(_ => Navigate(AppPage.Remote));
         DisconnectCommand = new RelayCommand(async _ => await DisconnectAsync());
+        ToggleSidebarCommand = new RelayCommand(_ => IsSidebarCollapsed = !IsSidebarCollapsed);
+        MinimizeCommand = new RelayCommand(_ =>
+        {
+            if (System.Windows.Application.Current?.MainWindow is { } window)
+                window.WindowState = System.Windows.WindowState.Minimized;
+        });
+        ExitCommand = new RelayCommand(_ => System.Windows.Application.Current?.MainWindow?.Close());
 
         connection.StatusChanged += (_, text) =>
         {
@@ -317,13 +382,19 @@ public sealed class MainViewModel : ObservableObject
                 CurrentView = GetView<Views.SettingsView>();
                 _ = SettingsVm.LoadSectionAsync(SettingsVm.SelectedSectionKey);
                 break;
+            case AppPage.Remote:
+                CurrentView = GetView<Views.RemoteView>();
+                Remote.Refresh();
+                break;
             case AppPage.VideoPlayer:
                 CurrentView = VideoPlayerView ?? GetView<Views.DetailsView>();
+                SetPlayerImmersive(true);
                 break;
             case AppPage.AudioPlayer:
                 CurrentView = AudioPlayerView ?? GetView<Views.PlayersView>();
                 break;
         }
+        if (page != AppPage.VideoPlayer) SetPlayerImmersive(false);
         PageTitle = page switch
         {
             AppPage.Setup => "Connect to server",
@@ -334,6 +405,7 @@ public sealed class MainViewModel : ObservableObject
             AppPage.Server => "Server information",
             AppPage.Players => "Player settings",
             AppPage.Settings => "Settings",
+            AppPage.Remote => "Emby Remote",
             AppPage.VideoPlayer => "Video player",
             AppPage.AudioPlayer => "Music player",
             _ => "Diagnostics"
@@ -344,7 +416,7 @@ public sealed class MainViewModel : ObservableObject
                  {
                      nameof(IsHomeActive), nameof(IsLibrariesActive), nameof(IsSearchActive),
                      nameof(IsSettingsActive), nameof(IsConnectionActive), nameof(IsPlayersActive),
-                     nameof(IsDiagnosticsActive), nameof(IsServerActive)
+                     nameof(IsDiagnosticsActive), nameof(IsServerActive), nameof(IsRemoteActive)
                  })
             OnPropertyChanged(name);
 

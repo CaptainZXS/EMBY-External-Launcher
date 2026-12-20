@@ -16,6 +16,7 @@ public partial class App : Application
     public static SettingsManager Settings { get; private set; } = null!;
     public static ConnectionManager Connection { get; private set; } = null!;
     public static MainViewModel MainVm { get; private set; } = null!;
+    public static string? PlaybackInitializationError { get; private set; }
     private static LibVlcEngine? _videoEngine;
     private static LibVlcEngine? _audioEngine;
 
@@ -69,6 +70,7 @@ public partial class App : Application
         Views.Add(new DiagnosticsView());
         Views.Add(new SettingsView());
         Views.Add(new SearchView());
+        Views.Add(new RemoteView());
 
         Logger.Info("Startup", "Creating main view model...");
         MainVm = new MainViewModel(
@@ -81,7 +83,8 @@ public partial class App : Application
             Views.OfType<PlayersView>().First(),
             Views.OfType<DiagnosticsView>().First(),
             Views.OfType<SettingsView>().First(),
-            Views.OfType<SearchView>().First());
+            Views.OfType<SearchView>().First(),
+            Views.OfType<RemoteView>().First());
         Logger.Info("Startup", "Main view model created.");
 
         // Dedicated internal playback: both engines are created once, routed
@@ -108,6 +111,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             // A playback engine failure must not prevent the rest of the app.
+            PlaybackInitializationError = ex.Message;
             Logger.Warning("Playback", "Internal playback engine unavailable: " + ex);
         }
 
@@ -121,6 +125,10 @@ public partial class App : Application
         var shortcuts = ShortcutService.Apply(window, Settings.Current.Keyboard, MainVm);
         Logger.Info("Startup", $"{shortcuts} keyboard shortcut(s) registered.");
 
+        // Start the in-process Emby Remote server when it was enabled in a
+        // previous session. Failure is reported on the Emby Remote page and
+        // never prevents the launcher from starting.
+        _ = MainVm.Remote.InitializeAsync();
         _ = RestoreSessionAsync();
     }
 
@@ -244,6 +252,30 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         Logger.Info("Startup", $"Application exiting with code {e.ApplicationExitCode}.");
+        // Stop accepting remote-control connections cleanly before the process exits.
+        try
+        {
+            var remote = MainVm?.Remote;
+            if (remote is not null)
+                Task.Run(() => remote.ShutdownAsync()).Wait(TimeSpan.FromSeconds(3));
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning("Remote", $"Remote server shutdown failed: {ex.Message}");
+        }
+        // Send the Emby playback stop report before the API client is disposed.
+        try
+        {
+            var playback = Connection?.Playback;
+            if (playback is not null)
+            {
+                Task.Run(() => playback.StopAsync()).Wait(TimeSpan.FromSeconds(3));
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning("Playback", $"Playback stop during shutdown: {ex.Message}");
+        }
         _videoEngine?.Dispose();
         _audioEngine?.Dispose();
         Connection?.Dispose();

@@ -50,13 +50,14 @@ public sealed class ImageCache
         MaybeEvictInBackground();
     }
 
-    public string? GetCachedPath(string itemId, string imageType, string? tag)
+    public string? GetCachedPath(string itemId, string imageType, string? tag, int width = 0, int height = 0)
     {
-        var file = Path.Combine(_folder, SafeName(itemId) + "-" + imageType + "-" + SafeName(tag ?? "none") + ".jpg");
+        var file = CacheFile(itemId, imageType, tag, width, height);
         return File.Exists(file) ? file : null;
     }
 
-    public Task<string?> GetImageAsync(BaseItemDto item, string imageType, int width = 300, int height = 0)
+    public Task<string?> GetImageAsync(BaseItemDto item, string imageType, int width = 300, int height = 0,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(item.Id)) return Task.FromResult<string?>(null);
         var tag = imageType switch
@@ -64,30 +65,119 @@ public sealed class ImageCache
             "Backdrop" => item.BackdropImageTags?.FirstOrDefault(),
             "Thumb" => TagOf(item, "Thumb"),
             "Logo" => TagOf(item, "Logo"),
-            _ => item.PrimaryImageTag
+            _ => item.PrimaryImageTag ?? TagOf(item, "Primary")
         };
+        return GetImageByIdAsync(item.Id!, item.Name ?? "item", imageType, tag, width, height, ct);
+    }
 
-        var file = Path.Combine(_folder, SafeName(item.Id!) + "-" + imageType + "-" + SafeName(tag ?? "none") + ".jpg");
+    /// <summary>
+    /// Loads suitable landscape (16:9-croppable) artwork for a library item.
+    /// Preference order uses real Emby images: Backdrop → parent backdrop →
+    /// Thumb → Primary. Episodes/music prefer their own landscape/still image
+    /// first, then fall back to Backdrop/Primary. The UI crops with UniformToFill;
+    /// no artwork is fabricated or stretched.
+    /// </summary>
+    public async Task<string?> GetLandscapeImageAsync(BaseItemDto item, int width,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(item.Id)) return null;
+        foreach (var candidate in BuildLandscapeCandidates(item))
+        {
+            ct.ThrowIfCancellationRequested();
+            var path = await GetImageByIdAsync(candidate.ItemId, item.Name ?? "item",
+                candidate.ImageType, candidate.Tag, width, 0, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(path)) return path;
+        }
+        return null;
+    }
+
+    private static List<(string ItemId, string ImageType, string? Tag)> BuildLandscapeCandidates(BaseItemDto item)
+    {
+        var result = new List<(string ItemId, string ImageType, string? Tag)>();
+        if (string.IsNullOrWhiteSpace(item.Id)) return result;
+
+        var primaryTag = item.PrimaryImageTag ?? TagOf(item, "Primary");
+        var thumbTag = TagOf(item, "Thumb");
+        var backdropTag = item.BackdropImageTags?.FirstOrDefault();
+        var parentBackdropTag = item.ParentBackdropImageTags?.FirstOrDefault();
+
+        void Add(string? id, string type, string? tag, bool requireTag)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return;
+            if (requireTag && string.IsNullOrWhiteSpace(tag)) return;
+            if (result.Any(c => string.Equals(c.ItemId, id, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(c.ImageType, type, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(c.Tag, tag, StringComparison.OrdinalIgnoreCase)))
+                return;
+            result.Add((id!, type, tag));
+        }
+
+        var type = item.Type ?? string.Empty;
+        var isEpisode = string.Equals(type, "Episode", StringComparison.OrdinalIgnoreCase);
+        var isMusic = type is "Audio" or "MusicAlbum" or "MusicArtist";
+
+        if (isEpisode)
+        {
+            // Episode Primary/Thumb are typically 16:9 stills; prefer own image.
+            Add(item.Id, "Primary", primaryTag, requireTag: false);
+            Add(item.Id, "Thumb", thumbTag, requireTag: true);
+            Add(item.ParentBackdropItemId, "Backdrop", parentBackdropTag, requireTag: true);
+            Add(item.Id, "Backdrop", backdropTag, requireTag: true);
+        }
+        else if (isMusic)
+        {
+            Add(item.Id, "Backdrop", backdropTag, requireTag: true);
+            Add(item.Id, "Primary", primaryTag, requireTag: false);
+            Add(item.Id, "Thumb", thumbTag, requireTag: true);
+        }
+        else
+        {
+            // Movies/series/etc. have real landscape Backdrops when the server
+            // provides them; otherwise crop the available Thumb/Primary.
+            Add(item.Id, "Backdrop", backdropTag, requireTag: true);
+            Add(item.ParentBackdropItemId, "Backdrop", parentBackdropTag, requireTag: true);
+            Add(item.Id, "Thumb", thumbTag, requireTag: true);
+            Add(item.Id, "Primary", primaryTag, requireTag: false);
+        }
+
+        // Final fallback: attempt Primary even when no tag was returned.
+        Add(item.Id, "Primary", null, requireTag: false);
+        return result;
+    }
+
+    private Task<string?> GetImageByIdAsync(string itemId, string displayName, string imageType,
+        string? tag, int width, int height, CancellationToken ct)
+    {
+        var file = CacheFile(itemId, imageType, tag, width, height);
         if (File.Exists(file)) return Task.FromResult<string?>(file);
 
         // Lazy guarantees the download starts exactly once even when several
         // tiles race for the same artwork on their first request.
         return InFlight.GetOrAdd(file, key => new Lazy<Task<string?>>(
-            () => DownloadAsync(item, imageType, tag, width, height, key),
+            () => DownloadAsync(itemId, displayName, imageType, tag, width, height, key, ct),
             LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
-    private async Task<string?> DownloadAsync(BaseItemDto item, string imageType, string? tag,
-        int width, int height, string file)
+    private string CacheFile(string itemId, string imageType, string? tag, int width, int height = 0)
+    {
+        var widthSuffix = width > 0 ? "-w" + width : string.Empty;
+        var heightSuffix = height > 0 ? "-h" + height : string.Empty;
+        return Path.Combine(_folder,
+            SafeName(itemId) + "-" + imageType + "-" + SafeName(tag ?? "none") +
+            widthSuffix + heightSuffix + ".jpg");
+    }
+
+    private async Task<string?> DownloadAsync(string itemId, string displayName, string imageType, string? tag,
+        int width, int height, string file, CancellationToken ct)
     {
         try
         {
             var gate = _requestGate!;
-            await gate.WaitAsync();
+            await gate.WaitAsync(ct);
             try
             {
                 var bytes = await _api.GetImageBytesAsync(
-                    item.Id!, imageType, tag, width, height > 0 ? height : null);
+                    itemId, imageType, tag, width, height > 0 ? height : null, ct);
                 if (bytes is null) return null;
 
                 // Write to a unique temp file first, then publish atomically. Two
@@ -111,9 +201,13 @@ public sealed class ImageCache
                 gate.Release();
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
         catch (Exception ex)
         {
-            _logger.Debug("Images", $"Could not load {imageType} for '{item.Name}': {ex.Message}");
+            _logger.Debug("Images", $"Could not load {imageType} for '{displayName}': {ex.Message}");
             return null;
         }
         finally

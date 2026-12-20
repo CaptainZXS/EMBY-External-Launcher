@@ -25,10 +25,79 @@ public sealed class ItemTile : ObservableObject
     public bool NoImage => !_isImageLoading && ImagePath is null;
 
     public bool IsFolder => Item.IsFolder == true;
+    public bool IsContainer => IsFolder || Item.Type is "Series" or "Season" or "MusicArtist"
+        or "MusicAlbum" or "BoxSet" or "Playlist" or "CollectionFolder" or "Folder" or "UserView";
     public bool Played => Item.UserData?.Played == true;
     public bool Favorite => Item.UserData?.IsFavorite == true;
     public bool IsPlayable => !IsFolder && Item.Type is not ("Series" or "Season" or "CollectionFolder"
         or "Folder" or "MusicArtist" or "MusicAlbum" or "Person" or "Studio" or "Genre");
+
+    /// <summary>Artwork aspect group: episodes use wide (16:9) thumbnails, music uses square art.</summary>
+    public bool IsWideArtwork => string.Equals(Item.Type, "Episode", StringComparison.OrdinalIgnoreCase);
+    public bool IsSquareArtwork =>
+        string.Equals(Item.Type, "Audio", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Item.Type, "MusicAlbum", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Item.Type, "MusicArtist", StringComparison.OrdinalIgnoreCase);
+
+    private double _artworkWidth = 170;
+    private double _artworkHeight = 255;
+    public double ArtworkWidth { get => _artworkWidth; private set => Set(ref _artworkWidth, value); }
+    public double ArtworkHeight { get => _artworkHeight; private set => Set(ref _artworkHeight, value); }
+
+    public void SetArtworkSize(double width, double height)
+    {
+        ArtworkWidth = Math.Max(1, width);
+        ArtworkHeight = Math.Max(1, height);
+    }
+
+    /// <summary>Secondary line displayed over the artwork (progress, year, episode, runtime).</summary>
+    public string OverlayMeta
+    {
+        get
+        {
+            var progress = ProgressText;
+            if (IsWideArtwork)
+            {
+                var code = Item.ParentIndexNumber.HasValue && Item.IndexNumber.HasValue
+                    ? $"S{Item.ParentIndexNumber:00}E{Item.IndexNumber:00}"
+                    : string.Empty;
+                var extra = !string.IsNullOrWhiteSpace(progress)
+                    ? progress
+                    : !string.IsNullOrWhiteSpace(Item.SeriesName)
+                        ? Item.SeriesName!
+                        : FormatRuntime(Item.RunTimeTicks);
+                return string.Join(" Â· ", new[] { code, extra }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            }
+            if (IsSquareArtwork)
+            {
+                var artist = Item.AlbumArtist ?? Item.SeriesName ?? string.Join(", ", Item.Artists ?? new List<string>());
+                return string.IsNullOrWhiteSpace(artist) ? progress : artist;
+            }
+            if (!string.IsNullOrWhiteSpace(progress))
+            {
+                return string.Join(" Â· ", new[]
+                {
+                    Item.ProductionYear?.ToString(),
+                    progress
+                }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            }
+            return string.Join(" Â· ", new[]
+            {
+                Item.ProductionYear?.ToString(),
+                FormatRuntime(Item.RunTimeTicks),
+                Item.Type is "Series" ? "TV series" : string.Empty
+            }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        }
+    }
+
+    private static string FormatRuntime(long? ticks)
+    {
+        if (ticks is not { } value || value <= 0) return string.Empty;
+        var time = TimeSpan.FromTicks(value);
+        return time.TotalHours >= 1
+            ? $"{(int)time.TotalHours}h {time.Minutes}m"
+            : $"{Math.Max(1, time.Minutes)}m";
+    }
 
     /// <summary>0-100 resume indicator (0 hides the bar).</summary>
     public double ProgressPercent
@@ -89,6 +158,56 @@ public sealed class ItemTile : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Load the artwork suitable for a homepage artwork-first tile at the size
+    /// chosen in Settings (episodes use Thumb, other media use Primary).
+    /// </summary>
+    public async Task LoadHomeImageAsync(ImageCache cache, int width, CancellationToken ct = default)
+    {
+        IsImageLoading = true;
+        OnPropertyChanged(nameof(HasImage));
+        OnPropertyChanged(nameof(NoImage));
+        try
+        {
+            var requestedWidth = Math.Max(120, width);
+            var type = IsWideArtwork ? "Thumb" : "Primary";
+            ImagePath = await cache.GetImageAsync(Item, type, requestedWidth, 0, ct);
+            if (ImagePath is null && type != "Primary")
+                ImagePath = await cache.GetImageAsync(Item, "Primary", requestedWidth, 0, ct);
+        }
+        catch (OperationCanceledException) { /* load cancelled with the page */ }
+        finally
+        {
+            IsImageLoading = false;
+            OnPropertyChanged(nameof(ImagePath));
+            OnPropertyChanged(nameof(HasImage));
+            OnPropertyChanged(nameof(NoImage));
+        }
+    }
+
+    /// <summary>
+    /// Load landscape artwork for the Library page (Backdrop/Thumb/Primary
+    /// fallback, cropped to 16:9 by the tile template).
+    /// </summary>
+    public async Task LoadLibraryImageAsync(ImageCache cache, int width, CancellationToken ct = default)
+    {
+        IsImageLoading = true;
+        OnPropertyChanged(nameof(HasImage));
+        OnPropertyChanged(nameof(NoImage));
+        try
+        {
+            ImagePath = await cache.GetLandscapeImageAsync(Item, Math.Max(160, width), ct);
+        }
+        catch (OperationCanceledException) { /* cancelled when the page changes */ }
+        finally
+        {
+            IsImageLoading = false;
+            OnPropertyChanged(nameof(ImagePath));
+            OnPropertyChanged(nameof(HasImage));
+            OnPropertyChanged(nameof(NoImage));
+        }
+    }
+
     /// <summary>Update the local user-data flags after a favorite/played change.</summary>
     public void ApplyUserData(bool? favorite = null, bool? played = null)
     {
@@ -104,12 +223,21 @@ public sealed class ItemTile : ObservableObject
         OnPropertyChanged(nameof(ProgressPercent));
         OnPropertyChanged(nameof(ProgressText));
         OnPropertyChanged(nameof(HasProgress));
+        OnPropertyChanged(nameof(OverlayMeta));
     }
 
     private static string BuildSubtitle(BaseItemDto item)
     {
         if (item.Type == "Episode")
-            return $"S{item.ParentIndexNumber:00}E{item.IndexNumber:00} · {item.Name}";
+        {
+            var code = item.ParentIndexNumber.HasValue && item.IndexNumber.HasValue
+                ? $"S{item.ParentIndexNumber:00}E{item.IndexNumber:00}"
+                : string.Empty;
+            var series = item.SeriesName ?? string.Empty;
+            var runtime = FormatRuntime(item.RunTimeTicks);
+            return string.Join(" · ", new[] { code, series, runtime }
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+        }
         if (item.Type == "Series")
             return item.ChildCount is { } seasons
                 ? $"TV series · {seasons} season{(seasons == 1 ? string.Empty : "s")}"
@@ -123,7 +251,8 @@ public sealed class ItemTile : ObservableObject
         }
         if (item.Type == "MusicAlbum") return item.AlbumArtist ?? item.SeriesName ?? "Album";
         if (item.Type == "MusicArtist") return "Artist";
-        if (item.Type == "Audio") return string.Join(" · ", new[] { item.AlbumArtist, item.Album }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        if (item.Type == "Audio")
+            return string.Join(" · ", new[] { item.AlbumArtist, item.Album }.Where(x => !string.IsNullOrWhiteSpace(x)));
         if (item.Type == "BoxSet") return "Collection";
         if (item.Type == "Person") return item.PrimaryImageTag is null ? "Person" : item.Type!;
         if (item.CollectionType is { } collection)
@@ -131,9 +260,11 @@ public sealed class ItemTile : ObservableObject
                 ? $"{FriendlyCollection(collection)} · {count} items"
                 : FriendlyCollection(collection);
         if (item.IsFolder == true) return $"{item.ChildCount ?? 0} items";
-        var runtime = item.RunTimeTicks.HasValue ? $"{TimeSpan.FromTicks(item.RunTimeTicks.Value):hh\\:mm} · " : string.Empty;
-        var rating = item.CommunityRating is { } score ? $" · ★ {score:0.0}" : string.Empty;
-        return runtime + (item.ProductionYear?.ToString() ?? item.MediaType ?? string.Empty) + rating;
+        var runtimeText = FormatRuntime(item.RunTimeTicks);
+        var rating = item.CommunityRating is { } score ? $"★ {score:0.0}" : string.Empty;
+        var yearOrType = item.ProductionYear?.ToString() ?? item.MediaType ?? string.Empty;
+        return string.Join(" · ", new[] { runtimeText, yearOrType, rating }
+            .Where(s => !string.IsNullOrWhiteSpace(s)));
     }
 
     public static string FriendlyCollection(string collectionType) => collectionType.ToLowerInvariant() switch
@@ -215,6 +346,7 @@ public sealed class DashboardViewModel : ObservableObject
     private bool _isLoading;
     private bool _isLoaded;
     private bool _needsUserSelection;
+    private bool _animationsEnabled = true;
 
     // TTL + in-flight dedupe. Navigation (and OnConnectedAsync) both call
     // LoadAsync(); without this gate the same Emby queries would run twice.
@@ -222,8 +354,23 @@ public sealed class DashboardViewModel : ObservableObject
     private Task? _inFlightLoad;
     private DateTime _lastLoadedUtc;
     private bool _hasLoaded;
+    private CancellationTokenSource? _loadCts;
+    private int _loadGeneration;
 
-    public DashboardViewModel(MainViewModel main) => _main = main;
+    // Homepage artwork metrics driven by Display.HomeArtworkWidth/Settings.
+    private double _posterWidth = 170;
+    private double _posterHeight = 255;
+    private double _wideWidth = 306;
+    private double _wideHeight = 172;
+    private double _squareSize = 170;
+
+    public DashboardViewModel(MainViewModel main)
+    {
+        _main = main;
+        _animationsEnabled = main.Settings.Current.Display.AnimationsEnabled;
+        RefreshArtworkMetrics(notify: false);
+        _main.Settings.SettingsSaved += OnSettingsSaved;
+    }
 
     private int HomeCacheSeconds => Math.Max(0, _main.Settings.Current.Performance?.HomeCacheSeconds ?? 30);
 
@@ -241,6 +388,7 @@ public sealed class DashboardViewModel : ObservableObject
     public bool IsLoaded { get => _isLoaded; set => Set(ref _isLoaded, value); }
     public bool NeedsUserSelection { get => _needsUserSelection; set => Set(ref _needsUserSelection, value); }
     public bool HasSections => Sections.Count > 0;
+    public bool AnimationsEnabled => _animationsEnabled;
 
     // Cinematic hero: always built from real resume / recently-added data.
     private BaseItemDto? _featured;
@@ -280,8 +428,12 @@ public sealed class DashboardViewModel : ObservableObject
     });
     public ICommand PlayCommand => new RelayCommand(async obj =>
     {
-        if (obj is ItemTile tile && _main.Connection.Playback is not null)
-            await _main.PlayItemAsync(tile.Item);
+        if (obj is not ItemTile tile || _main.Connection.Playback is null) return;
+        // Provide the surrounding row as the standalone-video queue so the
+        // player can offer Previous/Next when no series context exists.
+        var queue = Sections.FirstOrDefault(s => s.Items.Contains(tile))?.Items
+            .Select(t => t.Item).ToList();
+        await _main.PlayItemAsync(tile.Item, false, queue);
     });
     public ICommand ToggleFavoriteCommand => new RelayCommand(async obj =>
     {
@@ -328,8 +480,14 @@ public sealed class DashboardViewModel : ObservableObject
             // A load already running: join it rather than starting a second
             // set of queries. (Covers simultaneous navigation events.)
             if (_inFlightLoad is not null && !_inFlightLoad.IsCompleted)
-                return _inFlightLoad;
-            _inFlightLoad = LoadCoreAsync(force);
+            {
+                if (!force) return _inFlightLoad;
+                try { _loadCts?.Cancel(); } catch { /* already disposed */ }
+            }
+            try { _loadCts?.Dispose(); } catch { /* ignore */ }
+            _loadCts = new CancellationTokenSource();
+            var generation = ++_loadGeneration;
+            _inFlightLoad = LoadCoreAsync(force, generation, _loadCts.Token);
             return _inFlightLoad;
         }
     }
@@ -342,13 +500,15 @@ public sealed class DashboardViewModel : ObservableObject
     }
 
     private static async Task<QueryResultBaseItemDto?> QuerySafeAsync(
-        Func<Task<QueryResultBaseItemDto?>> query, string errorPrefix, ConcurrentBag<string> errors)
+        Func<CancellationToken, Task<QueryResultBaseItemDto?>> query, string errorPrefix,
+        ConcurrentBag<string> errors, CancellationToken ct)
     {
-        try { return await query(); }
+        try { return await query(ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { errors.Add(errorPrefix + " " + ex.Message); return null; }
     }
 
-    private async Task LoadCoreAsync(bool force)
+    private async Task LoadCoreAsync(bool force, int generation, CancellationToken ct)
     {
         var api = _main.Connection.Api;
         if (api is null)
@@ -357,10 +517,11 @@ public sealed class DashboardViewModel : ObservableObject
             return;
         }
 
-        IsLoading = true;
-        IsLoaded = false;
-        ErrorText = string.Empty;
-        Sections.Clear();
+        if (generation == _loadGeneration)
+        {
+            IsLoading = true;
+            ErrorText = string.Empty;
+        }
         try
         {
             var serverVersion = _main.Connection.ServerInfo?.Version ?? _main.Connection.Profile?.ServerVersion;
@@ -376,7 +537,12 @@ public sealed class DashboardViewModel : ObservableObject
                 foreach (var user in _main.Connection.AvailableUsers)
                     AvailableUsers.Add(new UserOption(user));
                 Summary = "The API key is valid. Choose which Emby user to browse as.";
-                MarkLoaded();
+                if (generation == _loadGeneration)
+                {
+                    Sections.Clear();
+                    OnPropertyChanged(nameof(HasSections));
+                    MarkLoaded();
+                }
                 return;
             }
 
@@ -385,10 +551,11 @@ public sealed class DashboardViewModel : ObservableObject
             var limit = Math.Max(1, prefs.ItemLimit);
             var cache = ImageCacheFactory.Create(api, _main);
             var hidden = new HashSet<string>(prefs.HiddenLibraryIds ?? new List<string>());
-            var viewsTask = QuerySafeAsync(() => api.GetUserViewsAsync(),
-                "Libraries could not be loaded:", errors);
+            var viewsTask = QuerySafeAsync(ct => api.GetUserViewsAsync(ct),
+                "Libraries could not be loaded:", errors, ct);
 
             BaseItemDto? featured = null;
+            var newSections = new List<HomeSection>();
             var usedServerSections = false;
 
             // Server-provided home sections (Emby Server 4.10.0.4+) are the
@@ -398,7 +565,8 @@ public sealed class DashboardViewModel : ObservableObject
             if (IsVersionAtLeast(serverVersion, 4, 10, 0, 4))
             {
                 List<ContentSection>? serverSections = null;
-                try { serverSections = await api.GetHomeSectionsAsync(); }
+                try { serverSections = await api.GetHomeSectionsAsync(ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) { errors.Add("Home sections could not be loaded: " + ex.Message); }
 
                 if (serverSections is { Count: > 0 })
@@ -409,12 +577,13 @@ public sealed class DashboardViewModel : ObservableObject
                     {
                         if (string.IsNullOrWhiteSpace(section.Id)) continue;
                         var sectionType = section.SectionType ?? string.Empty;
-                        if (sectionType.Equals("latestdownloads", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (sectionType.Equals("latestdownloads", StringComparison.OrdinalIgnoreCase) ||
+                            sectionType.Equals("appinfo", StringComparison.OrdinalIgnoreCase)) continue;
                         var sectionId = section.Id;
                         var sectionName = section.Name ?? sectionId;
                         sectionQueries.Add((section,
-                            QuerySafeAsync(() => api.GetHomeSectionItemsAsync(sectionId, limit),
-                                $"Home section '{sectionName}' could not be loaded:", errors)));
+                            QuerySafeAsync(innerCt => api.GetHomeSectionItemsAsync(sectionId, limit, innerCt),
+                                $"Home section '{sectionName}' could not be loaded:", errors, ct)));
                     }
 
                     await Task.WhenAll(sectionQueries.Select(s => s.Task));
@@ -423,6 +592,7 @@ public sealed class DashboardViewModel : ObservableObject
                     var index = 0;
                     foreach (var (section, task) in sectionQueries)
                     {
+                        ct.ThrowIfCancellationRequested();
                         var items = (await task)?.Items ?? new List<BaseItemDto>();
                         var isLibrary = IsLibrarySection(section, items);
                         if (isLibrary)
@@ -431,9 +601,9 @@ public sealed class DashboardViewModel : ObservableObject
                             : !string.IsNullOrWhiteSpace(section.Name) ? section.Name!
                             : "Home";
                         var key = "server:" + (section.Id ?? (index + 1).ToString());
-                        await AddSectionAsync(key, title, isLibrary, items,
+                        await AddSectionAsync(newSections, key, title, isLibrary, items,
                             isLibrary ? "No libraries are shared with this account." : "Nothing to show here yet.",
-                            cache);
+                            cache, ct);
                         if (!isLibrary) featuredPool.AddRange(items);
                         index++;
                     }
@@ -449,31 +619,36 @@ public sealed class DashboardViewModel : ObservableObject
                 // Legacy fallback for older servers: fixed sections driven by
                 // the local HomeScreen preferences.
                 Task<QueryResultBaseItemDto?>? resumeTask = null, recentTask = null,
-                    favoritesTask = null, watchedTask = null;
+                    favoritesTask = null, watchedTask = null, nextUpTask = null;
                 if (prefs.ShowContinueWatching)
-                    resumeTask = QuerySafeAsync(() => api.GetResumeItemsAsync(limit),
-                        "Continue Watching could not be loaded:", errors);
+                    resumeTask = QuerySafeAsync(innerCt => api.GetResumeItemsAsync(limit, innerCt),
+                        "Continue Watching could not be loaded:", errors, ct);
+                if (prefs.ShowNextUp)
+                    nextUpTask = QuerySafeAsync(innerCt => api.GetNextUpAsync(limit, innerCt),
+                        "Next Up could not be loaded:", errors, ct);
                 if (prefs.ShowRecentlyAdded)
-                    recentTask = QuerySafeAsync(() => api.GetLatestItemsAsync(limit),
-                        "Recently Added could not be loaded:", errors);
+                    recentTask = QuerySafeAsync(innerCt => api.GetLatestItemsAsync(limit, innerCt),
+                        "Recently Added could not be loaded:", errors, ct);
                 if (prefs.ShowFavorites)
-                    favoritesTask = QuerySafeAsync(() => api.GetFavoritesAsync(limit),
-                        "Favorites could not be loaded:", errors);
+                    favoritesTask = QuerySafeAsync(innerCt => api.GetFavoritesAsync(limit, innerCt),
+                        "Favorites could not be loaded:", errors, ct);
                 if (prefs.ShowRecommended)
-                    watchedTask = QuerySafeAsync(() => api.GetItemsAsync(new ItemQuery
+                    watchedTask = QuerySafeAsync(innerCt => api.GetItemsAsync(new ItemQuery
                     {
                         Recursive = true, IsPlayed = true, Limit = limit,
                         SortBy = "DatePlayed", SortOrder = "Descending", MediaTypes = "Video,Audio"
-                    }), "Recently Watched could not be loaded:", errors);
+                    }, innerCt), "Recently Watched could not be loaded:", errors, ct);
 
                 var pending = new List<Task> { viewsTask };
                 if (resumeTask is not null) pending.Add(resumeTask);
+                if (nextUpTask is not null) pending.Add(nextUpTask);
                 if (recentTask is not null) pending.Add(recentTask);
                 if (favoritesTask is not null) pending.Add(favoritesTask);
                 if (watchedTask is not null) pending.Add(watchedTask);
                 await Task.WhenAll(pending);
 
                 var resume = resumeTask is null ? null : await resumeTask;
+                var nextUp = nextUpTask is null ? null : await nextUpTask;
                 var recent = recentTask is null ? null : await recentTask;
                 var favorites = favoritesTask is null ? null : await favoritesTask;
                 var watched = watchedTask is null ? null : await watchedTask;
@@ -481,38 +656,51 @@ public sealed class DashboardViewModel : ObservableObject
                 var libraryItems = (await viewsTask)?.Items ?? new List<BaseItemDto>();
                 libraryItems = libraryItems.Where(v => v.Id is null || !hidden.Contains(v.Id)).ToList();
 
-                var order = prefs.SectionOrder is { Count: > 0 }
+                var order = (prefs.SectionOrder is { Count: > 0 }
                     ? prefs.SectionOrder
-                    : new List<string> { "Libraries", "ContinueWatching", "RecentlyAdded", "Favorites", "Recommended" };
+                    : new List<string> { "Libraries", "ContinueWatching", "NextUp", "RecentlyAdded", "Favorites", "Recommended" }).ToList();
+                if (prefs.ShowNextUp &&
+                    !order.Any(k => string.Equals(k, "NextUp", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var resumeIndex = order.FindIndex(k =>
+                        string.Equals(k, "ContinueWatching", StringComparison.OrdinalIgnoreCase));
+                    order.Insert(resumeIndex >= 0 ? resumeIndex + 1 : 0, "NextUp");
+                }
 
                 foreach (var key in order)
                 {
+                    ct.ThrowIfCancellationRequested();
                     switch (key)
                     {
                         case "Libraries" when prefs.ShowLibraries:
-                            await AddSectionAsync("Libraries", "My Libraries", isLibrary: true, libraryItems,
-                                "No libraries are shared with this account.", cache);
+                            await AddSectionAsync(newSections, "Libraries", "My Libraries", isLibrary: true, libraryItems,
+                                "No libraries are shared with this account.", cache, ct);
                             break;
                         case "ContinueWatching" when prefs.ShowContinueWatching:
-                            await AddSectionAsync("ContinueWatching", "Continue Watching", false, resume?.Items,
-                                "Nothing in progress.", cache);
+                            await AddSectionAsync(newSections, "ContinueWatching", "Continue Watching", false, resume?.Items,
+                                "Nothing in progress.", cache, ct);
+                            break;
+                        case "NextUp" when prefs.ShowNextUp:
+                            await AddSectionAsync(newSections, "NextUp", "Next Up", false, nextUp?.Items,
+                                "No episodes are up next.", cache, ct);
                             break;
                         case "RecentlyAdded" when prefs.ShowRecentlyAdded:
-                            await AddSectionAsync("RecentlyAdded", "Recently Added", false, recent?.Items,
-                                "No recently added media.", cache);
+                            await AddSectionAsync(newSections, "RecentlyAdded", "Recently Added", false, recent?.Items,
+                                "No recently added media.", cache, ct);
                             break;
                         case "Favorites" when prefs.ShowFavorites:
-                            await AddSectionAsync("Favorites", "Favorites", false, favorites?.Items,
-                                "No favorites yet.", cache);
+                            await AddSectionAsync(newSections, "Favorites", "Favorites", false, favorites?.Items,
+                                "No favorites yet.", cache, ct);
                             break;
                         case "Recommended" when prefs.ShowRecommended:
-                            await AddSectionAsync("Recommended", "Recently Watched", false, watched?.Items,
-                                "Nothing watched yet.", cache);
+                            await AddSectionAsync(newSections, "Recommended", "Recently Watched", false, watched?.Items,
+                                "Nothing watched yet.", cache, ct);
                             break;
                     }
                 }
 
                 featured = resume?.Items?.FirstOrDefault()
+                           ?? nextUp?.Items?.FirstOrDefault()
                            ?? recent?.Items?.FirstOrDefault()
                            ?? watched?.Items?.FirstOrDefault();
             }
@@ -520,10 +708,34 @@ public sealed class DashboardViewModel : ObservableObject
             // Hero fallback when server sections contain no playable item.
             if (featured is null)
             {
-                var hero = await QuerySafeAsync(() => api.GetResumeItemsAsync(1),
-                    "Continue Watching could not be loaded:", errors);
+                var hero = await QuerySafeAsync(innerCt => api.GetResumeItemsAsync(1, innerCt),
+                    "Continue Watching could not be loaded:", errors, ct);
                 featured = hero?.Items?.FirstOrDefault();
             }
+
+            string? featuredBackdrop = null;
+            if (featured is not null)
+            {
+                featuredBackdrop = await cache.GetImageAsync(featured, "Backdrop",
+                    _main.Settings.Current.Performance.BackdropRequestWidth, 0, ct);
+                if (featuredBackdrop is null)
+                    featuredBackdrop = await cache.GetImageAsync(featured, "Thumb",
+                        (int)Math.Round(_wideWidth * 2), 0, ct);
+                if (featuredBackdrop is null)
+                    featuredBackdrop = await cache.GetImageAsync(featured, "Primary",
+                        (int)Math.Round(_posterWidth * 2), 0, ct);
+            }
+
+            var views = await viewsTask;
+            var libraryItemsForSummary = (views?.Items ?? new List<BaseItemDto>())
+                .Where(v => v.Id is null || !hidden.Contains(v.Id)).ToList();
+            var mediaCount = views?.Items.Sum(v => v.RecursiveItemCount ?? v.ChildCount ?? 0) ?? 0;
+
+            ct.ThrowIfCancellationRequested();
+            if (generation != _loadGeneration) return;
+
+            Sections.Clear();
+            foreach (var section in newSections) Sections.Add(section);
 
             FeaturedItem = featured;
             if (featured is not null)
@@ -536,27 +748,34 @@ public sealed class DashboardViewModel : ObservableObject
                     featured.ProductionYear?.ToString() ?? string.Empty,
                     featured.CommunityRating is { } rating ? $"★ {rating:0.0}" : string.Empty
                 }.Where(s => !string.IsNullOrWhiteSpace(s)));
-                FeaturedBackdropPath = await cache.GetImageAsync(featured, "Backdrop",
-                    _main.Settings.Current.Performance.BackdropRequestWidth);
+                FeaturedBackdropPath = featuredBackdrop;
+            }
+            else
+            {
+                FeaturedTitle = string.Empty;
+                FeaturedOverview = string.Empty;
+                FeaturedMeta = string.Empty;
+                FeaturedBackdropPath = null;
             }
 
-            var views = await viewsTask;
-            var libraryItemsForSummary = (views?.Items ?? new List<BaseItemDto>())
-                .Where(v => v.Id is null || !hidden.Contains(v.Id)).ToList();
-            var mediaCount = views?.Items.Sum(v => v.RecursiveItemCount ?? v.ChildCount ?? 0) ?? 0;
             Summary = $"{libraryItemsForSummary.Count} libraries · {mediaCount} items indexed";
             ErrorText = errors.Count == 0 ? string.Empty : string.Join(Environment.NewLine, errors);
             OnPropertyChanged(nameof(HasSections));
             MarkLoaded();
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Superseded by a newer load/refresh or navigation; keep old sections.
+        }
         catch (Exception ex)
         {
             _main.Logger.Warning("Home", $"Could not load the home page: {ex.Message}");
-            ErrorText = "The home page could not be loaded: " + ex.Message;
+            if (generation == _loadGeneration)
+                ErrorText = "The home page could not be loaded: " + ex.Message;
         }
         finally
         {
-            IsLoading = false;
+            if (generation == _loadGeneration) IsLoading = false;
         }
     }
 
@@ -583,21 +802,100 @@ public sealed class DashboardViewModel : ObservableObject
         return items.All(i => i.Type is "CollectionFolder" or "UserView");
     }
 
-    private async Task AddSectionAsync(string key, string title, bool isLibrary,
-        IEnumerable<BaseItemDto>? items, string emptyText, ImageCache cache)
+    private async Task AddSectionAsync(List<HomeSection> target, string key, string title, bool isLibrary,
+        IEnumerable<BaseItemDto>? items, string emptyText, ImageCache cache, CancellationToken ct)
     {
         var section = new HomeSection(key, title, isLibrary, emptyText);
         foreach (var item in items ?? Enumerable.Empty<BaseItemDto>())
         {
+            ct.ThrowIfCancellationRequested();
             var tile = new ItemTile(item);
+            ApplyArtworkMetrics(tile);
             if (isLibrary) section.LibraryItems.Add(tile);
             else section.Items.Add(tile);
-            _ = tile.LoadImageAsync(cache);
+            var requestWidth = tile.IsWideArtwork
+                ? (int)Math.Round(_wideWidth * 1.5)
+                : (int)Math.Round(_posterWidth * 1.5);
+            _ = tile.LoadHomeImageAsync(cache, requestWidth, ct);
         }
         section.NotifyContents();
-        Sections.Add(section);
+        target.Add(section);
         await Task.CompletedTask;
     }
+
+    // ----------------------------------------------------- artwork sizing
+
+    private void OnSettingsSaved(object? sender, EventArgs e)
+    {
+        void Apply()
+        {
+            RefreshArtworkMetrics();
+            var enabled = _main.Settings.Current.Display.AnimationsEnabled;
+            if (_animationsEnabled != enabled)
+            {
+                _animationsEnabled = enabled;
+                OnPropertyChanged(nameof(AnimationsEnabled));
+            }
+        }
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) Apply();
+        else dispatcher.BeginInvoke(Apply);
+    }
+
+    /// <summary>Recompute homepage tile dimensions from the persisted artwork size setting.</summary>
+    public void RefreshArtworkMetrics(bool notify = true)
+    {
+        var display = _main.Settings.Current.Display;
+        var width = Math.Clamp(display.HomeArtworkWidth > 0 ? display.HomeArtworkWidth : 170, 96, 360);
+        var posterHeight = Math.Round(width * 1.5);
+        var wideWidth = Math.Round(width * 1.8);
+        var wideHeight = Math.Round(wideWidth * 9.0 / 16.0);
+        var changed = Math.Abs(width - _posterWidth) >= 0.01 ||
+                      Math.Abs(posterHeight - _posterHeight) >= 0.01 ||
+                      Math.Abs(wideWidth - _wideWidth) >= 0.01 ||
+                      Math.Abs(wideHeight - _wideHeight) >= 0.01;
+
+        _posterWidth = width;
+        _posterHeight = posterHeight;
+        _wideWidth = wideWidth;
+        _wideHeight = wideHeight;
+        _squareSize = width;
+
+        foreach (var section in Sections)
+        {
+            foreach (var tile in section.Items) ApplyArtworkMetrics(tile);
+            foreach (var tile in section.LibraryItems) ApplyArtworkMetrics(tile);
+        }
+        if (notify && changed)
+        {
+            OnPropertyChanged(nameof(ArtworkWidth));
+            OnPropertyChanged(nameof(ArtworkHeight));
+        }
+    }
+
+    public double ArtworkWidth => _posterWidth;
+    public double ArtworkHeight => _posterHeight;
+
+    private void ApplyArtworkMetrics(ItemTile tile)
+    {
+        if (tile.IsWideArtwork) tile.SetArtworkSize(_wideWidth, _wideHeight);
+        else if (tile.IsSquareArtwork) tile.SetArtworkSize(_squareSize, _squareSize);
+        else tile.SetArtworkSize(_posterWidth, _posterHeight);
+    }
+}
+public sealed class LibraryCrumb
+{
+    public LibraryCrumb(string title, int pathIndex, bool isCurrent)
+    {
+        Title = title;
+        PathIndex = pathIndex;
+        IsCurrent = isCurrent;
+    }
+
+    public string Title { get; }
+    public int PathIndex { get; }
+    public bool IsCurrent { get; }
+    public string Separator => PathIndex < 0 ? string.Empty : "›";
 }
 
 public sealed class LibraryViewModel : ObservableObject
@@ -624,6 +922,19 @@ public sealed class LibraryViewModel : ObservableObject
     private string _selectedPlayedFilter = "All";
     private string _genreFilter = string.Empty;
     private string _yearFilter = string.Empty;
+    private CancellationTokenSource? _loadCts;
+    private int _loadGeneration;
+    private bool _suppressCriteriaReload;
+    private double _viewportWidth;
+    private double _viewportHeight;
+    private double _tileWidth = 256;
+    private double _tileHeight = 144;
+    private double _libraryDensity = 6;
+    private int _columnCount = 1;
+    private int _visibleRowCount = 1;
+    private CancellationTokenSource? _artworkReloadCts;
+    private int _loadedArtworkRequestWidth;
+    private int _pendingArtworkRequestWidth;
 
     public LibraryViewModel(MainViewModel main)
     {
@@ -632,10 +943,13 @@ public sealed class LibraryViewModel : ObservableObject
         var preferredSort = main.Settings.Current.HomeScreen.DefaultSort;
         if (!string.IsNullOrWhiteSpace(preferredSort)) _sortBy = preferredSort;
         _pageSize = Math.Max(1, main.Settings.Current.Performance?.LibraryPageSize ?? 60);
+        RefreshLibraryMetrics(notify: false);
+        _main.Settings.SettingsSaved += OnSettingsSaved;
     }
 
     public ObservableCollection<ItemTile> Libraries { get; } = new();
     public ObservableCollection<ItemTile> Items { get; } = new();
+    public ObservableCollection<LibraryCrumb> Breadcrumbs { get; } = new();
 
     public ItemTile? SelectedLibrary
     {
@@ -647,38 +961,140 @@ public sealed class LibraryViewModel : ObservableObject
         }
     }
 
-    public string[] SortOptions => new[] { "SortName", "ProductionYear", "DateCreated", "CommunityRating", "RunTimeTicks", "DatePlayed" };
+    public string[] SortOptions => new[]
+    {
+        "SortName", "ProductionYear", "DateCreated", "CommunityRating",
+        "RunTimeTicks", "DatePlayed", "ParentIndexNumber,IndexNumber"
+    };
     public string[] SortOrders => new[] { "Ascending", "Descending" };
     public string[] FilterTypes => new[] { "All", "Movies", "Series", "Episodes", "Albums", "Songs", "Music Videos", "Box Sets", "Videos" };
     public string[] PlayedFilters => new[] { "All", "Unplayed", "Played", "Favorites" };
 
     public string SearchText { get => _searchText; set => Set(ref _searchText, value); }
-    public string SortBy { get => _sortBy; set => Set(ref _sortBy, value); }
-    public string SortOrder { get => _sortOrder; set => Set(ref _sortOrder, value); }
+
+    public string SortBy
+    {
+        get => _sortBy;
+        set
+        {
+            if (!Set(ref _sortBy, value)) return;
+            TriggerCriteriaReload();
+        }
+    }
+
+    public string SortOrder
+    {
+        get => _sortOrder;
+        set
+        {
+            if (!Set(ref _sortOrder, value)) return;
+            TriggerCriteriaReload();
+        }
+    }
+
     public string Status { get => _status; set => Set(ref _status, value); }
-    public string ErrorText { get => _errorText; set { if (Set(ref _errorText, value)) OnPropertyChanged(nameof(HasError)); } }
+    public string ErrorText
+    {
+        get => _errorText;
+        set
+        {
+            if (!Set(ref _errorText, value)) return;
+            OnPropertyChanged(nameof(HasError));
+            OnPropertyChanged(nameof(IsEmpty));
+            OnPropertyChanged(nameof(EmptyMessage));
+        }
+    }
     public bool HasError => !string.IsNullOrWhiteSpace(_errorText);
     public string Breadcrumb { get => _breadcrumb; set => Set(ref _breadcrumb, value); }
-    public bool IsGrid { get => _isGrid; set => Set(ref _isGrid, value); }
-    public bool IsLoading { get => _isLoading; set => Set(ref _isLoading, value); }
+
+    public bool IsGrid
+    {
+        get => _isGrid;
+        set
+        {
+            if (!Set(ref _isGrid, value)) return;
+            var display = _main.Settings.Current.Display;
+            var wantList = !value;
+            if (display.ListViewByDefault != wantList)
+            {
+                display.ListViewByDefault = wantList;
+                _main.Settings.Save();
+            }
+            OnPropertyChanged(nameof(IsList));
+            OnPropertyChanged(nameof(ViewModeLabel));
+        }
+    }
+    public bool IsList => !_isGrid;
+    public string ViewModeLabel => IsGrid ? "List view" : "Grid view";
+
+    public bool IsLoading
+    {
+        get => _isLoading;
+        set
+        {
+            if (!Set(ref _isLoading, value)) return;
+            OnPropertyChanged(nameof(IsEmpty));
+            OnPropertyChanged(nameof(EmptyMessage));
+        }
+    }
     public int PageIndex { get => _pageIndex; set => Set(ref _pageIndex, value); }
     public int PageSize { get => _pageSize; set => Set(ref _pageSize, value); }
     public int PageCount => Math.Max(1, (int)Math.Ceiling(_totalItems / (double)Math.Max(1, _pageSize)));
     public bool CanGoNext => PageIndex + 1 < PageCount;
     public bool CanGoPrev => PageIndex > 0;
     public bool CanGoBack => _path.Count > 1;
+    public bool HasItems => Items.Count > 0;
+    public bool IsEmpty => !IsLoading && !HasError && Items.Count == 0;
+    public string EmptyMessage
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(SearchText)) return "No items match this search.";
+            if (SelectedFilterType != "All" || SelectedPlayedFilter != "All" ||
+                !string.IsNullOrWhiteSpace(GenreFilter) || !string.IsNullOrWhiteSpace(YearFilter))
+                return "No items match the current filters.";
+            return "This library is empty.";
+        }
+    }
+    public double LibraryArtworkWidth => _tileWidth;
+    public double LibraryArtworkHeight => _tileHeight;
+    public double LibraryDensity => _libraryDensity;
+    public int ColumnCount => _columnCount;
+    public int VisibleRowCount => _visibleRowCount;
+    public string LayoutSummary => $"{_columnCount} column{(_columnCount == 1 ? string.Empty : "s")} · {_visibleRowCount} row{(_visibleRowCount == 1 ? string.Empty : "s")} visible";
 
-    public string SelectedFilterType { get => _selectedFilterType; set => Set(ref _selectedFilterType, value); }
-    public string SelectedPlayedFilter { get => _selectedPlayedFilter; set => Set(ref _selectedPlayedFilter, value); }
+    public string SelectedFilterType
+    {
+        get => _selectedFilterType;
+        set
+        {
+            if (!Set(ref _selectedFilterType, value)) return;
+            TriggerCriteriaReload();
+        }
+    }
+
+    public string SelectedPlayedFilter
+    {
+        get => _selectedPlayedFilter;
+        set
+        {
+            if (!Set(ref _selectedPlayedFilter, value)) return;
+            TriggerCriteriaReload();
+        }
+    }
+
     public string GenreFilter { get => _genreFilter; set => Set(ref _genreFilter, value); }
     public string YearFilter { get => _yearFilter; set => Set(ref _yearFilter, value); }
 
     public ICommand OpenLibraryCommand => new RelayCommand(obj => { if (obj is ItemTile tile) _ = OpenLibrary(tile.Item); });
-    public ICommand OpenItemCommand => new RelayCommand(obj => { if (obj is ItemTile tile) _ = OpenItem(tile.Item); });
+    public ICommand OpenItemCommand => new RelayCommand(obj => { if (obj is ItemTile tile) _ = OpenItemAsync(tile.Item); });
     public ICommand PlayCommand => new RelayCommand(async obj =>
     {
         if (obj is ItemTile tile && _main.Connection.Playback is not null)
-            await _main.PlayItemAsync(tile.Item);
+        {
+            var queue = Items.Select(t => t.Item).ToList();
+            await _main.PlayItemAsync(tile.Item, false, queue);
+        }
     });
 
     /// <summary>Play all audio tracks in the current folder/album in the dedicated music player.</summary>
@@ -723,12 +1139,18 @@ public sealed class LibraryViewModel : ObservableObject
     public ICommand ApplyFiltersCommand => new RelayCommand(async _ => { PageIndex = 0; await LoadItemsAsync(); });
     public ICommand ClearFiltersCommand => new RelayCommand(async _ =>
     {
-        SelectedFilterType = "All";
-        SelectedPlayedFilter = "All";
-        GenreFilter = string.Empty;
-        YearFilter = string.Empty;
-        SearchText = string.Empty;
-        PageIndex = 0;
+        _suppressCriteriaReload = true;
+        try
+        {
+            SelectedFilterType = "All";
+            SelectedPlayedFilter = "All";
+            GenreFilter = string.Empty;
+            YearFilter = string.Empty;
+            SearchText = string.Empty;
+            PageIndex = 0;
+        }
+        finally { _suppressCriteriaReload = false; }
+        OnPropertyChanged(nameof(EmptyMessage));
         await LoadItemsAsync();
     });
     public ICommand RefreshCommand => new RelayCommand(async _ =>
@@ -737,12 +1159,18 @@ public sealed class LibraryViewModel : ObservableObject
         _viewsLoaded = false;
         await LoadAsync();
     });
-    public ICommand HomeCommand => new RelayCommand(async _ =>
+    public ICommand HomeCommand => new RelayCommand(async _ => await GoHomeAsync());
+    public ICommand NavigateBreadcrumbCommand => new RelayCommand(async obj =>
     {
-        _path.Clear();
-        _currentFolder = null;
+        if (obj is not LibraryCrumb crumb) return;
+        if (crumb.PathIndex < 0) { await GoHomeAsync(); return; }
+        if (crumb.PathIndex >= _path.Count) return;
+        if (crumb.PathIndex + 1 < _path.Count)
+            _path.RemoveRange(crumb.PathIndex + 1, _path.Count - (crumb.PathIndex + 1));
+        _currentFolder = _path[^1];
         PageIndex = 0;
-        await LoadAsync();
+        UpdateBreadcrumbs();
+        await LoadItemsAsync();
     });
     public ICommand NextPageCommand => new RelayCommand(async _ => { if (CanGoNext) { PageIndex++; await LoadItemsAsync(); } });
     public ICommand PrevPageCommand => new RelayCommand(async _ => { if (CanGoPrev) { PageIndex--; await LoadItemsAsync(); } });
@@ -752,21 +1180,48 @@ public sealed class LibraryViewModel : ObservableObject
         _path.RemoveAt(_path.Count - 1);
         _currentFolder = _path[^1];
         PageIndex = 0;
+        UpdateBreadcrumbs();
         await LoadItemsAsync();
     });
     public ICommand ToggleViewCommand => new RelayCommand(_ => IsGrid = !IsGrid);
 
-    public async Task LoadAsync() => await RunExclusiveAsync(async () =>
+    private void TriggerCriteriaReload()
     {
-        if (!await EnsureViewsAsync()) return;
-        await LoadItemsCoreAsync();
-    });
+        if (_suppressCriteriaReload || _currentFolder is null) return;
+        PageIndex = 0;
+        OnPropertyChanged(nameof(EmptyMessage));
+        _ = LoadItemsAsync();
+    }
+
+    private async Task GoHomeAsync()
+    {
+        _path.Clear();
+        _currentFolder = null;
+        PageIndex = 0;
+        UpdateBreadcrumbs();
+        await LoadAsync();
+    }
+
+    public async Task LoadAsync()
+    {
+        CancelCurrentLoad();
+        await RunExclusiveAsync(async () =>
+        {
+            if (!await EnsureViewsAsync()) return;
+            await LoadItemsCoreAsync();
+        });
+    }
 
     private async Task RunExclusiveAsync(Func<Task> action)
     {
         await _gate.WaitAsync();
         try { await action(); }
         finally { _gate.Release(); }
+    }
+
+    private void CancelCurrentLoad()
+    {
+        try { _loadCts?.Cancel(); } catch { /* already disposed */ }
     }
 
     private async Task<bool> EnsureViewsAsync()
@@ -789,6 +1244,7 @@ public sealed class LibraryViewModel : ObservableObject
             _path.Clear();
             _currentFolder = null;
             Items.Clear();
+            Breadcrumbs.Clear();
         }
         if (_viewsLoaded) return true;
 
@@ -796,13 +1252,8 @@ public sealed class LibraryViewModel : ObservableObject
         {
             var views = await api.GetUserViewsAsync();
             Libraries.Clear();
-            var viewCache = ImageCacheFactory.Create(api, _main);
             foreach (var view in views?.Items ?? new List<BaseItemDto>())
-            {
-                var tile = new ItemTile(view);
-                Libraries.Add(tile);
-                _ = tile.LoadImageAsync(viewCache);
-            }
+                Libraries.Add(new ItemTile(view));
             _viewsLoaded = true;
             if (_path.Count == 0 && Libraries.Count > 0)
             {
@@ -810,6 +1261,7 @@ public sealed class LibraryViewModel : ObservableObject
                 OnPropertyChanged(nameof(SelectedLibrary));
                 _currentFolder = Libraries[0].Item;
                 _path.Add(Libraries[0].Item);
+                UpdateBreadcrumbs();
             }
             return true;
         }
@@ -829,20 +1281,56 @@ public sealed class LibraryViewModel : ObservableObject
         _path.Add(library);
         _currentFolder = library;
         PageIndex = 0;
-        SearchText = string.Empty;
+        _suppressCriteriaReload = true;
+        try
+        {
+            SearchText = string.Empty;
+            SelectedFilterType = "All";
+            SelectedPlayedFilter = "All";
+            GenreFilter = string.Empty;
+            YearFilter = string.Empty;
+        }
+        finally { _suppressCriteriaReload = false; }
+        _selectedLibrary = Libraries.FirstOrDefault(t => t.Item.Id == library.Id);
+        OnPropertyChanged(nameof(SelectedLibrary));
+        UpdateBreadcrumbs();
+        OnPropertyChanged(nameof(EmptyMessage));
         await LoadItemsCoreAsync();
     });
 
-    private async Task OpenItem(BaseItemDto item)
+    private static bool IsNavigableContainer(BaseItemDto item) =>
+        item.IsFolder == true || item.Type is "Series" or "Season" or "MusicArtist"
+            or "MusicAlbum" or "BoxSet" or "Playlist" or "CollectionFolder" or "Folder" or "UserView";
+
+    private async Task OpenItemAsync(BaseItemDto item)
     {
-        if (item.IsFolder == true)
+        if (!IsNavigableContainer(item))
         {
-            _path.Add(item);
-            _currentFolder = item;
-            PageIndex = 0;
-            await LoadItemsAsync();
+            _main.ShowDetails(item);
+            return;
         }
-        else _main.ShowDetails(item);
+        _path.Add(item);
+        _currentFolder = item;
+        PageIndex = 0;
+        _suppressCriteriaReload = true;
+        try { SearchText = string.Empty; }
+        finally { _suppressCriteriaReload = false; }
+        UpdateBreadcrumbs();
+        await LoadItemsAsync();
+    }
+
+    private void UpdateBreadcrumbs()
+    {
+        Breadcrumbs.Clear();
+        Breadcrumbs.Add(new LibraryCrumb("Libraries", -1, _path.Count == 0));
+        for (var i = 0; i < _path.Count; i++)
+        {
+            var title = string.IsNullOrWhiteSpace(_path[i].Name) ? "Library" : _path[i].Name!;
+            Breadcrumbs.Add(new LibraryCrumb(title, i, i == _path.Count - 1));
+        }
+        Breadcrumb = _path.Count == 0
+            ? "Libraries"
+            : string.Join("  ›  ", _path.Select(p => string.IsNullOrWhiteSpace(p.Name) ? "Library" : p.Name));
     }
 
     private static string? MapFilterType(string filter) => filter switch
@@ -858,12 +1346,50 @@ public sealed class LibraryViewModel : ObservableObject
         _ => null
     };
 
-    public async Task LoadItemsAsync() => await RunExclusiveAsync(LoadItemsCoreAsync);
+    private static string? DefaultChildType(BaseItemDto folder)
+    {
+        var type = folder.Type ?? string.Empty;
+        if (string.Equals(type, "Series", StringComparison.OrdinalIgnoreCase)) return "Season";
+        if (string.Equals(type, "Season", StringComparison.OrdinalIgnoreCase)) return "Episode";
+        if (string.Equals(type, "MusicArtist", StringComparison.OrdinalIgnoreCase)) return "MusicAlbum";
+        if (string.Equals(type, "MusicAlbum", StringComparison.OrdinalIgnoreCase)) return "Audio";
+        if (string.IsNullOrWhiteSpace(folder.CollectionType)) return null;
+        return folder.CollectionType.ToLowerInvariant() switch
+        {
+            "movies" => "Movie",
+            "tvshows" => "Series",
+            "music" => "MusicArtist",
+            "musicvideos" => "MusicVideo",
+            "homevideos" => "Video",
+            "boxsets" => "BoxSet",
+            "books" => "Book",
+            "photos" => "Photo",
+            _ => null
+        };
+    }
+
+    private static bool IsLibraryRoot(BaseItemDto folder) =>
+        !string.IsNullOrWhiteSpace(folder.CollectionType) &&
+        folder.Type is "CollectionFolder" or "UserView";
+
+    public Task LoadItemsAsync()
+    {
+        CancelCurrentLoad();
+        return RunExclusiveAsync(LoadItemsCoreAsync);
+    }
 
     private async Task LoadItemsCoreAsync()
     {
         var api = _main.Connection.Api;
         if (api is null || _currentFolder is null) return;
+        CancelArtworkReload();
+
+        var generation = ++_loadGeneration;
+        var cts = new CancellationTokenSource();
+        var previous = _loadCts;
+        _loadCts = cts;
+        try { previous?.Dispose(); } catch { /* already disposed */ }
+        var ct = cts.Token;
 
         IsLoading = true;
         Status = "Loading…";
@@ -873,6 +1399,9 @@ public sealed class LibraryViewModel : ObservableObject
             var searching = !string.IsNullOrWhiteSpace(SearchText);
             var filtered = SelectedFilterType != "All" || SelectedPlayedFilter != "All"
                            || !string.IsNullOrWhiteSpace(GenreFilter) || !string.IsNullOrWhiteSpace(YearFilter);
+            var includeType = MapFilterType(SelectedFilterType) ?? DefaultChildType(_currentFolder);
+            var recursive = searching || filtered || (IsLibraryRoot(_currentFolder) && includeType is not null);
+
             var query = new ItemQuery
             {
                 ParentId = _currentFolder.Id,
@@ -881,46 +1410,70 @@ public sealed class LibraryViewModel : ObservableObject
                 SortBy = SortBy,
                 SortOrder = SortOrder,
                 SearchTerm = searching ? SearchText.Trim() : null,
-                IncludeItemTypes = MapFilterType(SelectedFilterType),
+                IncludeItemTypes = includeType,
                 IsPlayed = SelectedPlayedFilter == "Played" ? true
                     : SelectedPlayedFilter == "Unplayed" ? false : null,
                 IsFavorite = SelectedPlayedFilter == "Favorites" ? true : null,
                 Genres = string.IsNullOrWhiteSpace(GenreFilter) ? null : GenreFilter.Trim(),
                 Years = string.IsNullOrWhiteSpace(YearFilter) ? null : YearFilter.Trim(),
-                Recursive = searching || filtered
+                Recursive = recursive
             };
 
-            var result = await api.GetItemsAsync(query);
-            Items.Clear();
+            var result = await api.GetItemsAsync(query, ct);
+            ct.ThrowIfCancellationRequested();
+
             var cache = ImageCacheFactory.Create(api, _main);
+            var requestWidth = ComputeArtworkRequestWidth(_tileWidth);
+            var newTiles = new List<ItemTile>();
             if (result is not null)
             {
                 _totalItems = result.TotalRecordCount ?? result.Items.Count;
                 foreach (var item in result.Items)
                 {
                     var tile = new ItemTile(item);
-                    Items.Add(tile);
-                    _ = tile.LoadImageAsync(cache);
+                    ApplyLibraryMetrics(tile);
+                    newTiles.Add(tile);
                 }
             }
             else _totalItems = 0;
 
-            Breadcrumb = _path.Count == 0
-                ? "Libraries"
-                : string.Join("  ›  ", _path.Select(p => p.Name));
+            if (generation != _loadGeneration) return;
+            CancelArtworkReload();
+            Items.Clear();
+            foreach (var tile in newTiles)
+            {
+                Items.Add(tile);
+                _ = tile.LoadLibraryImageAsync(cache, requestWidth, ct);
+            }
+            _loadedArtworkRequestWidth = requestWidth;
+
+            UpdateBreadcrumbs();
             Status = _totalItems == 0
-                ? "No items match the current filters."
+                ? "No items to show."
                 : $"{_totalItems} item(s) · page {PageIndex + 1}/{PageCount}";
+            OnPropertyChanged(nameof(HasItems));
+            OnPropertyChanged(nameof(IsEmpty));
+            OnPropertyChanged(nameof(EmptyMessage));
             OnPropertyChanged(nameof(PageCount));
             RaiseNavigation();
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // A newer navigation/load or criteria change superseded this request.
+        }
         catch (Exception ex)
         {
-            ErrorText = "Could not load items: " + ex.Message;
-            Status = ErrorText;
-            _main.Logger.Warning("Library", ErrorText);
+            if (generation == _loadGeneration)
+            {
+                ErrorText = "Could not load items: " + ex.Message;
+                Status = ErrorText;
+                _main.Logger.Warning("Library", ErrorText);
+            }
         }
-        finally { IsLoading = false; }
+        finally
+        {
+            if (generation == _loadGeneration) IsLoading = false;
+        }
     }
 
     private void RaiseNavigation()
@@ -929,6 +1482,168 @@ public sealed class LibraryViewModel : ObservableObject
         OnPropertyChanged(nameof(CanGoPrev));
         OnPropertyChanged(nameof(CanGoBack));
     }
+
+    // ---------------------------------------------- library artwork metrics
+
+    private void OnSettingsSaved(object? sender, EventArgs e)
+    {
+        void Apply()
+        {
+            RefreshLibraryMetrics();
+            var wantGrid = !_main.Settings.Current.Display.ListViewByDefault;
+            if (_isGrid != wantGrid)
+            {
+                _isGrid = wantGrid;
+                OnPropertyChanged(nameof(IsGrid));
+                OnPropertyChanged(nameof(IsList));
+                OnPropertyChanged(nameof(ViewModeLabel));
+            }
+        }
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) Apply();
+        else dispatcher.BeginInvoke(Apply);
+    }
+
+    /// <summary>
+    /// Called by the Library view whenever its scroll viewport changes size
+    /// (sidebar collapse/expand, window size, mini-player visibility).
+    /// </summary>
+    public void UpdateViewport(double width, double height)
+    {
+        if (!double.IsFinite(width) || !double.IsFinite(height)) return;
+        width = Math.Max(0, width);
+        height = Math.Max(0, height);
+        if (Math.Abs(width - _viewportWidth) < 0.5 && Math.Abs(height - _viewportHeight) < 0.5) return;
+        _viewportWidth = width;
+        _viewportHeight = height;
+        RefreshLibraryMetrics();
+    }
+
+    /// <summary>Recompute grid columns and 16:9 tile dimensions from viewport + density.</summary>
+    public void RefreshLibraryMetrics(bool notify = true)
+    {
+        var density = _main.Settings.Current.Display.ResolveLibraryDensity();
+        var metrics = LibraryLayoutMetrics.Calculate(_viewportWidth, _viewportHeight, density);
+        var changed = Math.Abs(metrics.TileWidth - _tileWidth) >= 0.01 ||
+                      Math.Abs(metrics.TileHeight - _tileHeight) >= 0.01 ||
+                      metrics.Columns != _columnCount ||
+                      metrics.VisibleRows != _visibleRowCount ||
+                      Math.Abs(density - _libraryDensity) >= 0.01;
+
+        _libraryDensity = density;
+        _columnCount = metrics.Columns;
+        _visibleRowCount = metrics.VisibleRows;
+        _tileWidth = metrics.TileWidth;
+        _tileHeight = metrics.TileHeight;
+
+        foreach (var tile in Items) ApplyLibraryMetrics(tile);
+
+        if (notify && changed)
+        {
+            OnPropertyChanged(nameof(LibraryArtworkWidth));
+            OnPropertyChanged(nameof(LibraryArtworkHeight));
+            OnPropertyChanged(nameof(LibraryDensity));
+            OnPropertyChanged(nameof(ColumnCount));
+            OnPropertyChanged(nameof(VisibleRowCount));
+            OnPropertyChanged(nameof(LayoutSummary));
+            EnsureArtworkResolutionForMetrics();
+        }
+    }
+
+    private static int ComputeArtworkRequestWidth(double tileWidth) =>
+        Math.Clamp((int)Math.Round(tileWidth * 1.5), 384, 1920);
+
+    /// <summary>
+    /// When the density slider or sidebar makes tiles larger, existing lower
+    /// resolution artwork would look soft. Reload current items at the new
+    /// request width after a short debounce so dragging stays smooth.
+    /// </summary>
+    private void EnsureArtworkResolutionForMetrics()
+    {
+        if (_main.Connection.Api is null || Items.Count == 0) return;
+        var desired = ComputeArtworkRequestWidth(_tileWidth);
+        if (desired <= _loadedArtworkRequestWidth + 24)
+        {
+            if (desired <= _loadedArtworkRequestWidth) CancelArtworkReload();
+            return;
+        }
+        if (_pendingArtworkRequestWidth >= desired && _artworkReloadCts is not null) return;
+        ScheduleArtworkReload(desired);
+    }
+
+    private void ScheduleArtworkReload(int requestWidth)
+    {
+        CancelArtworkReload();
+        var cts = new CancellationTokenSource();
+        _artworkReloadCts = cts;
+        _pendingArtworkRequestWidth = requestWidth;
+        _ = DelayThenReloadArtworkAsync(requestWidth, cts);
+    }
+
+    private async Task DelayThenReloadArtworkAsync(int requestWidth, CancellationTokenSource cts)
+    {
+        CancellationToken token;
+        try { token = cts.Token; }
+        catch (ObjectDisposedException) { return; }
+        try
+        {
+            await Task.Delay(300, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null) return;
+        try
+        {
+            await dispatcher.InvokeAsync(() => ReloadArtworkOnUiAsync(requestWidth, token, cts));
+        }
+        catch (OperationCanceledException) { /* slider moved again or page changed */ }
+        catch (Exception ex)
+        {
+            _main.Logger.Warning("Library", $"Could not refresh artwork for the new density: {ex.Message}");
+        }
+    }
+
+    private async Task ReloadArtworkOnUiAsync(int requestWidth, CancellationToken token, CancellationTokenSource cts)
+    {
+        if (token.IsCancellationRequested) return;
+        var api = _main.Connection.Api;
+        if (api is null) return;
+        var cache = ImageCacheFactory.Create(api, _main);
+        var generation = _loadGeneration;
+        var snapshot = Items.ToList();
+        try
+        {
+            await Task.WhenAll(snapshot.Select(tile => tile.LoadLibraryImageAsync(cache, requestWidth, token)));
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (generation == _loadGeneration && !token.IsCancellationRequested)
+            _loadedArtworkRequestWidth = requestWidth;
+        if (ReferenceEquals(_artworkReloadCts, cts))
+        {
+            _artworkReloadCts = null;
+            _pendingArtworkRequestWidth = 0;
+            cts.Dispose();
+        }
+    }
+
+    private void CancelArtworkReload()
+    {
+        var cts = _artworkReloadCts;
+        _artworkReloadCts = null;
+        _pendingArtworkRequestWidth = 0;
+        if (cts is null) return;
+        try { cts.Cancel(); } catch { /* already disposed */ }
+        try { cts.Dispose(); } catch { /* best effort */ }
+    }
+
+    private void ApplyLibraryMetrics(ItemTile tile) => tile.SetArtworkSize(_tileWidth, _tileHeight);
 }
 
 public sealed class DetailsViewModel : ObservableObject
@@ -1018,7 +1733,7 @@ public sealed class DetailsViewModel : ObservableObject
     {
         Item = item;
         Title = item.Name ?? "(untitled)";
-        Subtitle = string.Join(" · ", new[]
+        Subtitle = string.Join(" Â· ", new[]
         {
             item.Type ?? string.Empty,
             item.ProductionYear?.ToString() ?? string.Empty
@@ -1053,7 +1768,7 @@ public sealed class DetailsViewModel : ObservableObject
                                   ?? full.MediaStreams?.Where(s => s.Type == MediaStreamType.Subtitle).ToList()
                                   ?? new List<MediaStream>();
 
-            Specs = string.Join(" · ", new[]
+            Specs = string.Join(" Â· ", new[]
             {
                 video is null ? string.Empty : $"{video.Width}x{video.Height}",
                 video?.Codec?.ToUpperInvariant() ?? string.Empty,
@@ -1086,8 +1801,8 @@ public sealed class DetailsViewModel : ObservableObject
             Subtitles = subtitleStreams.Count == 0 ? "None reported" : string.Join("\n", subtitleStreams.Select(s =>
                 $"#{s.Index} {s.DisplayTitle ?? s.Codec} ({s.Language ?? "und"}){(s.IsForced == true ? ", forced" : string.Empty)}{(s.IsExternal == true ? ", external" : string.Empty)}"));
 
-            Genres = full.Genres is { Count: > 0 } genres ? string.Join(" · ", genres) : "No genres";
-            Ratings = string.Join(" · ", new[]
+            Genres = full.Genres is { Count: > 0 } genres ? string.Join(" Â· ", genres) : "No genres";
+            Ratings = string.Join(" Â· ", new[]
             {
                 full.CommunityRating is { } community ? $"Community {community:0.0}/10" : string.Empty,
                 full.CriticRating is { } critic ? $"Critic {critic:0}%" : string.Empty,
@@ -1102,7 +1817,7 @@ public sealed class DetailsViewModel : ObservableObject
                 .Select(p => $"{p.Name}{(string.IsNullOrWhiteSpace(p.Role) ? string.Empty : " as " + p.Role)}")
                 .DefaultIfEmpty("Not reported") is { } cast ? string.Join("\n", cast) : "Not reported";
 
-            PlaybackStats = string.Join(" · ", new[]
+            PlaybackStats = string.Join(" Â· ", new[]
             {
                 $"Plays: {full.UserData?.PlayCount ?? 0}",
                 full.UserData?.Played == true ? "Watched" : "Unwatched",
@@ -1111,7 +1826,7 @@ public sealed class DetailsViewModel : ObservableObject
             }.Where(x => !string.IsNullOrWhiteSpace(x)));
 
             ProviderIds = full.ProviderIds is { Count: > 0 } ids
-                ? string.Join(" · ", ids.Select(kv => $"{kv.Key}: {kv.Value}"))
+                ? string.Join(" Â· ", ids.Select(kv => $"{kv.Key}: {kv.Value}"))
                 : "No external ids";
 
             Children.Clear();
@@ -1176,8 +1891,8 @@ public sealed class DetailsViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(item.OfficialRating)) lines.Add("Certificate: " + item.OfficialRating);
         if (item.RunTimeTicks.HasValue) lines.Add("Runtime: " + TimeSpan.FromTicks(item.RunTimeTicks.Value).ToString(@"hh\:mm"));
         if (item.PremiereDate.HasValue) lines.Add("Released: " + PresentationFormat.Date(item.PremiereDate.Value));
-        if (item.UserData is { } data) lines.Add($"Plays: {data.PlayCount ?? 0} · {(data.Played == true ? "Watched" : "Unwatched")}");
-        return string.Join("   ·   ", lines);
+        if (item.UserData is { } data) lines.Add($"Plays: {data.PlayCount ?? 0} Â· {(data.Played == true ? "Watched" : "Unwatched")}");
+        return string.Join("   Â·   ", lines);
     }
 }
 
@@ -1215,7 +1930,10 @@ public sealed class SearchViewModel : ObservableObject
     public ICommand PlayCommand => new RelayCommand(async obj =>
     {
         if (obj is ItemTile tile && _main.Connection.Playback is not null)
-            await _main.PlayItemAsync(tile.Item);
+        {
+            var queue = Results.Select(t => t.Item).ToList();
+            await _main.PlayItemAsync(tile.Item, false, queue);
+        }
     });
     public ICommand ToggleFavoriteCommand => new RelayCommand(async obj =>
     {
@@ -1240,7 +1958,7 @@ public sealed class SearchViewModel : ObservableObject
 
         IsLoading = true;
         ErrorText = string.Empty;
-        Status = "Searching…";
+        Status = "Searchingâ€¦";
         try
         {
             var result = await api.SearchAsync(Term.Trim());

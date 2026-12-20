@@ -11,11 +11,22 @@ public sealed class PlaybackSource
 {
     public string Url { get; set; } = string.Empty;
     public PlayMethod Method { get; set; } = PlayMethod.DirectStream;
+    public string? PlaySessionId { get; set; }
     public string MediaSourceId { get; set; } = string.Empty;
     public string ItemId { get; set; } = string.Empty;
     public bool CanSeek { get; set; } = true;
     public bool IsTranscode { get; set; }
     public string DisplayNote { get; set; } = string.Empty;
+
+    /// <summary>Default track indices negotiated with Emby (PlaybackInfo).</summary>
+    public int? DefaultAudioIndex { get; set; }
+    public int? DefaultSubtitleIndex { get; set; }
+
+    /// <summary>Optional HTTP headers required by the media source.</summary>
+    public Dictionary<string, string> RequiredHttpHeaders { get; } = new();
+
+    /// <summary>Chapter metadata from the Emby item/media source (never invented).</summary>
+    public List<PlaybackChapter> Chapters { get; } = new();
 
     /// <summary>Verified stream metadata from the server, never invented.</summary>
     public List<PlaybackTrack> AudioTracks { get; } = new();
@@ -29,6 +40,14 @@ public sealed class PlaybackSource
         SubtitleTracks.FirstOrDefault(t => t.Index == index)?.ExternalUrl;
 }
 
+/// <summary>One Emby chapter marker.</summary>
+public sealed class PlaybackChapter
+{
+    public int Index { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public long StartTicks { get; set; }
+}
+
 /// <summary>A selectable audio or subtitle stream (or a video stream summary).</summary>
 public sealed class PlaybackTrack
 {
@@ -39,6 +58,8 @@ public sealed class PlaybackTrack
     public string DisplayTitle { get; set; } = string.Empty;
     public bool IsDefault { get; set; }
     public bool IsExternal { get; set; }
+    public bool IsForced { get; set; }
+    public bool IsTextSubtitle { get; set; }
     public int? Width { get; set; }
     public int? Height { get; set; }
     public float? FrameRate { get; set; }
@@ -68,6 +89,7 @@ public sealed class PlaybackStatusSnapshot
 public interface IPlaybackEngine
 {
     bool IsPlaying { get; }
+    PlaybackStatusSnapshot Snapshot();
     event EventHandler<PlaybackStatusSnapshot>? StatusChanged;
     event EventHandler<string>? Error;
     Task<bool> PlayAsync(PlaybackSource source, long startTicks, CancellationToken ct = default);
@@ -78,6 +100,8 @@ public interface IPlaybackEngine
     Task SetVolumeAsync(int level, bool muted, CancellationToken ct = default);
     Task SelectAudioTrackAsync(int index, CancellationToken ct = default);
     Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default);
+    /// <summary>Set playback speed (1.0 = normal). Returns false when unsupported.</summary>
+    Task<bool> SetRateAsync(float rate, CancellationToken ct = default);
 }
 
 /// <summary>Legacy event shape kept for existing UI subscribers.</summary>
