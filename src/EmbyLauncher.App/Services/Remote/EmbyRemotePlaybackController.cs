@@ -66,7 +66,8 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
             IsMuted = session?.IsMuted ?? false,
             AudioStreamIndex = session?.AudioStreamIndex,
             SubtitleStreamIndex = session?.SubtitleStreamIndex,
-            ChapterTitle = string.Equals(stateMediaType(item), "Audio", StringComparison.OrdinalIgnoreCase)
+            ChapterTitle = string.Equals(stateMediaType(item), "Audio", StringComparison.OrdinalIgnoreCase) ||
+                           playback?.IsExternalPlayback == true
                 ? string.Empty
                 : _main.VideoPlayerVm?.CurrentChapterTitle ?? string.Empty
         };
@@ -123,6 +124,7 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
         var audio = _main.AudioPlayerVm;
         var isAudio = initial.HasMedia && initial.IsAudio;
         var isVideo = initial.HasMedia && !initial.IsAudio;
+        var isExternalVideo = isVideo && playback?.IsExternalPlayback == true;
 
         RemoteCommandResult Result(RemoteCommandResult? failure = null)
         {
@@ -140,7 +142,7 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
                 case "play.toggle":
                 case "play.toggleAlt":
                 {
-                    if (isAudio && playback is not null && session is not null)
+                    if ((isAudio || isExternalVideo) && playback is not null && session is not null)
                     {
                         await playback.SetPausedAsync(!session.IsPaused, ct);
                         return Result();
@@ -165,6 +167,11 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
 
                 case "play.stop":
                 {
+                    if (isExternalVideo && playback is not null)
+                    {
+                        await playback.StopAsync(ct);
+                        return Result();
+                    }
                     if (isVideo && video is not null)
                     {
                         await video.StopAndCloseAsync();
@@ -206,6 +213,14 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
                         await audio.PreviousTrackAsync();
                         return Result();
                     }
+                    if (isExternalVideo && playback is not null)
+                    {
+                        if (!await playback.CanGoAdjacentAsync(-1, ct))
+                            return Fail("NO_ADJACENT_MEDIA", "No previous item is available.");
+                        if (!await playback.GoAdjacentAsync(-1, ct))
+                            return Fail("PLAYBACK_FAILED", "The external player could not switch to the previous item.");
+                        return Result();
+                    }
                     if (isVideo && video is not null)
                     {
                         if (!video.CanPreviousVideo)
@@ -223,6 +238,14 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
                         await audio.NextTrackAsync();
                         return Result();
                     }
+                    if (isExternalVideo && playback is not null)
+                    {
+                        if (!await playback.CanGoAdjacentAsync(1, ct))
+                            return Fail("NO_ADJACENT_MEDIA", "No next item is available.");
+                        if (!await playback.GoAdjacentAsync(1, ct))
+                            return Fail("PLAYBACK_FAILED", "The external player could not switch to the next item.");
+                        return Result();
+                    }
                     if (isVideo && video is not null)
                     {
                         if (!video.CanNextVideo)
@@ -235,6 +258,8 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
 
                 case "chapter.previous":
                 {
+                    if (isExternalVideo)
+                        return Fail("UNSUPPORTED", "Chapter navigation is not available for external player playback.");
                     if (!isVideo || video is null)
                         return Fail("NO_CHAPTERS", "Chapter navigation is only available for video playback.");
                     if (!video.CanPreviousChapter)
@@ -245,6 +270,8 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
 
                 case "chapter.next":
                 {
+                    if (isExternalVideo)
+                        return Fail("UNSUPPORTED", "Chapter navigation is not available for external player playback.");
                     if (!isVideo || video is null)
                         return Fail("NO_CHAPTERS", "Chapter navigation is only available for video playback.");
                     if (!video.CanNextChapter)
@@ -255,6 +282,8 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
 
                 case "play.audio":
                 {
+                    if (isExternalVideo)
+                        return Fail("UNSUPPORTED", "Audio track selection is not available for external player playback.");
                     if (!isVideo || video is null)
                         return Fail("NO_PLAYBACK", "Video playback is required to change audio tracks.");
                     if (video.AudioTracks.Count(t => t.Index >= 0) <= 1)
@@ -265,6 +294,8 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
 
                 case "play.subtitle":
                 {
+                    if (isExternalVideo)
+                        return Fail("UNSUPPORTED", "Subtitle selection is not available for external player playback.");
                     if (!isVideo || video is null)
                         return Fail("NO_PLAYBACK", "Video playback is required to change subtitle tracks.");
                     if (video.SubtitleTracks.Count <= 1)
@@ -275,6 +306,8 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
 
                 case "play.fullscreen":
                 {
+                    if (isExternalVideo)
+                        return Fail("UNSUPPORTED", "Fullscreen control is not available for external player playback.");
                     if (!isVideo || video is null)
                         return Fail("NO_PLAYBACK", "Video playback is required for fullscreen control.");
                     video.IsFullscreen = !video.IsFullscreen;

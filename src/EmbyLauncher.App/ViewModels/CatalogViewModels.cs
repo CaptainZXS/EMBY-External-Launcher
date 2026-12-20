@@ -2035,6 +2035,35 @@ public sealed class PlayersViewModel : ObservableObject
     public AppSettings Settings => _main.Settings.Current;
     public Array PlayerChoices => Enum.GetValues<PreferredPlayer>();
 
+    public bool EnableExternalPlayer
+    {
+        get => !_main.Settings.Current.Playback.UseInternalVideoPlayer;
+        set
+        {
+            if (_main.Settings.Current.Playback.UseInternalVideoPlayer == !value) return;
+            _main.Settings.Current.Playback.UseInternalVideoPlayer = !value;
+            _main.Settings.Save();
+            OnPropertyChanged();
+        }
+    }
+    public string PotPlayerDetectedPath =>
+        PlayerFactory.DetectExecutable(PlayerKind.PotPlayer) ?? "Not found - install PotPlayer or enter its path";
+
+    public ICommand DetectPotPlayerCommand => new RelayCommand(_ => Detect(PlayerKind.PotPlayer));
+    public ICommand OpenPotPlayerWebsiteCommand => new RelayCommand(_ =>
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(PlayerFactory.PotPlayerDownloadUrl)
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            _main.Logger.Warning("Players", $"Could not open PotPlayer website: {ex.Message}");
+        }
+    });
     public ICommand DetectMpcHcCommand => new RelayCommand(_ => Detect(PlayerKind.MpcHc));
     public ICommand DetectVlcCommand => new RelayCommand(_ => Detect(PlayerKind.Vlc));
     public ICommand DetectMpvCommand => new RelayCommand(_ => Detect(PlayerKind.Mpv));
@@ -2066,10 +2095,12 @@ public sealed class PlayersViewModel : ObservableObject
             case PlayerKind.MpcHc: Players.MpcHcExecutable = path; break;
             case PlayerKind.Vlc: Players.VlcExecutable = path; break;
             case PlayerKind.Mpv: Players.MpvExecutable = path; break;
+            case PlayerKind.PotPlayer: Players.PotPlayerExecutable = path; break;
         }
         _main.Settings.Save();
         _main.Logger.Info("Players", $"Detected {PlayerFactory.DisplayName(kind)}: {path}");
         OnPropertyChanged(nameof(Players));
+        OnPropertyChanged(nameof(PotPlayerDetectedPath));
     }
 }
 

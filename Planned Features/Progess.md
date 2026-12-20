@@ -1,4 +1,4 @@
-# Progess — Implementation Progress Tracker
+﻿# Progess â€” Implementation Progress Tracker
 
 This file is the **truth record** of the project. It describes what is actually
 implemented, tested, partial, remaining or blocked, based on the current source
@@ -20,16 +20,16 @@ or a log entry.
 
 | Area | Status |
 | --- | --- |
-| Debug build | ✅ PASS — 0 warnings, 0 errors |
-| Test host (default, no credentials) | ✅ 148 passed, 0 failed |
-| Test host (`EMBY_TEST_SAVED_PROFILE=1`) | ✅ 166 passed, 0 failed (live section checks included) |
-| Test host (`EMBY_TEST_SAVED_PROFILE=1` + `EMBY_TEST_LIVE_CONNECT=1`) | ✅ 167 passed, 0 failed |
-| Live Emby data pipeline (read-only) | ✅ PASS against the local Emby Server 4.10.3.0 (incl. HomeSections, section items, Next Up) |
-| Emby Connect | ✅ Implemented; ✅ stub-verified full flow; ⚠️ real-account live sign-in not exercised (live endpoint probe ✅) |
-| External video playback | ⚠️ Code complete; launch blocked on this machine (MPC-HC not installed) |
-| Internal video/audio player | ✅ Implemented with LibVLC; live stream playback verified (see G) |
-| Emby playback session sync | ✅ Start/progress/stop verified against live server |
-| Server admin mutations | ⚠️ Implemented in code; no automated mutation tests performed |
+| Debug build | âœ… PASS â€” 0 warnings, 0 errors |
+| Test host (default, no credentials) | âœ… 279 passed, 0 failed (2026-12-21; includes PotPlayer/remote library/PiP checks) + Android Node suite `12 passed, 0 failed` |
+| Test host (`EMBY_TEST_SAVED_PROFILE=1`) | âœ… 166 passed, 0 failed (live section checks included) |
+| Test host (`EMBY_TEST_SAVED_PROFILE=1` + `EMBY_TEST_LIVE_CONNECT=1`) | âœ… 167 passed, 0 failed |
+| Live Emby data pipeline (read-only) | âœ… PASS against the local Emby Server 4.10.3.0 (incl. HomeSections, section items, Next Up) |
+| Emby Connect | âœ… Implemented; âœ… stub-verified full flow; âš ï¸ real-account live sign-in not exercised (live endpoint probe âœ…) |
+| External video playback | âœ… Implemented with next/previous content swapping; stub-tested with a custom player process (real VLC/mpv/MPC-HC not installed on this machine) |
+| Internal video/audio player | âœ… Implemented with LibVLC; live stream playback verified (see G) |
+| Emby playback session sync | âœ… Start/progress/stop verified against live server |
+| Server admin mutations | âš ï¸ Implemented in code; no automated mutation tests performed |
 
 ---
 
@@ -37,7 +37,7 @@ or a log entry.
 
 Features below are present in source and verified by build/test/run as noted.
 
-### A.1 Project structure and official client integration — ✅ Verified
+### A.1 Project structure and official client integration â€” âœ… Verified
 
 - Four projects: WPF app, Core library, vendored `Emby.ApiClient`, test host.
   (`EmbyExternalLauncher.slnx`)
@@ -50,7 +50,7 @@ Features below are present in source and verified by build/test/run as noted.
 - Verification: Debug build passes; official-client URL/auth header checks pass;
   live calls against the real server succeed.
 
-### A.2 Application shell and navigation — ✅ Verified
+### A.2 Application shell and navigation â€” âœ… Verified
 
 - `App.xaml.cs` creates the logger, settings, connection, nine cached views and
   the `MainViewModel`; restores the session asynchronously; applies culture,
@@ -60,17 +60,17 @@ Features below are present in source and verified by build/test/run as noted.
 - `MainViewModel.Navigate` swaps cached views, sets page titles/active flags,
   triggers page loads and applies an optional 180 ms transition.
 - `AppPage` values: Setup, Dashboard, Libraries, Details, Search, Server,
-  Players, Diagnostics, Settings — all reachable.
+  Players, Diagnostics, Settings â€” all reachable.
 - Verification: all nine WPF view smoke tests pass; build passes.
 
-### A.3 Authentication and account management — ✅ Verified
+### A.3 Authentication and account management â€” âœ… Verified
 
 - Three auth methods: API key, username/password, saved access token
   (`AuthMethod` in `Models/Settings.cs`; dispatch in `ConnectionManager.cs`).
 - Official authenticators used: `EmbyApiKeyAuthenticator`,
   `EmbyPasswordAuthenticator`, `EmbyKnownTokenAuthenticator`.
-- Identity rule: explicit stored user id → exact username match → only user on
-  server → UI user selection; the first of several users is never assumed.
+- Identity rule: explicit stored user id â†’ exact username match â†’ only user on
+  server â†’ UI user selection; the first of several users is never assumed.
   (`EmbyApiClient.ResolveUserAsync`, `DashboardViewModel.AvailableUsers`)
 - Password login takes the user from Emby's `/Users/AuthenticateByName` result.
 - Non-destructive credential verification (`VerifyAsync`) and token-first restore
@@ -78,19 +78,19 @@ Features below are present in source and verified by build/test/run as noted.
 - Verification: local protocol-stub auth checks pass; live saved-profile API-key
   authentication and user-context resolution pass.
 
-### A.4 Persistent server connections — ✅ Verified
+### A.4 Persistent server connections â€” âœ… Verified
 
 - Multiple saved profiles: add, rename, duplicate, default, delete, active.
   (`SettingsManager`, `SetupViewModel`)
-- Distinct `ConnectionStatus` lifecycle states; offline ≠ bad credential.
-- `RestoreAsync` on startup (active → default → first) and explicit
+- Distinct `ConnectionStatus` lifecycle states; offline â‰  bad credential.
+- `RestoreAsync` on startup (active â†’ default â†’ first) and explicit
   `ReconnectAsync`; profiles/secrets preserved on expired/unreachable attempts.
 - `WebSocketManager` connects to `/embywebsocket`, redacts tokens in logs,
   reconnects on configurable interval and raises `AccessDenied` on 401.
 - Verification: profile persistence/isolation and session-restore tests pass;
   live log shows `WebSocket started` and successful connection.
 
-### A.5 Homepage / dashboard — ✅ Verified
+### A.5 Homepage / dashboard â€” âœ… Verified
 
 - Real Emby data: My Libraries (`GetUserViewsAsync`), Continue Watching
   (`GetResumeItemsAsync`), Recently Added (`GetLatestItemsAsync`), Favorites
@@ -103,19 +103,19 @@ Features below are present in source and verified by build/test/run as noted.
 - Verification: live checks for views, resume, recently added, favorites and
   search pass; WPF smoke test passes.
 
-### A.6 Library browsing and search — ✅ Verified
+### A.6 Library browsing and search â€” âœ… Verified
 
 - Hierarchical browsing with breadcrumbs/back/home; views cached per
   server/user and invalidated on change.
 - Server-side search (`SearchViewModel`), nine type filters, played/favorite,
-  genre and year filters, six sort fields × two orders, 60-item pagination,
+  genre and year filters, six sort fields Ã— two orders, 60-item pagination,
   grid/list toggle and item actions.
 - Files: `ViewModels/CatalogViewModels.cs` (`LibraryViewModel`,
   `SearchViewModel`), `Views/LibraryView.xaml`, `Views/SearchView.xaml`,
   `Views/Shared.xaml`.
 - Verification: live library discovery/items/search checks pass; smoke tests pass.
 
-### A.7 Media metadata, artwork and details — ✅ Verified
+### A.7 Media metadata, artwork and details â€” âœ… Verified
 
 - `DetailsViewModel` binds real metadata from `GetItemAsync`: overview,
   genres, ratings, studios, directors/writers, cast, provider ids, play stats,
@@ -127,7 +127,7 @@ Features below are present in source and verified by build/test/run as noted.
 - Verification: live metadata check passes; artwork is downloaded/cached during
   live smoke runs; image-cache tests pass.
 
-### A.8 External player integration and playback sync — ✅ Code complete / ⚠️ runtime blocked
+### A.8 External player integration and playback sync â€” âœ… Implemented / stub-verified (real players not installed here)
 
 - Four adapters: MPC-HC web interface, VLC HTTP, mpv JSON IPC, launch-only
   custom player (`Players/*`, `PlayerFactory`, `ProcessPlayerBase`).
@@ -136,11 +136,26 @@ Features below are present in source and verified by build/test/run as noted.
 - `PlaybackManager`: `PlaybackStart`/progress/`Stop` via generated
   `PlaystateServiceApi`; WebSocket `Play`, `Playstate`, `GeneralCommand`
   (volume/mute) and `SetVolume`; resume from `UserData.PlaybackPositionTicks`.
-- Verification: build + unit checks pass; runtime log confirms resolution to a
-  local file, then a launch failure because MPC-HC is not installed on this
-  machine (see D.1). No successful real playback was observed.
+- External video routing (2026-12-21): with `UseInternalVideoPlayer` unchecked,
+  video starts in the configured external player (internal engine is not used);
+  audio still uses the internal engine. Playback controls (pause/seek/volume/mute)
+  operate through the active external adapter. Queue/series next/previous content
+  swapping: `IPlayerAdapter.ReplaceAsync` loads the new item in place for VLC
+  (`pl_empty` + `in_play`) and mpv (`loadfile replace`), and closes/relaunches
+  MPC-HC/custom players; `PlaybackManager.CanGoAdjacentAsync`/`GoAdjacentAsync`
+  use the supplied queue or series episodes; `EmbyRemotePlaybackController`
+  handles remote Next/Previous/Play-Pause/Stop for external sessions and
+  `RemoteCommandRouter` routes transport commands directly even while the
+  external player window is foreground.
+- Verification (2026-12-21): Debug build 0 warnings/0 errors; default test host
+  `251 passed, 0 failed` including an end-to-end stub + `cmd.exe` custom-player
+  test that started a queued item externally, swapped Next/Previous (played
+  paths b.mkv â†’ c.mkv â†’ b.mkv), rejected Next past the queue end, reported
+  each Emby start/stop session, and did not call the registered internal engine.
+  Real VLC/mpv/MPC-HC runtime was not exercised because none are installed on
+  this machine (custom launch-only path verified instead).
 
-### A.9 Settings center — ✅ Verified
+### A.9 Settings center â€” âœ… Verified
 
 - 21 sections in three groups (Emby Web Settings, User Preferences, Emby Server
   Settings), data-driven secondary navigation, per-section load/save/reset.
@@ -152,7 +167,7 @@ Features below are present in source and verified by build/test/run as noted.
 - Verification: settings persistence checks pass; "Settings center exposes all
   groups and sections" test passes.
 
-### A.10 Server administration — ✅ Code complete / ⚠️ partially tested
+### A.10 Server administration â€” âœ… Code complete / âš ï¸ partially tested
 
 - Real generated API calls for dashboard, users (list/create/delete/admin
   toggle/rename), libraries (list/add/remove/scan), scheduled tasks
@@ -163,7 +178,7 @@ Features below are present in source and verified by build/test/run as noted.
 - Verification: live read-only dashboard, library list, user list, tasks, logs
   and configuration checks pass. Mutation methods have **no** automated tests.
 
-### A.11 Security and diagnostics — ✅ Verified
+### A.11 Security and diagnostics â€” âœ… Verified
 
 - DPAPI `CurrentUser` encryption; per-profile credential bundles; identity
   fields kept out of the secret store.
@@ -174,7 +189,7 @@ Features below are present in source and verified by build/test/run as noted.
 - Verification: encryption-at-rest, secret-exclusion, context-menu and
   clipboard-guard checks pass.
 
-### A.12 Testing infrastructure — ✅ Verified
+### A.12 Testing infrastructure â€” âœ… Verified
 
 - STA console host with 119 checks covering payloads, URL normalization,
   settings persistence, profile isolation, session restore, auth/error
@@ -205,7 +220,7 @@ separately.
 | Connection state events | `StatusChanged` is UI-marshaled | `StateChanged` is raised on the calling thread; duplicate-connection shortcut ignores the supplied secret; `MapStatus` maps `Forbidden` to generic `ConnectionError` |
 | Credential storage | DPAPI store, per-profile isolation and redaction pass tests | `VlcHttpPassword` is plaintext in `settings.json`; redaction requires 20+ alphanumeric characters; persistence/encryption failures are swallowed and a decrypt failure can wipe the in-memory credential set; no atomic writes/locking |
 | Test fidelity | 119 checks pass with live read-only pipeline | Two checks (`Artwork request completes without an API error`, `Playback start/progress/stop reporting completes`) are hardcoded `true`; stub-server checks are protocol-only; XAML wiring checks are regex-based; several live checks assert only non-null; conditional checks print no SKIP; no outer exception guard |
-| UI text quality | All commands and views render | Mojibake strings in `AppViewModels.cs` (`Connectingâ€¦`, `âœ“`, `â€¢`, `Â·`) |
+| UI text quality | All commands and views render | Mojibake strings in `AppViewModels.cs` (`ConnectingÃ¢â‚¬Â¦`, `Ã¢Å“â€œ`, `Ã¢â‚¬Â¢`, `Ã‚Â·`) |
 
 ---
 
@@ -213,30 +228,30 @@ separately.
 
 Features not yet implemented. Required development work is listed per item.
 
-- ~~Dedicated internal video/audio player~~ — **Implemented**, see section G.
-- ~~Unified playback architecture~~ — **Implemented** (`PlaybackSource`,
+- ~~Dedicated internal video/audio player~~ â€” **Implemented**, see section G.
+- ~~Unified playback architecture~~ â€” **Implemented** (`PlaybackSource`,
   `MediaSourceResolver`, `PlaybackSessionManager`, `IPlaybackEngine`, router and
   facade); remaining refinement: split subtitle/audio-track management into
   dedicated manager classes if track handling grows further.
-- **Fullscreen audio-visual polish** — GUI clicking of player controls,
+- **Fullscreen audio-visual polish** â€” GUI clicking of player controls,
   aspect-ratio presets and true hardware-decoding selection were not manually
   exercised; controls are implemented and covered by the live engine test.
-- **Real Premiere status** — requires an official API that exposes a verified
+- **Real Premiere status** â€” requires an official API that exposes a verified
   subscription record; none exists in the current snapshot.
-- **Editable server network/transcoding/database configuration** — blocked by
+- **Editable server network/transcoding/database configuration** â€” blocked by
   the read-only official snapshot; requires either new API support or an
   explicitly documented raw endpoint.
 - **Live application of appearance changes** and persistence of grid/list view.
-- **Full subtitle styling applied to external players** — preferences exist but
+- **Full subtitle styling applied to external players** â€” preferences exist but
   are not consumed.
 - **Real focus-search shortcut** and global play/pause action.
 - **Background REST reconnection/re-validation**, WebSocket heartbeat/backoff,
   full teardown on dispose.
 - **Automated mutation tests** for server administration and a real successful
   external-player launch test.
-- **Test harness cleanup** — replace the two unconditional assertions,
+- **Test harness cleanup** â€” replace the two unconditional assertions,
   strengthen weak live checks, add SKIP lines and an outer exception guard.
-- **Secret hygiene** — move VLC HTTP password into the DPAPI store and widen
+- **Secret hygiene** â€” move VLC HTTP password into the DPAPI store and widen
   redaction; atomic/locked settings writes.
 - **Future ideas** (not committed work): simultaneous
   multi-server sessions, offline caching, notification center/tray, UI
@@ -247,11 +262,11 @@ Features not yet implemented. Required development work is listed per item.
 
 ## D. Blocked / Failed
 
-### D.1 External video playback cannot be verified on this machine — ⚠️ BLOCKED
+### D.1 External video playback cannot be verified on this machine â€” âš ï¸ BLOCKED
 
 - Exact error from `artifacts/debug/logs/launcher.log`:
   `System.InvalidOperationException: Could not launch MPC-HC: The player
-  executable was not found.` → inner
+  executable was not found.` â†’ inner
   `System.IO.FileNotFoundException: The player executable was not found.`
   (`ProcessPlayerBase.Launch`, `MpcHcAdapter.PlayAsync`,
   `PlaybackManager.StartCoreAsync`). Observed twice for items "The Uprising"
@@ -260,23 +275,23 @@ Features not yet implemented. Required development work is listed per item.
   be installed or pointed at a real executable. This is an environment
   dependency, not a code defect.
 - Consequence for external playback only: no successful external launch observed.
-  Normal video/audio playback is no longer blocked — it now runs in the
+  Normal video/audio playback is no longer blocked â€” it now runs in the
   internal LibVLC engine, verified in section G.6.
 
-### D.2 Emby Premiere information — ⚠️ BLOCKED BY API
+### D.2 Emby Premiere information â€” âš ï¸ BLOCKED BY API
 
 - No verified subscription record is exposed by the official client snapshot.
   The UI intentionally reports:
   `"The Emby API used by this client does not expose a verified Emby Premiere
   subscription record. Nothing is assumed here."`
 
-### D.3 Server network/transcoding/database editing — ⚠️ BLOCKED BY CLIENT SNAPSHOT
+### D.3 Server network/transcoding/database editing â€” âš ï¸ BLOCKED BY CLIENT SNAPSHOT
 
 - The vendored official client exposes these as read-only; the UI states this
   explicitly. Mutation requires upstream API support or a documented raw
   endpoint.
 
-### D.4 Optional test groups not performed — ⚠️ GATED
+### D.4 Optional test groups not performed â€” âš ï¸ GATED
 
 - Authenticated server checks were skipped:
   `SKIP authenticated server tests (set EMBY_TEST_API_KEY or
@@ -284,13 +299,13 @@ Features not yet implemented. Required development work is listed per item.
 - Playback reporting was skipped: `EMBY_TEST_PLAYBACK` was not set.
 - These are credential/configuration gates, not code failures.
 
-### D.5 Server administration mutation tests — ⚠️ NOT PERFORMED
+### D.5 Server administration mutation tests â€” âš ï¸ NOT PERFORMED
 
 - No automated create/delete user, add/remove library, start/stop task or
   save-server-name test was run. These require a disposable writable server or
   an elevated test account; only read-only live checks were executed.
 
-### D.6 Historical startup failures — ℹ️ RESOLVED / NOT CURRENT
+### D.6 Historical startup failures â€” â„¹ï¸ RESOLVED / NOT CURRENT
 
 - `artifacts/debug/logs/build.log` records two old failures: exit code `-1`
   and `-532462766` (19-Dec-26) plus one failed build caused by a temporary
@@ -305,14 +320,14 @@ Features not yet implemented. Required development work is listed per item.
 
 | Command | Result |
 | --- | --- |
-| `dotnet build EmbyExternalLauncher.slnx -c Debug` | ✅ Build succeeded, 0 warnings, 0 errors (2026-12-20) |
+| `dotnet build EmbyExternalLauncher.slnx -c Debug` | âœ… Build succeeded, 0 warnings, 0 errors (2026-12-20) |
 
 ### E.2 Test runs
 
 | Configuration | Result |
 | --- | --- |
-| `dotnet run --project tests\EmbyLauncher.Tests\EmbyLauncher.Tests.csproj -c Debug` | ✅ `RESULT: 104 passed, 0 failed` |
-| Same with `EMBY_TEST_SAVED_PROFILE=1` | ✅ `RESULT: 119 passed, 0 failed`; `SKIP authenticated server tests ...` |
+| `dotnet run --project tests\EmbyLauncher.Tests\EmbyLauncher.Tests.csproj -c Debug` | âœ… `RESULT: 104 passed, 0 failed` |
+| Same with `EMBY_TEST_SAVED_PROFILE=1` | âœ… `RESULT: 119 passed, 0 failed`; `SKIP authenticated server tests ...` |
 
 ### E.3 Tests passed (highlights)
 
@@ -343,7 +358,7 @@ Features not yet implemented. Required development work is listed per item.
 
 ### E.6 Known runtime errors / caveats
 
-- MPC-HC executable not found (D.1) — real runtime error.
+- MPC-HC executable not found (D.1) â€” real runtime error.
 - Two always-`true` test assertions mean artwork/playback checks do not prove
   success; see B (Test fidelity).
 - Stub-server checks prove protocol handling only, not live-server compatibility.
@@ -383,8 +398,8 @@ Concise audit of the current source before changes:
    empty sections are cleared on reload; there is no retry action and failures
    are not distinguished from genuine empty results in the UI.
 
-Fix order: stability/duplicate work → performance/virtualization → internal
-video → internal audio → playback synchronization → UI polish.
+Fix order: stability/duplicate work â†’ performance/virtualization â†’ internal
+video â†’ internal audio â†’ playback synchronization â†’ UI polish.
 
 ---
 
@@ -393,48 +408,48 @@ video → internal audio → playback synchronization → UI polish.
 Implemented after the initial audit in section F. Priority order was stability,
 performance, internal video, internal audio, Emby synchronization, then UI.
 
-### G.1 Unified playback architecture — ✅ Implemented
+### G.1 Unified playback architecture â€” âœ… Implemented
 
-- `src/EmbyLauncher.Core/Services/PlaybackModels.cs` — engine-agnostic
+- `src/EmbyLauncher.Core/Services/PlaybackModels.cs` â€” engine-agnostic
   `PlaybackSource`, track/status/session event types and `IPlaybackEngine`.
-- `MediaSourceResolver.cs` — resolves real Emby `MediaSources` into direct
+- `MediaSourceResolver.cs` â€” resolves real Emby `MediaSources` into direct
   stream or transcode URLs, using server-provided `DirectStreamUrl`/
   `TranscodingUrl` and the documented URL builders; exposes verified audio,
   subtitle and video track metadata; never assumes server filesystem paths.
-- `PlaybackSessionManager.cs` — single owner of the Emby lifecycle
+- `PlaybackSessionManager.cs` â€” single owner of the Emby lifecycle
   (start, throttled progress, pause/resume, volume, stop/completion). Reports
   are serialized through a semaphore and a stop is emitted at most once.
-- `PlaybackManager.cs` — facade that selects the internal engine or a legacy
+- `PlaybackManager.cs` â€” facade that selects the internal engine or a legacy
   external adapter; routes WebSocket `Play`/`Playstate`/`GeneralCommand` with
   start position, media source, audio and subtitle indices; honors
   `RememberPosition` consistently and fixes natural-exit stop reporting.
-- `App/Services/Internal/LibVlcEngine.cs` — in-app engine using LibVLCSharp +
+- `App/Services/Internal/LibVlcEngine.cs` â€” in-app engine using LibVLCSharp +
   native LibVLC; throttles TimeChanged (2 s) for Emby while exposing an
   unthrottled UI status stream; handles seek, volume, mute, track selection,
   fullscreen-capable host and proper disposal.
-- `PlaybackEngineRouter.cs` + `AppPlaybackFacade.cs` — one active engine at a
+- `PlaybackEngineRouter.cs` + `AppPlaybackFacade.cs` â€” one active engine at a
   time; the facade rebinds to the per-profile `PlaybackManager` created on
   connect, so engine registration survives reconnects.
 - New dependencies: `LibVLCSharp 3.10.2`, `LibVLCSharp.WPF 3.10.2`,
   `VideoLAN.LibVLC.Windows 3.0.24` (App project only, Debug and Release).
 
-### G.2 Dedicated video player — ✅ Implemented
+### G.2 Dedicated video player â€” âœ… Implemented
 
-- `Views/VideoPlayerView.xaml(.cs)` — cinematic surface, auto-hiding controls,
+- `Views/VideoPlayerView.xaml(.cs)` â€” cinematic surface, auto-hiding controls,
   seek bar, current/total time, play/pause, stop, volume/mute, audio and
   subtitle selectors, fullscreen, back, playback information and error state.
-- Keyboard: Space, ←/→, ↑/↓, F, M, Escape; text inputs are excluded.
+- Keyboard: Space, â†/â†’, â†‘/â†“, F, M, Escape; text inputs are excluded.
 - `VideoPlayerViewModel` uses real stream/track data from `PlaybackSource`.
 
-### G.3 Dedicated audio player — ✅ Implemented
+### G.3 Dedicated audio player â€” âœ… Implemented
 
-- `Views/AudioPlayerView.xaml(.cs)` — album artwork, track/artist/album,
+- `Views/AudioPlayerView.xaml(.cs)` â€” album artwork, track/artist/album,
   transport, seek, volume, queue, shuffle, repeat; `MiniPlayerView` remains
   visible while navigating and audio continues across pages.
-- `AudioPlayerViewModel` — queue, next/previous, shuffle/repeat cycling,
+- `AudioPlayerViewModel` â€” queue, next/previous, shuffle/repeat cycling,
   independent artwork loading; settings persist shuffle/repeat/volume/mini-player.
 
-### G.4 Performance and stability — ✅ Implemented
+### G.4 Performance and stability â€” âœ… Implemented
 
 - Dashboard: TTL cache + in-flight dedupe, `Task.WhenAll` parallel queries,
   no duplicate load on connect; virtualizing ListBoxes with recycling;
@@ -444,25 +459,25 @@ performance, internal video, internal audio, Emby synchronization, then UI.
   clients, IPC pipes and event subscriptions; duplicate Emby stop reports
   eliminated; 401 from WebSocket `AccessDenied` is observed by the facade.
 
-### G.5 Homepage and library — ✅ Implemented
+### G.5 Homepage and library â€” âœ… Implemented
 
 - Cinematic featured hero from real resume/recently-added data with backdrop,
   title, year/rating, Play and Details.
-- Library "♫ Play all" sends the folder's real audio tracks to the music player.
+- Library "â™« Play all" sends the folder's real audio tracks to the music player.
 - Settings center gained internal-player, listening and performance controls,
   all persisted and applied (`SettingsViewModels.cs`, `SettingsView.xaml`).
 
-### G.6 Verification — ✅ PASS
+### G.6 Verification â€” âœ… PASS
 
 | Check | Result |
 | --- | --- |
-| `dotnet build EmbyExternalLauncher.slnx -c Debug` | ✅ 0 warnings, 0 errors |
-| Existing suite with `EMBY_TEST_SAVED_PROFILE=1` | ✅ 119 passed, 0 failed |
-| Full suite with `EMBY_TEST_INTERNAL_PLAYBACK=1` | ✅ 125 passed, 0 failed |
-| Internal engine opens a live Emby stream | ✅ PASS |
-| Internal engine advances playback position | ✅ PASS (`Player.Time > 0`) |
-| Emby session start/progress/stop without conflict | ✅ PASS |
-| Debug EXE launched via publish/`Start Emby Client DEV.bat` workflow | ✅ startup clean; engines ready; router registered on connect |
+| `dotnet build EmbyExternalLauncher.slnx -c Debug` | âœ… 0 warnings, 0 errors |
+| Existing suite with `EMBY_TEST_SAVED_PROFILE=1` | âœ… 119 passed, 0 failed |
+| Full suite with `EMBY_TEST_INTERNAL_PLAYBACK=1` | âœ… 125 passed, 0 failed |
+| Internal engine opens a live Emby stream | âœ… PASS |
+| Internal engine advances playback position | âœ… PASS (`Player.Time > 0`) |
+| Emby session start/progress/stop without conflict | âœ… PASS |
+| Debug EXE launched via publish/`Start Emby Client DEV.bat` workflow | âœ… startup clean; engines ready; router registered on connect |
 | Runtime errors in current session | None observed |
 
 Gated/not performed: authenticated test block (`EMBY_TEST_API_KEY` or user +
@@ -473,7 +488,7 @@ invalid XAML enum value; all view smoke tests pass again.
 
 ---
 
-## H. Documentation research — Emby Theater reverse engineering (2026-12-20) — ✅ Research complete (docs only)
+## H. Documentation research â€” Emby Theater reverse engineering (2026-12-20) â€” âœ… Research complete (docs only)
 
 Stage 1 research task: documentation-first reverse engineering of Emby Theater Windows and its
 companion Electron project, with a migration blueprint for Emby External Launcher.
@@ -482,20 +497,20 @@ companion Electron project, with a migration blueprint for Emby External Launche
 ### Deliverables
 
 - Documentation root: `D:\Project\EMBY External Launcher\EMBY Theater APP REA Invastigation Docs\`
-  - top-level research documents `00`–`10` (architecture, stack, navigation, design, API,
+  - top-level research documents `00`â€“`10` (architecture, stack, navigation, design, API,
     authentication, playback, performance, feature inventory, migration strategy)
-  - `Pages/` — Startup, Home, Libraries, Media-Details, Search, Playback, Settings, Connections,
+  - `Pages/` â€” Startup, Home, Libraries, Media-Details, Search, Playback, Settings, Connections,
     Other, Live-TV, Server-Administration (every page document contains an Implementation
     Blueprint for Emby External Launcher)
-  - `Backend/` — endpoint inventory, data models, auth flow, library flow, metadata/artwork,
+  - `Backend/` â€” endpoint inventory, data models, auth flow, library flow, metadata/artwork,
     playback flow, WebSocket/events, caching/storage
-  - `UI-Reference/` — page/component inventories, design tokens, genuine screenshot
+  - `UI-Reference/` â€” page/component inventories, design tokens, genuine screenshot
     (`Screenshots/startup-welcome.png`)
-  - `Migration/` — feature comparison, existing-app audit, roadmap, dependency mapping,
+  - `Migration/` â€” feature comparison, existing-app audit, roadmap, dependency mapping,
     acceptance tests
 - Reference clones (isolated from `src/`): `EMBY Theater GIT Clonned/emby-theater-windows`
   (`6087ca4`), `emby-theater-electron` (`db0f4c8`, tag `3.0.21`), `Emby.ApiClients`
-  (`f8499bd`, client `4.10.2.0` — same commit as vendored `src/Emby.ApiClient`).
+  (`f8499bd`, client `4.10.2.0` â€” same commit as vendored `src/Emby.ApiClient`).
 - Read-only evidence saved under `EMBY Theater GIT Clonned/live-evidence/`: fetched Emby web
   client files from `http://localhost:8096/web/` (4.10.3.0) and `https://tv.emby.media/`
   (26.0.58), plus runtime launch notes/logs.
@@ -556,27 +571,27 @@ read-only; no reference assets were copied.
 
 ### I.1 Root causes found in the existing implementation
 
-1. **No Emby Connect at all** — `ConnectServiceApi` existed in the vendored client but
+1. **No Emby Connect at all** â€” `ConnectServiceApi` existed in the vendored client but
    the cloud sign-in (`connect.emby.media/service/user/authenticate`), linked server list
    (`service/servers?userId=`) and server token exchange (`GET /Connect/Exchange`) were
    not implemented.
-2. **No LAN discovery** — no UDP 7359 `"who is EmbyServer?"` probe existed.
-3. **Credentials could be sent to an unverified endpoint** — password login posted
+2. **No LAN discovery** â€” no UDP 7359 `"who is EmbyServer?"` probe existed.
+3. **Credentials could be sent to an unverified endpoint** â€” password login posted
    directly to whatever URL was entered; only an explicit "Verify" click probed
    `System/Info/Public`. A non-Emby HTTP server returning 200 could be reported as
    reachable.
-4. **Address composition bug** — typing `192.168.0.104:8096` into the Host field while
+4. **Address composition bug** â€” typing `192.168.0.104:8096` into the Host field while
    the Port field held `8096` produced `http://192.168.0.104:8096:8096`; the full-URL
    path ignored the documented `:443`/`:8920` HTTPS default.
-5. **Error classification gaps** — TLS/certificate failures, DNS failures, refused
+5. **Error classification gaps** â€” TLS/certificate failures, DNS failures, refused
    connections and "reachable but not Emby" collapsed into generic network/connection
    errors; 403 was mapped to generic `ConnectionError`.
-6. **Password verification bug** — `ConnectionManager.VerifyAsync` for
+6. **Password verification bug** â€” `ConnectionManager.VerifyAsync` for
    `AuthMethod.UserPassword` called the access-token verifier once a `UserId` existed,
    treating the password as a token.
 7. **Duplicate-connection shortcut ignored the supplied secret** (returned success for
    any secret on an already-connected profile).
-8. **Failed auth attempts raised session-expired** — the API `Unauthorized` event was
+8. **Failed auth attempts raised session-expired** â€” the API `Unauthorized` event was
    subscribed before login, so a wrong token/password triggered `SessionExpired`.
 9. **`WebSocketManager.AccessDenied` was not wired** to the connection state.
 10. **Homepage hardcoded five local sections** although the local Emby Server 4.10.3.0
@@ -594,9 +609,9 @@ read-only; no reference assets were copied.
   `X-Connect-UserToken`; maps `{Id, SystemId, Name, AccessKey, Url, LocalAddress}`.
   Tokens/passwords never logged. 400 on sign-in is reported as invalid credentials.
 - **Direct server exchange** (`EmbyApiClient.AuthenticateConnectExchangeAsync`):
-  anonymous preflight → generated `ConnectServiceApi.GetConnectExchange` with a
+  anonymous preflight â†’ generated `ConnectServiceApi.GetConnectExchange` with a
   client-supplied authenticator sending `X-Emby-Token` + Emby authorization/client/
-  device headers → `LocalUserId` + local `AccessToken` → official
+  device headers â†’ `LocalUserId` + local `AccessToken` â†’ official
   `EmbyKnownTokenAuthenticator` for all further traffic. `ServerNotLinked` is reported
   distinctly for rejected/expired exchange keys. Media/library traffic never uses Emby
   Connect.
@@ -608,7 +623,7 @@ read-only; no reference assets were copied.
   `NotEmbyServer`, `TlsError`, `NotAuthorized`.
 - **Address handling** (`Services/ServerAddress.cs`): `Normalize`, `TryValidate`,
   `TryBuildUrl`; accepts bare host, `host:port`, complete URL, bracketed IPv6,
-  `:443`/`:8920` ⇒ https, rejects whitespace, embedded credentials, query/fragment,
+  `:443`/`:8920` â‡’ https, rejects whitespace, embedded credentials, query/fragment,
   out-of-range ports; UI host+port composition fixed.
 - **LAN discovery** (`Services/ServerDiscoveryService.cs`): UDP4 broadcast probe
   `"who is EmbyServer?"` to 255.255.255.255 + per-interface broadcasts on 7359,
@@ -622,9 +637,9 @@ read-only; no reference assets were copied.
   `LoadSavedConnectAccountAsync`, `ProbeConnectServersAsync`, `DiscoverServersAsync`;
   Connect profile restore re-exchanges an expired local token via stored Connect
   credentials; duplicate-connect shortcut now validates the supplied secret;
-  `WebSocket.AccessDenied` → `OnApiUnauthorized` (only for an established session);
-  UI-thread marshaling for `StateChanged`; real stage messages (`Connecting…`,
-  `Server identified…`, `Authenticating…`, `Loading user information…`).
+  `WebSocket.AccessDenied` â†’ `OnApiUnauthorized` (only for an established session);
+  UI-thread marshaling for `StateChanged`; real stage messages (`Connectingâ€¦`,
+  `Server identifiedâ€¦`, `Authenticatingâ€¦`, `Loading user informationâ€¦`).
 - **Credential store** (`Models/Settings.cs`, `SettingsManager.cs`): DPAPI bundle
   extended with `ConnectAccessToken`, `ConnectUserId`, `ConnectExchangeToken`,
   `ConnectServerId`, `ConnectUserName`; global Connect session stored under a reserved
@@ -640,7 +655,7 @@ read-only; no reference assets were copied.
 - **Homepage** (`CatalogViewModels.cs`, `EmbyApiClient.cs`): uses
   `GetHomeSectionsAsync` (`GetUsersByUseridHomesections`) +
   `GetHomeSectionItemsAsync` (`GetUsersByUseridSectionsBySectionidItems`) on Emby
-  Server ≥ 4.10.0.4, with per-section parallel fetch and legacy five-section fallback;
+  Server â‰¥ 4.10.0.4, with per-section parallel fetch and legacy five-section fallback;
   added `GetNextUpAsync` (`GetShowsNextup`) and
   `GetLatestItemsViaLatestAsync` (`GetUsersByUseridItemsLatest`); `GetLatestItemsAsync`
   now uses the documented `/Items/Latest` endpoint.
@@ -663,15 +678,15 @@ returns 400 (not 401) so the stub does not simulate a revoked session.
 
 | Check | Result |
 | --- | --- |
-| `dotnet build EmbyExternalLauncher.slnx -c Debug` | ✅ 0 warnings, 0 errors |
-| Default test run | ✅ 148 passed, 0 failed |
-| `EMBY_TEST_SAVED_PROFILE=1` | ✅ 166 passed, 0 failed |
-| `EMBY_TEST_SAVED_PROFILE=1 EMBY_TEST_LIVE_CONNECT=1` | ✅ 167 passed, 0 failed |
-| Live local Emby Server 4.10.3.0 (saved profile, read-only) | ✅ auth, views, items, metadata, resume, latest, favorites, search, home sections (`My Media [userviews]`, `Continue Watching [resume]`, `Continue Listening [resumeaudio]`, `On Now [onnow]`, `Latest Movies [latestmedia]`), section items, Next Up |
-| Live Emby Connect endpoint (invalid credential probe) | ✅ reachable, invalid credentials classified `InvalidCredential` |
-| Live local server `GET /Connect/Exchange` route probe (bogus key) | ✅ HTTP 401 (route exists, auth required) |
-| Debug publish + `Start Emby Client DEV.bat` | ✅ `artifacts\debug\EmbyLauncher.App.exe` rebuilt & launched; log: window shown → `Test OK: DESKTOP-HC6OTTK 4.10.3.0` → connected → `Home: Loaded 5 server home section(s)` → exit code 0 |
-| Real Emby Connect account sign-in end-to-end | ⚠️ NOT PERFORMED — no real account credentials in this environment |
+| `dotnet build EmbyExternalLauncher.slnx -c Debug` | âœ… 0 warnings, 0 errors |
+| Default test run | âœ… 148 passed, 0 failed |
+| `EMBY_TEST_SAVED_PROFILE=1` | âœ… 166 passed, 0 failed |
+| `EMBY_TEST_SAVED_PROFILE=1 EMBY_TEST_LIVE_CONNECT=1` | âœ… 167 passed, 0 failed |
+| Live local Emby Server 4.10.3.0 (saved profile, read-only) | âœ… auth, views, items, metadata, resume, latest, favorites, search, home sections (`My Media [userviews]`, `Continue Watching [resume]`, `Continue Listening [resumeaudio]`, `On Now [onnow]`, `Latest Movies [latestmedia]`), section items, Next Up |
+| Live Emby Connect endpoint (invalid credential probe) | âœ… reachable, invalid credentials classified `InvalidCredential` |
+| Live local server `GET /Connect/Exchange` route probe (bogus key) | âœ… HTTP 401 (route exists, auth required) |
+| Debug publish + `Start Emby Client DEV.bat` | âœ… `artifacts\debug\EmbyLauncher.App.exe` rebuilt & launched; log: window shown â†’ `Test OK: DESKTOP-HC6OTTK 4.10.3.0` â†’ connected â†’ `Home: Loaded 5 server home section(s)` â†’ exit code 0 |
+| Real Emby Connect account sign-in end-to-end | âš ï¸ NOT PERFORMED â€” no real account credentials in this environment |
 
 Observed environment note: right after a fresh publish, the first LibVLC engine creation
 took ~15 s in this environment (likely native DLL scanning); warm starts create both
@@ -691,16 +706,65 @@ engines in <1 s. Startup still completed and connected normally.
 
 ---
 
-## J. Customizable remote key bindings, Windows mouse input & Android full-screen touchpad (2026-12-21) - ✅ IMPLEMENTED / CODE-LEVEL VERIFIED
+## J. Customizable remote key bindings, Windows mouse input & Android full-screen touchpad (2026-12-21) - âœ… IMPLEMENTED / CODE-LEVEL VERIFIED
 
 - **Fixed mappings replaced:** fixed `RemoteCommands`/source shortcut strings were removed as runtime behavior; `RemoteCommands` now holds stable logical action IDs, labels, categories, default gestures and uppercase aliases (`NEXT_CHAPTER` etc). Default chapter bindings are `Ctrl+PageUp` / `Ctrl+PageDown` (unique; previous collision with scroll `PageUp`/`PageDown` fixed).
-- **Key bindings:** `RemoteKeyBindingStore` persists `RemoteSettings.KeyBindings` (canonical gesture or empty = unbound), broadcasts catalog updates to connected Android clients via `{"type":"bindings"}`; parser/formatter/chord compiler supports Ctrl/Alt/Shift/Win and single keys (letters, digits, F1–F24, navigation/editing, OEM/media).
-- **Settings editor:** Settings → Remote Controls (`app-remote-controls`) with Navigation/Playback/Chapters/Audio/Audio Tracks/Subtitles/Display groups; Record Key capture via Window `PreviewKeyDown`, modifier-only rejected, conflict warning dialog with Replace/Cancel, Clear, Reset, Restore Defaults, Save Changes, Cancel Changes, persistence across restarts.
+- **Key bindings:** `RemoteKeyBindingStore` persists `RemoteSettings.KeyBindings` (canonical gesture or empty = unbound), broadcasts catalog updates to connected Android clients via `{"type":"bindings"}`; parser/formatter/chord compiler supports Ctrl/Alt/Shift/Win and single keys (letters, digits, F1â€“F24, navigation/editing, OEM/media).
+- **Settings editor:** Settings â†’ Remote Controls (`app-remote-controls`) with Navigation/Playback/Chapters/Audio/Audio Tracks/Subtitles/Display groups; Record Key capture via Window `PreviewKeyDown`, modifier-only rejected, conflict warning dialog with Replace/Cancel, Clear, Reset, Restore Defaults, Save Changes, Cancel Changes, persistence across restarts.
 - **Windows input:** `WindowsInputInjector` uses `user32.dll SendInput` for atomic key chords and relative mouse movement, left/right/middle click, double click, button down/up, wheel; tracks held mouse buttons and releases on disconnect/server stop/ReleaseAllInputs. `RemoteCommandRouter` uses configured key injection for foreground apps and preserves direct launcher playback when launcher is the active media foreground window.
-- **Protocol:** logical `type:"command"` unchanged; separate `type:"mouse"` with validated actions `move`, `leftClick`, `rightClick`, `doubleClick`, `middleClick`, `leftDown`, `leftUp`, `rightDown`, `rightUp`, `wheel`, optional request `id` → `mouseResult`; separate touchpad rate bucket; validation of action names, integer deltas/ranges; release held inputs on socket close/stop.
-- **Android touchpad:** header Mouse button opens full-screen fixed overlay (`touchpadOverlay`) covering the whole screen; pointer events send relative moves batched with `requestAnimationFrame`, tap → leftClick, double tap → doubleClick, 460 ms hold → leftDown drag with leftUp on release, dedicated right-click control, two-finger vertical drag → wheel, Exit/Android back/visibility/disconnect cleanup; added Prev/Next Chapter buttons; handles live bindings updates; no APK rebuild needed for binding changes.
-- **Verification:** `dotnet build` 0 warnings/0 errors; default tests `242 passed, 0 failed` (key parsing/chords, INPUT layout 40 bytes x64, defaults/aliases, store/catalog/broadcast, server key injection + unbound NO_BINDING, mouse protocol validation/actions, disconnect release, settings record/conflict/save/cancel/persistence, Android/UI structure checks, WPF smoke); Android `node --check` + 35 element IDs check passed; `gradle assembleDebug` successful → `android/app/build/outputs/apk/debug/app-debug.apk` copied to `artifacts/apk/EmbyRemote-debug.apk`; Windows Debug publish → `artifacts/debug/EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` points to that Debug exe.
+- **Protocol:** logical `type:"command"` unchanged; separate `type:"mouse"` with validated actions `move`, `leftClick`, `rightClick`, `doubleClick`, `middleClick`, `leftDown`, `leftUp`, `rightDown`, `rightUp`, `wheel`, optional request `id` â†’ `mouseResult`; separate touchpad rate bucket; validation of action names, integer deltas/ranges; release held inputs on socket close/stop.
+- **Android touchpad:** header Mouse button opens full-screen fixed overlay (`touchpadOverlay`) covering the whole screen; pointer events send relative moves batched with `requestAnimationFrame`, tap â†’ leftClick, double tap â†’ doubleClick, 460 ms hold â†’ leftDown drag with leftUp on release, dedicated right-click control, two-finger vertical drag â†’ wheel, Exit/Android back/visibility/disconnect cleanup; added Prev/Next Chapter buttons; handles live bindings updates; no APK rebuild needed for binding changes.
+- **Verification:** `dotnet build` 0 warnings/0 errors; default tests `242 passed, 0 failed` (key parsing/chords, INPUT layout 40 bytes x64, defaults/aliases, store/catalog/broadcast, server key injection + unbound NO_BINDING, mouse protocol validation/actions, disconnect release, settings record/conflict/save/cancel/persistence, Android/UI structure checks, WPF smoke); Android `node --check` + 35 element IDs check passed; `gradle assembleDebug` successful â†’ `android/app/build/outputs/apk/debug/app-debug.apk` copied to `artifacts/apk/EmbyRemote-debug.apk`; Windows Debug publish â†’ `artifacts/debug/EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` points to that Debug exe.
 - **Unverified:** live native SendInput into real text editor/browser/media apps and physical Android touchscreen gestures were not exercised because the task instructed not to launch the app for testing and no Android device/emulator image is available. Physical Win-key recording may be intercepted by Windows; parser/injector support Win. Direct launcher foreground playback still routes to launcher playback controller; key injection applies to other foreground apps.
+
+---
+
+## K. External video player support with next/previous content swapping (2026-12-21) â€” âœ… IMPLEMENTED / STUB-VERIFIED
+
+- **Routing fix:** `PlaybackManager.StartWithOptionsAsync` now selects the external adapter when `PlaybackSettings.UseInternalVideoPlayer` is false (audio still uses the internal engine). Previously the registered internal router always won, so external video playback could not start. `MainViewModel.PlayVideoAsync` forwards the caller's queue to the external path.
+- **Adapter content swap:** `IPlayerAdapter`/`PlayerModels.cs` adds `ReplaceAsync` and `SetMutedAsync`. `ProcessPlayerBase` suppresses stale exit events during intentional replacement, waits briefly then terminates a stubborn old process, and relaunches; `VlcAdapter` swaps in place via `pl_empty` + `in_play` HTTP commands (with best-effort seek for resume); `MpvAdapter` swaps in place via JSON IPC `loadfile <media> replace`; `MpcHcAdapter` and `CustomPlayerAdapter` use close + relaunch. `PlaybackManager` keeps the existing external adapter and calls `ReplaceAsync` for same-kind swaps instead of tearing down the session/player first.
+- **Next/previous queue & series:** `PlaybackManager` stores the external queue (passed from Home/Library/Search/context menu), resolves series episodes for Episode items through `GetSeriesEpisodesAsync` and `PlaybackQueueNavigator`, exposes `IsExternalPlayback`, `ExternalQueue`, `CanGoAdjacentAsync(delta)` and `GoAdjacentAsync(delta)`. Swaps report Stop for the previous item and Start for the new item through `PlaybackSessionManager`; list tiles without media-source metadata are enriched via `GetItemWithFieldsAsync` before resolution.
+- **Playback controls for the active external adapter:** `IsPlaying`, `SeekAsync`, `SetPausedAsync`, `SetVolumeAsync`, `SetVolumeLiveAsync` prefer `_externalPlayer` when it is the active session (previously the always-registered internal router shadowed it). Explicit mute state keeps VLC/mpv/MPC-HC adapters in sync.
+- **Remote control:** `EmbyRemotePlaybackController` handles `play.toggle`/`play.stop`/`play.previous`/`play.next` through `PlaybackManager` for external video sessions and returns `UNSUPPORTED` for internal-only chapter/audio/subtitle/fullscreen actions. `RemoteCommandRouter` routes transport command IDs directly to the managed external session even when the external player window is foreground, instead of injecting raw keys.
+- **UI hints:** Settings â†’ Playback and Players page explain that unchecking the internal video player launches the external player and Emby Remote Next/Previous swaps content there.
+- **Verification:** `dotnet build EmbyExternalLauncher.slnx -c Debug` 0 warnings/0 errors; default test host `RESULT: 251 passed, 0 failed` (9 new checks in `tests/EmbyLauncher.Tests/Program.cs`: external routing with internal engine registered, queue neighbours, Next swap, end-of-queue rejection, Previous swap, external player received b.mkv â†’ c.mkv â†’ b.mkv, per-item session start/stop reports, stop clears queue). External test used `cmd.exe` as a custom launch-only player against the local Emby protocol stub.
+- **Unverified:** live runtime with real VLC HTTP, mpv IPC, or MPC-HC web interface (none installed on the test machine); live Android remote presses against an external player; series-episode next/previous against a live multi-episode library (queue path verified with stub/custom player; series lookup reuses the same API as the verified internal player).
+
+---
+
+## L. Media Remote library browsing, PotPlayer integration, Picture-in-Picture with pin modes & Glassomorphism (2026-12-21) â€” âœ… IMPLEMENTED / CODE-LEVEL VERIFIED
+
+### Android "Select from Library" and secure Emby session
+- **Files:** `android/app/src/main/assets/www/library.js` (new shared module), `index.html`, `app.js`, `styles.css`, `android/app/src/main/java/com/mediaremote/app/MainActivity.kt`, new `EmbySessionStore.kt`.
+- **Entry/UI:** `Select from Library` glass entry card in the remote interface opens a dedicated library view separate from the keyboard/touchpad remote (`libraryView`, Android back returns to remote). Library-selection page lists real libraries from `GET /Users/{userId}/Views?IncludeExternalContent=false`; chips switch between Movies/TV Shows/Music/other returned libraries; breadcrumb + back navigate folders â†’ seasons â†’ episodes/audio and back to library selection.
+- **Collection/pagination:** `GET /Users/{userId}/Items` uses real Emby query rules mirroring the desktop library (root Moviesâ†’Movie/TVâ†’Series/Musicâ†’MusicArtist recursive; nested Seriesâ†’Season, Seasonâ†’Episode, MusicAlbumâ†’Audio, folders/mixed recursive=false), `Fields` includes `PrimaryImageAspectRatio`, `ImageTags`, `MediaSources`, `BackdropImageTags`; page size 60 with `StartIndex`, append + dedupe on "Load more" and grid scroll near bottom; cancellation generation ignores stale responses when switching libraries.
+- **Artwork grid:** actual Emby posters/thumbnails/backdrops only via real `ImageTags`/`BackdropImageTags`/`ParentBackdropImageTag`; no placeholder artwork (neutral glyph only when server reports no image). Artwork is requested through native authenticated proxy `http://appassets.local/emby-image?...` which adds `X-Emby-Token` server-side and caches bytes in a 24 MB `LruCache` (token never in image URLs/DOM). Titles/meta shown below artwork, not covering it. Aspect ratio uses Emby `PrimaryImageAspectRatio` or type fallback (poster 2:3, episode/video 16:9, music 1:1). Loading / empty / error / expired-session states with retry/sign-in actions.
+- **Sizes/density:** Medium / Large / Extra Large presets (Large & Extra Large primary; default Large persisted in `localStorage` as non-secret preference). `computeGridMetrics(viewportWidth, viewportHeight, size, aspectRatio)` caps grid at max 2 columns and max 2 visible rows (2Ã—2); remaining rows scroll inside the grid; Extra Large on phones expands to 1 column for larger artwork; grid max-height never exceeds the viewport; no horizontal overflow.
+- **Auth/session strengthening:** existing Emby username/password flow is reused. `RemoteAuthService` now returns the real Emby login session (`EmbyServerUrl`, `EmbyAccessToken`) along with the opaque remote token; `/api/auth` and WebSocket `ready` include an `emby {serverUrl, accessToken, userId, userName, serverId}` block (never logged). Android stores that access token only in native `EmbySessionStore` using an Android Keystore AES-256-GCM key + private SharedPreferences; JS never receives the token for requests (native bridge performs all Emby REST requests and artwork proxy) and only sees non-secret session info. On startup `restore()` reloads the secure session, validates `GET /Users/{userId}`, verifies user/server identity, reuses the session without asking credentials when valid, handles 401 expiration (clears secure token, prompts sign-in), offline/network errors (retains metadata, Retry), server/user mismatch (clears session), and explicit Disconnect/Sign out clears the secure session.
+- **Native bridge:** `MainActivity` adds `saveEmbySession`, `clearEmbySession`, `getEmbySessionInfo`, `embyRequest(method,path,body,callbackId)` (strict same-server path validation, `X-Emby-Token`, 15s/20s timeouts, 4 MB response cap, `window.__onEmbyResponse`), `openExternalUrl` (only official `https://potplayer.tv/` whitelisted) and `shouldInterceptRequest` `/emby-image` proxy (validated item/type/tag/maxWidth, 8 MB image cap, 24 MB LRU). Passwords/access tokens are never logged.
+
+### External player handoff and PotPlayer (default recommended)
+- **PotPlayer:** `PreferredPlayer.PotPlayer`/`PlayerKind.PotPlayer` added; `PlayerSettings.DefaultPlayer` now defaults to PotPlayer and `PlayerFactory.RecommendedPreferredPlayer` = PotPlayer; official URL `https://potplayer.tv/`; detection searches DAUM/PotPlayer install folders (32/64-bit + LocalAppData/Programs) + registry App Paths + PATH, with testable candidate override. `PotPlayerAdapter` launches `PotPlayerMini64.exe "authenticated-url"` (Emby URL includes `api_key` stream auth; `/seek=<seconds>` for resume; `{url}/{path}/{start}` argument template); reuse implemented with PotPlayer's documented `/current` switch (removes `/new`, hands off new media to the existing instance without failing the tracked process; falls back to close/relaunch if handoff cannot start); marks `SupportsInstanceReuse=true`; launch-only controls (no fake pause/seek/volume). `VlcAdapter`/`MpvAdapter` also report reuse via in-place HTTP/IPC; MPC-HC/custom false.
+- **Remote player settings:** new Core `RemotePlayerSettingsService` + `IRemoteLibraryController`/contracts; endpoints `GET/POST /api/player` (auth + rate-limit) and WS `playerSettings`/`setPlayerSettings` (id echoed); returns PotPlayer recommended/download link, installed/detected/configured/available/selected flags, reuse support, notes, enable-block guidance. `Apply` validates paths (`PLAYER_PATH_INVALID`), resolves automatic detection when enabling, rejects enabling missing PotPlayer with `PLAYER_NOT_INSTALLED` explaining to install from `https://potplayer.tv/` before enabling (no partial settings save), persists selection/executable/arguments and maps enabled â†” `Playback.UseInternalVideoPlayer = !enabled`; other players (VLC/mpv/MPC-HC/custom) remain configurable.
+- **Library playback:** App `EmbyRemoteLibraryController` handles `POST /api/play` and WS `playItem` (id echo): loads the full item from the authenticated launcher Emby session (`GetItemWithFieldsAsync`), builds queue neighbours from selected items, and when external player is enabled calls new `PlaybackManager.StartExternalForcedAsync` for both video and audio (bypasses internal audio preference) â†’ resolves authenticated Emby stream URL and launches/reuses the configured external player (PotPlayer default), reports session start/stop/progress, returns playback state or clear errors (`ITEM_NOT_FOUND`, `PLAYER_NOT_INSTALLED`, `PLAYER_ERROR`). When external is disabled, falls back to the launcher's normal in-app video/audio playback. Android's `playLibraryItem` sends itemId + queue ids via WS and updates playback state/toasts; PiP closes and PiP availability is disabled when handoff to an external player occurs.
+- **Windows UI:** `PlayersView.xaml` adds PotPlayer (Recommended) card with enable toggle, path textbox, Detect button, official Download PotPlayer button, detected path and argument hint; `PlayersViewModel` adds `EnableExternalPlayer`, `DetectPotPlayerCommand`, `OpenPotPlayerWebsiteCommand`, `PotPlayerDetectedPath`.
+- **Android External Player sheet:** from header/Player button: enable toggle, player cards (PotPlayer recommended badge + download `potplayer.tv` button via whitelisted bridge/`openExternalUrl`), detection status, manual executable path, Save/Refresh detection; shows clear PotPlayer-must-be-installed warning and server error messages; does not download/redistribute PotPlayer.
+
+### Picture-in-Picture (built-in WPF player) with pin modes
+- **Scope/architecture note:** the built-in player in this codebase is the Windows WPF LibVLC `VideoPlayerView` (Media Remote Android is a remote/control + library UI; external PotPlayer/VLC/mpv run on Windows). PiP is implemented as a native WPF borderless floating window sharing the existing `VideoPlayerViewModel` and LibVLC `MediaPlayer` â€” no Android native PiP/overlay API is used and no new Android in-app video player was added.
+- **Files:** new `Views/PictureInPictureWindow.xaml(.cs)`, `Services/PictureInPictureService.cs`, `Services/PictureInPictureLayout.cs`, `Themes/GlassTheme.xaml` (merged in `App.xaml`), `Views/VideoPlayerView.xaml(.cs)`, `ViewModels/PlayerViewModels.cs`, `App.xaml.cs`, `Models/Settings.cs` (`PipPinMode`, `PictureInPictureSettings.PinMode`).
+- **Behavior:** PiP button in in-app player top glass bar; `IsPictureInPictureAvailable = HasMedia && !Playback.IsExternalPlayback`, so hidden/disabled when external player handoff occurs; service closes any open PiP on external start; main window hides while PiP is active and restores maximized on "â†— Player"/close/Alt+F4; `VideoPlayerView` detaches/re-attaches its VideoView on PiP state changes; PiP window is `WindowStyle=None`, `ResizeMode=NoResize`, `ShowInTaskbar=False`, sized from real `VideoAspectRatio` (from PlaybackSource video track or MediaSource stream) and placed inside `SystemParameters.WorkArea`, updating height preserving aspect ratio when media changes.
+- **Interaction:** drag video/glass area to reposition (`DragMove` after drag threshold), click without drag toggles play/pause; controls mark events handled/observed so dedicated controls never toggle playback; center frosted play/pause circle; bottom glass dock with timeline click/drag seek (`BeginScrub/ScrubTo/CommitScrubAsync`), current/total time, mute toggle + volume slider (`SetVolumePreview/CommitVolumeFractionAsync`), previous/next chapter commands, previous/next video commands, play/pause; chapter title display. All operate the same live engine/session/metadata as the in-app player.
+- **Pin modes:** `PipPinMode.Always` (Topmost always), `Never` (never), `WhilePlaying` (topmost only while `IsPlaying && !IsPaused`; released when paused/stopped). Button cycles modes; mode persisted in `settings.json` (`PictureInPicture.PinMode`, default Always) and re-applied on PiP reopen.
+- **Glassomorphism:** `glassomorphism.md` created as visual preference + change log; `GlassTheme.xaml` adds translucent panel/button/play-circle/slider glass styles; in-app `VideoPlayerView` restyled to floating glass top bar, center play circle and glass bottom dock; PiP window uses matching glass header/play/control dock; Android library UI uses matching glass tokens/backdrop blur. Existing playback tests/XAML assertions preserved.
+
+### Verification (2026-12-21)
+- `dotnet build EmbyExternalLauncher.slnx -c Debug`: **0 warnings, 0 errors**.
+- Default .NET test host: **`279 passed, 0 failed`** â€” includes new PotPlayer detection/args/reuse capability, adapter launch/swap with cmd.exe fake player, forced external audio+video authenticated stream URLs (`api_key=`), missing PotPlayer error, `RemotePlayerSettingsService` recommended/default/download/missing-player validation/manual path/auto-detect/enable-disable persistence/other players, remote auth `emby` payload HTTP+WS, HTTP `/api/player` GET/POST + `/api/play` + WS `playerSettings`/`setPlayerSettings`/`playItem`, PiP pin rules/size/aspect/position/work-area/persistence, PiP/glass XAML/behavior source checks, plus all existing 251-regression checks and WPF view smoke.
+- Android Node test suite `node tests/RemoteLibraryTests/remote_library.test.js`: **`12 passed, 0 failed`** (grid 2Ã—2 cap/aspect/overflow, artwork tags/proxy URLs, aspect ratios, hierarchical query builder, item normalization, session sign-in/secure save/restore/no token exposure, expired/offline/recovery/user-server mismatch, requestJson 401/network, library retrieval/switching/pagination 125 items in 60/60/5 pages, nested Seriesâ†’Seasonâ†’Episode navigation and back paths, empty/error/retry/stale-cancel/expired, external player normalize/enable-block, Android asset/native bridge/secure storage structure). `node --check` library.js/app.js passed; all 70 referenced DOM IDs exist in index.html.
+- Android Gradle `--offline --no-daemon assembleDebug`: **BUILD SUCCESSFUL** (Kotlin native bridge + assets compiled); APK copied to `artifacts/apk/EmbyRemote-debug.apk`.
+- Windows Debug publish refreshed `artifacts\debug\EmbyLauncher.App.exe`.
+- **Unverified / limitations:** visual/UI testing deliberately not performed (user will test visually); real PotPlayer/VLC/mpv/MPC-HC not installed on this machine (launch verified with `cmd.exe` fake using PotPlayer args template; real PotPlayer `/current` handoff and PotPlayer controls remain unverified live); physical Android device/WebView secure Keystore persistence, real Emby server library browsing/artwork over LAN, and APK runtime not exercised (protocol/JS/bridge-level tests and Gradle build only); real LibVLC PiP VideoView detach/reattach and drag/pin visuals not runtime-captured (WPF build/XAML/logic tests only); PotPlayer adapter is launch-only (no pause/seek/volume IPC); Android PiP APIs not used because built-in player is WPF.
 
 ---
 
@@ -714,3 +778,4 @@ tested or blocked:
 3. Record failed/unrun tests and unresolved technical problems honestly.
 4. Keep `Planned Implementation.md` and `Instruction.md` in sync.
 5. Never claim success without verification.
+

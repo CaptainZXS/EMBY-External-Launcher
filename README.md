@@ -106,8 +106,23 @@ single LibVLC engine (`LibVLCSharp` 3.10.2 with `VideoLAN.LibVLC.Windows`
 3.0.24). The video player offers seek, volume/mute, audio/subtitle track
 selection, fullscreen and keyboard controls; the music player offers a queue,
 shuffle/repeat and a compact mini-player that keeps playing while you browse.
-External players (MPC-HC, VLC, mpv, custom) remain available as an opt-in
-setting.
+External players remain available as an opt-in setting: **PotPlayer is the
+default recommended external player** (official download: https://potplayer.tv/),
+with detection, manual executable override, MPC-HC, VLC, mpv and custom players
+still configurable. Uncheck **Use the internal video player** in Settings →
+Playback or enable the external player from Media Remote's External Player
+settings. While an external video session is active, Emby Remote Next/Previous
+swaps the playing item in the queue or series (PotPlayer reuses its existing
+window with `/current`; VLC and mpv switch in place; MPC-HC and custom players
+relaunch).
+
+The built-in in-app player includes a borderless floating **Picture-in-Picture**
+window (drag to reposition, click video to toggle play/pause, timeline seek,
+volume/mute, chapter and previous/next video controls, return to player) with
+three persisted pin modes (Always / Never / While Playing). PiP is available
+only for the built-in player and is hidden/closed when playback is handed off to
+an external player. The in-app player and PiP interface follow the
+Glassomorphism visual direction documented in `glassomorphism.md`.
 
 Playback is split into `MediaSourceResolver` (verified Emby URLs and track
 metadata), `PlaybackSessionManager` (start/progress/stop reporting) and

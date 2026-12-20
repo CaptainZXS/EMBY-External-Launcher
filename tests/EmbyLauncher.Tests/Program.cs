@@ -11,6 +11,7 @@ using System.Windows.Input;
 using EmbyLauncher.App.Services;
 using EmbyLauncher.App.Services.Internal;
 using EmbyLauncher.Core.Models;
+using EmbyLauncher.Core.Players;
 using EmbyLauncher.Core.Remote;
 using EmbyLauncher.Core.Services;
 using Emby.ApiClient.Model;
@@ -59,6 +60,17 @@ static MenuItem? Find(List<object> items, string header) =>
     items.OfType<MenuItem>().FirstOrDefault(m => m.Header?.ToString() == header);
 
 static bool CanCopy(MenuItem? item) => item?.Command?.CanExecute(null) == true;
+
+static bool WaitUntil(Func<bool> condition, int timeoutMs = 4000)
+{
+    var deadline = Environment.TickCount64 + timeoutMs;
+    while (Environment.TickCount64 < deadline)
+    {
+        if (condition()) return true;
+        Thread.Sleep(50);
+    }
+    return condition();
+}
 
 static List<string> Headers(List<object> items) =>
     items.OfType<MenuItem>().Select(m => m.Header?.ToString() ?? string.Empty).ToList();
@@ -1304,6 +1316,320 @@ using (var playbackStub = new StubEmbyServer())
 }
 
 Console.WriteLine();
+Console.WriteLine("== External player playback & next/previous swap (Emby protocol stub) ==");
+using (var extStub = new StubEmbyServer())
+{
+    var extRoot = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "external-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(extRoot);
+    var extLogger = new AppLogger(Path.Combine(extRoot, "logs"));
+    using var extApi = new EmbyApiClient(extStub.Url, "tests-device", extLogger, 8);
+    var extAuth = extApi.AuthenticateApiKeyAsync(StubEmbyServer.ValidApiKey, StubEmbyServer.UserId).GetAwaiter().GetResult();
+    Check("External playback test API authenticates", extAuth.Success, extAuth.Error);
+
+    var mediaA = Path.Combine(extRoot, "a.mkv");
+    var mediaB = Path.Combine(extRoot, "b.mkv");
+    var mediaC = Path.Combine(extRoot, "c.mkv");
+    File.WriteAllText(mediaA, "stub");
+    File.WriteAllText(mediaB, "stub");
+    File.WriteAllText(mediaC, "stub");
+    var playedLog = Path.Combine(extRoot, "played.txt");
+    BaseItemDto ExtMovie(string id, string name, string path) => new()
+    {
+        Id = id,
+        Name = name,
+        Type = "Movie",
+        MediaType = "Video",
+        RunTimeTicks = 60_000_000_000,
+        MediaSources = new List<MediaSourceInfo> { new() { Id = "src-" + id, Path = path, RunTimeTicks = 60_000_000_000 } }
+    };
+    var movieA = ExtMovie("ext-a", "First", mediaA);
+    var movieB = ExtMovie("ext-b", "Second", mediaB);
+    var movieC = ExtMovie("ext-c", "Third", mediaC);
+
+    var extSettings = new SettingsManager(extLogger, Path.Combine(extRoot, "settings"));
+    extSettings.Current.Playback.UseInternalVideoPlayer = false;
+    extSettings.Current.Players.DefaultPlayer = PreferredPlayer.Custom;
+    extSettings.Current.Players.PlaybackMode = PlaybackMode.Auto;
+    extSettings.Current.Players.CustomExecutable = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+    extSettings.Current.Players.CustomArguments = $"/c echo {{path}}>>{playedLog} & ping -n 4 127.0.0.1 >nul";
+    extSettings.Current.ProgressIntervalSeconds = 30;
+    using var extWs = new WebSocketManager(extApi, extLogger, "tests-device");
+    using var extPlayback = new PlaybackManager(extApi, extWs, extLogger, extSettings);
+    var recordingEngine = new RecordingPlaybackEngine();
+    extPlayback.RegisterEngine(recordingEngine);
+
+    var extStarted = extPlayback.StartWithOptionsAsync(movieB, null, null, null, null, false,
+        CancellationToken.None, new[] { movieA, movieB, movieC }).GetAwaiter().GetResult();
+    Check("Videos use the external player when the internal video player is disabled",
+        extStarted && extPlayback.IsExternalPlayback && recordingEngine.PlayCalls == 0 &&
+        extPlayback.CurrentItem?.Id == "ext-b",
+        $"started={extStarted} external={extPlayback.IsExternalPlayback} engineCalls={recordingEngine.PlayCalls}");
+    Check("External playback first item reaches the external player",
+        WaitUntil(() => File.Exists(playedLog) && File.ReadAllLines(playedLog).Length >= 1) &&
+        File.ReadAllLines(playedLog)[0].Contains("b.mkv", StringComparison.OrdinalIgnoreCase),
+        File.Exists(playedLog) ? string.Join(" | ", File.ReadAllLines(playedLog)) : "no played log");
+    Check("External playback exposes next and previous queue neighbours",
+        extPlayback.CanGoAdjacentAsync(1).GetAwaiter().GetResult() &&
+        extPlayback.CanGoAdjacentAsync(-1).GetAwaiter().GetResult() &&
+        !extPlayback.CanGoAdjacentAsync(2).GetAwaiter().GetResult());
+
+    var swappedNext = extPlayback.GoAdjacentAsync(1).GetAwaiter().GetResult();
+    Check("Next swaps external player content to the next item",
+        swappedNext && extPlayback.CurrentItem?.Id == "ext-c" &&
+        WaitUntil(() => File.Exists(playedLog) && File.ReadAllLines(playedLog).Length >= 2) &&
+        File.ReadAllLines(playedLog)[1].Contains("c.mkv", StringComparison.OrdinalIgnoreCase),
+        File.Exists(playedLog) ? string.Join(" | ", File.ReadAllLines(playedLog)) : "no played log");
+    Check("Next is unavailable at the end of the external queue",
+        !extPlayback.CanGoAdjacentAsync(1).GetAwaiter().GetResult() &&
+        !extPlayback.GoAdjacentAsync(1).GetAwaiter().GetResult() &&
+        extPlayback.CurrentItem?.Id == "ext-c");
+
+    var swappedPrevious = extPlayback.GoAdjacentAsync(-1).GetAwaiter().GetResult();
+    Check("Previous swaps external player content back to the previous item",
+        swappedPrevious && extPlayback.CurrentItem?.Id == "ext-b" &&
+        WaitUntil(() => File.Exists(playedLog) && File.ReadAllLines(playedLog).Length >= 3) &&
+        File.ReadAllLines(playedLog)[2].Contains("b.mkv", StringComparison.OrdinalIgnoreCase),
+        File.Exists(playedLog) ? string.Join(" | ", File.ReadAllLines(playedLog)) : "no played log");
+    Check("Emby playback reports are sent for each swapped external item",
+        extStub.Requests.Any(r => r.Path == "/Sessions/Playing" && r.Body.Contains("ext-b")) &&
+        extStub.Requests.Any(r => r.Path == "/Sessions/Playing" && r.Body.Contains("ext-c")) &&
+        extStub.Requests.Count(r => r.Path == "/Sessions/Playing/Stopped") >= 2,
+        "start/stop reports across swaps");
+    extPlayback.StopAsync().GetAwaiter().GetResult();
+    Check("Stopping external playback closes the session and queue",
+        !extPlayback.IsExternalPlayback && extPlayback.ExternalQueue.Count == 0 &&
+        extPlayback.CurrentItem is null &&
+        !extPlayback.CanGoAdjacentAsync(1).GetAwaiter().GetResult());
+}
+
+Console.WriteLine();
+Console.WriteLine("== PotPlayer, remote player settings & PiP layout ==");
+{
+    var potDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "potplayer-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(potDir);
+    var potLogger = new AppLogger(Path.Combine(potDir, "logs"));
+    var fakePotExe = Path.Combine(potDir, "PotPlayerMini64.exe");
+    File.WriteAllText(fakePotExe, "stub-potplayer");
+    Check("PotPlayer is the default recommended player with the official download link",
+        new PlayerSettings().DefaultPlayer == PreferredPlayer.PotPlayer &&
+        PlayerFactory.RecommendedPreferredPlayer == PreferredPlayer.PotPlayer &&
+        PlayerFactory.PotPlayerDownloadUrl == "https://potplayer.tv/" &&
+        PlayerFactory.DisplayName(PlayerKind.PotPlayer).Contains("PotPlayer", StringComparison.OrdinalIgnoreCase));
+    Check("PotPlayer executable detection accepts known candidate paths",
+        PlayerFactory.DetectExecutable(PlayerKind.PotPlayer, new[] { fakePotExe }) == fakePotExe);
+    var potArgs = PotPlayerAdapter.BuildArguments(new PlayerSettings(), "http://emby/video?api_key=abc", 900_000_000, false);
+    Check("PotPlayer launch arguments pass the authenticated URL and resume position",
+        potArgs.Count == 2 && potArgs[0] == "http://emby/video?api_key=abc" && potArgs[1] == "/seek=90",
+        string.Join(" ", potArgs));
+    var potReuseArgs = PotPlayerAdapter.BuildArguments(
+        new PlayerSettings { PotPlayerArguments = "/new /fullscreen" }, "http://emby/next", 0, true);
+    Check("PotPlayer reuse switches with /current and never forces /new",
+        potReuseArgs.Contains("/current") && potReuseArgs.Contains("/fullscreen") &&
+        !potReuseArgs.Contains("/new"), string.Join(" ", potReuseArgs));
+    Check("Player adapters report instance reuse capability accurately",
+        new PotPlayerAdapter(new PlayerSettings()).SupportsInstanceReuse &&
+        new VlcAdapter(new PlayerSettings()).SupportsInstanceReuse &&
+        new MpvAdapter(new PlayerSettings()).SupportsInstanceReuse &&
+        !new MpcHcAdapter(new PlayerSettings()).SupportsInstanceReuse &&
+        !new CustomPlayerAdapter(new PlayerSettings()).SupportsInstanceReuse);
+
+    var potLog = Path.Combine(potDir, "pot.log");
+    var potSettings = new SettingsManager(potLogger, Path.Combine(potDir, "settings"));
+    potSettings.Current.Players.PotPlayerExecutable = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+    potSettings.Current.Players.PotPlayerArguments = $"/c echo {{url}}>>{potLog} & ping -n 4 127.0.0.1 >nul";
+    using var potAdapter = new PotPlayerAdapter(potSettings.Current.Players);
+    var potFirst = potAdapter.PlayAsync("http://emby/a?api_key=t", 0).GetAwaiter().GetResult();
+    var potFirstLogged = WaitUntil(() => File.Exists(potLog) && File.ReadAllLines(potLog).Length >= 1);
+    var potSecond = potAdapter.ReplaceAsync("http://emby/b?api_key=t", 0).GetAwaiter().GetResult();
+    var potSecondLogged = WaitUntil(() => File.Exists(potLog) && File.ReadAllLines(potLog).Length >= 2);
+    var potLines = File.Exists(potLog) ? File.ReadAllLines(potLog) : Array.Empty<string>();
+    Check("PotPlayer adapter launches initial media and hands off swapped media without replacing its tracked process",
+        potFirst && potSecond && potFirstLogged && potSecondLogged &&
+        potLines[0].Contains("emby/a", StringComparison.Ordinal) &&
+        potLines[1].Contains("emby/b", StringComparison.Ordinal) &&
+        potAdapter.IsRunning, string.Join(" | ", potLines));
+    potAdapter.StopAsync().GetAwaiter().GetResult();
+
+    using (var potStub = new StubEmbyServer())
+    {
+        var ppRoot = Path.Combine(potDir, "playback");
+        Directory.CreateDirectory(ppRoot);
+        var ppLog = Path.Combine(ppRoot, "played.txt");
+        var ppSettings = new SettingsManager(potLogger, Path.Combine(ppRoot, "settings"));
+        using var ppApi = new EmbyApiClient(potStub.Url, "tests-device", potLogger, 8);
+        var ppAuth = ppApi.AuthenticateApiKeyAsync(StubEmbyServer.ValidApiKey, StubEmbyServer.UserId).GetAwaiter().GetResult();
+        ppSettings.Current.Playback.UseInternalVideoPlayer = false;
+        ppSettings.Current.Players.DefaultPlayer = PreferredPlayer.PotPlayer;
+        ppSettings.Current.Players.PlaybackMode = PlaybackMode.HttpStream;
+        ppSettings.Current.Players.PotPlayerExecutable = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        ppSettings.Current.Players.PotPlayerArguments = $"/c echo {{url}}>>{ppLog} & ping -n 4 127.0.0.1 >nul";
+        ppSettings.Current.ProgressIntervalSeconds = 30;
+        using var ppWs = new WebSocketManager(ppApi, potLogger, "tests-device");
+        using var ppPlayback = new PlaybackManager(ppApi, ppWs, potLogger, ppSettings);
+        var ppEngine = new RecordingPlaybackEngine();
+        ppPlayback.RegisterEngine(ppEngine);
+        var audioItem = new BaseItemDto
+        {
+            Id = "audio-1", Name = "Song", Type = "Audio", MediaType = "Audio",
+            RunTimeTicks = 180_000_000_000,
+            MediaSources = new List<MediaSourceInfo> { new() { Container = "mp3", RunTimeTicks = 180_000_000_000 } }
+        };
+        var videoItem = new BaseItemDto
+        {
+            Id = "video-1", Name = "Film", Type = "Movie", MediaType = "Video",
+            RunTimeTicks = 7_200_000_000,
+            MediaSources = new List<MediaSourceInfo> { new() { Container = "mkv", RunTimeTicks = 7_200_000_000 } }
+        };
+        var audioStarted = ppPlayback.StartExternalForcedAsync(audioItem).GetAwaiter().GetResult();
+        WaitUntil(() => File.Exists(ppLog) && File.ReadAllLines(ppLog).Length >= 1);
+        var videoStarted = ppPlayback.StartExternalForcedAsync(videoItem).GetAwaiter().GetResult();
+        WaitUntil(() => File.Exists(ppLog) && File.ReadAllLines(ppLog).Length >= 2);
+        var ppLines = File.Exists(ppLog) ? File.ReadAllLines(ppLog) : Array.Empty<string>();
+        Check("Audio and video selected from the library launch the external player with authenticated Emby stream URLs",
+            audioStarted && videoStarted && ppAuth.Success && ppEngine.PlayCalls == 0 &&
+            ppLines.Length >= 2 &&
+            ppLines[0].Contains("/Items/audio-1/file?") && ppLines[0].Contains("api_key=") &&
+            ppLines[1].Contains("/Items/video-1/file?") && ppLines[1].Contains("api_key=") &&
+            ppPlayback.IsExternalPlayback && ppPlayback.CurrentItem?.Id == "video-1",
+            string.Join(" | ", ppLines));
+        Check("Replacing the current stream keeps one external playback session (audio -> video swap)",
+            ppLines.Length >= 2 && ppPlayback.Session.HasSession && ppPlayback.IsExternalPlayback);
+        ppPlayback.StopAsync().GetAwaiter().GetResult();
+
+        var missingSettings = new SettingsManager(potLogger, Path.Combine(ppRoot, "missing"));
+        missingSettings.Current.Players.DefaultPlayer = PreferredPlayer.PotPlayer;
+        missingSettings.Current.Players.PotPlayerExecutable = @"Z:\does-not-exist\PotPlayerMini64.exe";
+        using var missingPlayback = new PlaybackManager(ppApi, ppWs, potLogger, missingSettings);
+        missingPlayback.RegisterEngine(ppEngine);
+        var missingStarted = missingPlayback.StartExternalForcedAsync(videoItem).GetAwaiter().GetResult();
+        Check("Missing PotPlayer reports a clear install/path error for Media Remote",
+            !missingStarted && !string.IsNullOrWhiteSpace(missingPlayback.LastError) &&
+            missingPlayback.LastError!.Contains("PotPlayer", StringComparison.OrdinalIgnoreCase) &&
+            missingPlayback.LastError.Contains("potplayer.tv", StringComparison.OrdinalIgnoreCase),
+            missingPlayback.LastError ?? "no error");
+    }
+
+    var rsDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "remote-player-" + Guid.NewGuid().ToString("N"));
+    var rsLogger = new AppLogger(Path.Combine(rsDir, "logs"));
+    var rsSettings = new SettingsManager(rsLogger, Path.Combine(rsDir, "settings"));
+    var notInstalled = new RemotePlayerSettingsService(rsSettings, rsLogger, _ => null);
+    var snapshot = notInstalled.GetConfiguration();
+    var potOption = snapshot.Players.FirstOrDefault(p => p.Id == "PotPlayer");
+    Check("Remote player settings present PotPlayer as recommended with download link and missing-player guidance",
+        snapshot.RecommendedPlayer == "PotPlayer" &&
+        snapshot.RecommendedDownloadUrl == "https://potplayer.tv/" &&
+        potOption is { Recommended: true, Available: false, DownloadUrl: "https://potplayer.tv/", SupportsInstanceReuse: true } &&
+        !snapshot.CanEnable && snapshot.Message.Contains("PotPlayer") && snapshot.Message.Contains("potplayer.tv"));
+    var blocked = notInstalled.Apply(new RemotePlayerSettingsUpdate { Enabled = true, PreferredPlayer = "PotPlayer" });
+    Check("Enabling external player without PotPlayer is rejected with a clear explanation and no partial save",
+        !blocked.Ok && blocked.Code == "PLAYER_NOT_INSTALLED" &&
+        blocked.Message.Contains("PotPlayer") && blocked.Message.Contains("https://potplayer.tv/") &&
+        rsSettings.Current.Playback.UseInternalVideoPlayer);
+    var badPath = notInstalled.Apply(new RemotePlayerSettingsUpdate { PotPlayerExecutable = @"Z:\missing\PotPlayerMini64.exe" });
+    Check("Manual external player path is validated", !badPath.Ok && badPath.Code == "PLAYER_PATH_INVALID");
+    var fakePotPath = Path.Combine(rsDir, "PotPlayerMini64.exe");
+    File.WriteAllText(fakePotPath, "stub");
+    var configured = notInstalled.Apply(new RemotePlayerSettingsUpdate
+    {
+        Enabled = true, PreferredPlayer = "PotPlayer", PotPlayerExecutable = fakePotPath
+    });
+    var enabledSnapshot = notInstalled.GetConfiguration();
+    var reloadedPlayerSettings = new SettingsManager(rsLogger, Path.Combine(rsDir, "settings"));
+    Check("Configuring PotPlayer and enabling the external player persists across reloads",
+        configured.Ok && enabledSnapshot.Enabled && enabledSnapshot.CanEnable &&
+        enabledSnapshot.PreferredPlayer == "PotPlayer" &&
+        enabledSnapshot.Players.First(p => p.Id == "PotPlayer").Selected &&
+        enabledSnapshot.Players.First(p => p.Id == "PotPlayer").Available &&
+        !rsSettings.Current.Playback.UseInternalVideoPlayer &&
+        reloadedPlayerSettings.Current.Players.DefaultPlayer == PreferredPlayer.PotPlayer &&
+        reloadedPlayerSettings.Current.Players.PotPlayerExecutable == fakePotPath &&
+        !reloadedPlayerSettings.Current.Playback.UseInternalVideoPlayer);
+    var autoSettings = new SettingsManager(rsLogger, Path.Combine(rsDir, "auto-settings"));
+    var autoService = new RemotePlayerSettingsService(autoSettings, rsLogger,
+        kind => kind == PlayerKind.PotPlayer ? fakePotPath : null);
+    var autoApplied = autoService.Apply(new RemotePlayerSettingsUpdate { Enabled = true });
+    var autoSnapshot = autoService.GetConfiguration();
+    Check("Automatic PotPlayer detection is used when enabling without a manual path",
+        autoApplied.Ok && autoSettings.Current.Players.PotPlayerExecutable == fakePotPath &&
+        autoSnapshot.Enabled && autoSnapshot.Players.First(p => p.Id == "PotPlayer").DetectedExecutable == fakePotPath);
+    var disabled = notInstalled.Apply(new RemotePlayerSettingsUpdate { Enabled = false });
+    Check("Disabling external player restores the internal player preference",
+        disabled.Ok && rsSettings.Current.Playback.UseInternalVideoPlayer &&
+        !notInstalled.GetConfiguration().Enabled);
+    var fakeVlc = Path.Combine(rsDir, "vlc.exe");
+    File.WriteAllText(fakeVlc, "stub");
+    var vlcApplied = notInstalled.Apply(new RemotePlayerSettingsUpdate
+        { Enabled = true, PreferredPlayer = "Vlc", VlcExecutable = fakeVlc });
+    Check("Other external players remain configurable alongside PotPlayer",
+        vlcApplied.Ok && notInstalled.GetConfiguration().PreferredPlayer == "Vlc" &&
+        notInstalled.GetConfiguration().Players.First(p => p.Id == "PotPlayer").Recommended);
+
+    Check("PiP pin rules implement Always, Never and While Playing",
+        EmbyLauncher.App.Services.PictureInPictureLayout.ShouldStayOnTop(PipPinMode.Always, false, false) &&
+        EmbyLauncher.App.Services.PictureInPictureLayout.ShouldStayOnTop(PipPinMode.Always, true, true) &&
+        !EmbyLauncher.App.Services.PictureInPictureLayout.ShouldStayOnTop(PipPinMode.Never, true, false) &&
+        EmbyLauncher.App.Services.PictureInPictureLayout.ShouldStayOnTop(PipPinMode.WhilePlaying, true, false) &&
+        !EmbyLauncher.App.Services.PictureInPictureLayout.ShouldStayOnTop(PipPinMode.WhilePlaying, true, true) &&
+        !EmbyLauncher.App.Services.PictureInPictureLayout.ShouldStayOnTop(PipPinMode.WhilePlaying, false, false) &&
+        EmbyLauncher.App.Services.PictureInPictureLayout.NextPinMode(PipPinMode.Always) == PipPinMode.Never &&
+        EmbyLauncher.App.Services.PictureInPictureLayout.NextPinMode(PipPinMode.Never) == PipPinMode.WhilePlaying &&
+        EmbyLauncher.App.Services.PictureInPictureLayout.NextPinMode(PipPinMode.WhilePlaying) == PipPinMode.Always);
+    var pip169 = EmbyLauncher.App.Services.PictureInPictureLayout.ComputeSize(16.0 / 9.0, 1920, 1040);
+    var pip43 = EmbyLauncher.App.Services.PictureInPictureLayout.ComputeSize(4.0 / 3.0, 1920, 1040);
+    var pipPosition = EmbyLauncher.App.Services.PictureInPictureLayout.ComputeInitialPosition(
+        pip169.Width, pip169.Height, 0, 0, 1920, 1040);
+    Check("PiP window size preserves the real video aspect ratio and stays inside the work area",
+        Math.Abs(pip169.Width / pip169.Height - 16.0 / 9.0) < 0.03 &&
+        Math.Abs(pip43.Width / pip43.Height - 4.0 / 3.0) < 0.03 &&
+        pip43.Height > pip169.Height &&
+        EmbyLauncher.App.Services.PictureInPictureLayout.NormalizeAspectRatio(0) ==
+            EmbyLauncher.App.Services.PictureInPictureLayout.DefaultAspectRatio &&
+        pipPosition.Left >= 0 && pipPosition.Top >= 0 &&
+        pipPosition.Left + pip169.Width <= 1920 && pipPosition.Top + pip169.Height <= 1040);
+    var pipDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "pip-settings-" + Guid.NewGuid().ToString("N"));
+    var pipLogger = new AppLogger(Path.Combine(pipDir, "logs"));
+    var pipSettings = new SettingsManager(pipLogger, pipDir);
+    pipSettings.Current.PictureInPicture.PinMode = PipPinMode.WhilePlaying;
+    pipSettings.Save();
+    var pipReloaded = new SettingsManager(pipLogger, pipDir);
+    Check("PiP pin mode persists in settings",
+        pipReloaded.Current.PictureInPicture.PinMode == PipPinMode.WhilePlaying &&
+        new AppSettings().PictureInPicture.PinMode == PipPinMode.Always);
+    var videoPlayerXamlText = Read("src", "EmbyLauncher.App", "Views", "VideoPlayerView.xaml");
+    var pipXaml = Read("src", "EmbyLauncher.App", "Views", "PictureInPictureWindow.xaml");
+    var pipCode = Read("src", "EmbyLauncher.App", "Views", "PictureInPictureWindow.xaml.cs");
+    var pipService = Read("src", "EmbyLauncher.App", "Services", "PictureInPictureService.cs");
+    var glassTheme = Read("src", "EmbyLauncher.App", "Themes", "GlassTheme.xaml");
+    var glassDictionary = new ResourceDictionary
+    {
+        Source = new Uri("pack://application:,,,/EmbyLauncher.App;component/Themes/GlassTheme.xaml")
+    };
+    Check("Glass theme resource dictionary loads with all player and PiP glass styles",
+        glassDictionary.Contains("GlassPanel") && glassDictionary.Contains("GlassPanelStrong") &&
+        glassDictionary.Contains("GlassPillButton") && glassDictionary.Contains("GlassIconButton") &&
+        glassDictionary.Contains("GlassPlayButton") && glassDictionary.Contains("GlassSlider"));
+    Check("In-app player has glass styling and a PiP button hidden during external playback",
+        videoPlayerXamlText.Contains("PictureInPictureCommand") && videoPlayerXamlText.Contains("PipButton") &&
+        videoPlayerXamlText.Contains("IsPictureInPictureAvailable") &&
+        videoPlayerXamlText.Contains("GlassPanel") && videoPlayerXamlText.Contains("GlassSlider") &&
+        videoPlayerXamlText.Contains("GlassPlayButton") && glassTheme.Contains("GlassPanelStrong") &&
+        glassTheme.Contains("GlassSliderThumb") && glassTheme.Contains("GlassPillButton") &&
+        File.Exists(Path.Combine(root, "glassomorphism.md")));
+    Check("PiP window is borderless, draggable, aspect-preserving and wires real playback controls",
+        pipXaml.Contains("WindowStyle=\"None\"") && pipXaml.Contains("ShowInTaskbar=\"False\"") &&
+        pipXaml.Contains("GlassPanel") && pipXaml.Contains("GlassPlayButton") &&
+        pipXaml.Contains("PipSeekBar") && pipXaml.Contains("PipVolumeBar") &&
+        pipXaml.Contains("TogglePlayCommand") && pipXaml.Contains("PreviousVideoCommand") &&
+        pipXaml.Contains("NextVideoCommand") && pipXaml.Contains("PreviousChapterCommand") &&
+        pipXaml.Contains("NextChapterCommand") && pipXaml.Contains("MuteCommand") &&
+        pipXaml.Contains("PositionFraction") && pipXaml.Contains("VolumeFraction") &&
+        pipCode.Contains("DragMove()") && pipCode.Contains("ShouldStayOnTop") &&
+        pipCode.Contains("NextPinMode") && pipCode.Contains("ApplyAspectSize") &&
+        pipCode.Contains("OnReturnClick") && pipService.Contains("PrepareShutdown") &&
+        pipService.Contains("IsPictureInPictureActive"));
+}
+
+Console.WriteLine();
 Console.WriteLine("== Chapters, artwork settings & UI structure ==");
 var normalizedChapters = PlaybackChapterNavigator.Normalize(new[]
 {
@@ -1493,6 +1819,7 @@ try
     var remoteSessionPath = Path.Combine(remoteDir, "remote_sessions.json");
     var remoteSessions = new RemoteSessionStore(remoteSessionPath, remoteLogger);
     var remotePlayback = new TestRemotePlaybackController();
+    var remoteLibrary = new TestRemoteLibraryController();
     var remoteInjector = new FakeRemoteInputInjector();
     var remoteBindingStore = new RemoteKeyBindingStore(remoteSettings.Current.Remote.KeyBindings);
     var remoteCommandExecutor = new RemoteInputExecutor(remoteBindingStore, remoteInjector, remoteLogger);
@@ -1505,7 +1832,7 @@ try
         DiscoveryEnabled = true,
         SessionStorePath = remoteSessionPath
     }, new RemoteAuthService(remoteConnection, remoteSettings, remoteLogger),
-        remotePlayback, remoteSessions, remoteLogger, remoteCommandExecutor, remoteBindingStore);
+        remotePlayback, remoteSessions, remoteLogger, remoteCommandExecutor, remoteBindingStore, remoteLibrary);
 
     var remoteStarted = remoteServer.StartAsync().GetAwaiter().GetResult();
     Check("Remote server starts in-process and exposes a LAN port",
@@ -1544,6 +1871,20 @@ try
         badRemoteAuth.Status == 401 && goodRemoteAuth.Status == 200 && remoteToken.Length >= 32 &&
         remoteSessions.Count > 0 && goodRemoteAuth.Body.Contains("\"authMode\":\"emby\"") &&
         !goodRemoteAuth.Body.Contains("secret"), $"bad={badRemoteAuth.Status}, good={goodRemoteAuth.Status}");
+    var httpEmbySessionOk = false;
+    try
+    {
+        using var embyAuthDoc = JsonDocument.Parse(goodRemoteAuth.Body);
+        var embyInfo = embyAuthDoc.RootElement.GetProperty("emby");
+        httpEmbySessionOk = embyInfo.GetProperty("serverUrl").GetString() == remoteStubEmby.Url &&
+                            embyInfo.GetProperty("accessToken").GetString() == StubEmbyServer.ValidToken &&
+                            embyInfo.GetProperty("userId").GetString() == StubEmbyServer.UserId &&
+                            embyInfo.GetProperty("serverId").GetString() == StubEmbyServer.ServerId &&
+                            !goodRemoteAuth.Body.Contains("secret");
+    }
+    catch { /* checked below */ }
+    Check("Remote Emby login returns the authenticated Emby session for secure Android library access",
+        httpEmbySessionOk, goodRemoteAuth.Body);
 
     var noAuthStatus = RemoteHttp(remoteServer.Port, "GET", "/api/status");
     Check("Remote status and command endpoints require token or PIN",
@@ -1570,6 +1911,48 @@ try
     Check("Remote command whitelist rejects unknown commands over HTTP",
         unknownHttp.Status == 400 && unknownHttp.Body.Contains("UNKNOWN_COMMAND"));
 
+    var playerNoAuth = RemoteHttp(remoteServer.Port, "GET", "/api/player");
+    var playerGet = RemoteHttp(remoteServer.Port, "GET", "/api/player", null, bearerHeaders);
+    var playerSet = RemoteHttp(remoteServer.Port, "POST", "/api/player",
+        "{\"enabled\":true,\"preferredPlayer\":\"PotPlayer\",\"potPlayerExecutable\":\"C:\\\\Program Files\\\\DAUM\\\\PotPlayer\\\\PotPlayerMini64.exe\"}",
+        bearerHeaders);
+    Check("Remote player settings endpoints require auth, expose PotPlayer and forward updates",
+        playerNoAuth.Status == 401 &&
+        playerGet.Status == 200 && playerGet.Body.Contains("\"recommendedPlayer\":\"PotPlayer\"") &&
+        playerGet.Body.Contains("https://potplayer.tv/") &&
+        playerSet.Status == 200 && remoteLibrary.LastUpdate is { Enabled: true } &&
+        remoteLibrary.LastUpdate!.PreferredPlayer == "PotPlayer" &&
+        remoteLibrary.LastUpdate.PotPlayerExecutable == @"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe" &&
+        playerSet.Body.Contains("\"enabled\":true"), playerGet.Body + " | " + playerSet.Body);
+    remoteLibrary.UpdateResult = RemoteCommandResult.Fail("PLAYER_NOT_INSTALLED",
+        "PotPlayer was not found on this PC. Install PotPlayer from https://potplayer.tv/ before enabling.");
+    var playerRejected = RemoteHttp(remoteServer.Port, "POST", "/api/player", "{\"enabled\":true}", bearerHeaders);
+    remoteLibrary.UpdateResult = RemoteCommandResult.Success();
+    Check("Remote player settings reject enabling an unavailable player with a clear error",
+        playerRejected.Status == 409 && playerRejected.Body.Contains("PLAYER_NOT_INSTALLED") &&
+        playerRejected.Body.Contains("PotPlayer"), playerRejected.Body);
+
+    var playNoAuth = RemoteHttp(remoteServer.Port, "POST", "/api/play", "{\"itemId\":\"library-1\"}");
+    var playOk = RemoteHttp(remoteServer.Port, "POST", "/api/play",
+        "{\"itemId\":\"library-1\",\"queueItemIds\":[\"library-0\",\"library-1\",\"library-2\"]}", bearerHeaders);
+    var playQueue = remoteLibrary.LastPlayQueue?.ToList();
+    var playMissing = RemoteHttp(remoteServer.Port, "POST", "/api/play", "{}", bearerHeaders);
+    remoteLibrary.PlayResult = RemoteCommandResult.Fail("PLAYER_NOT_INSTALLED",
+        "PotPlayer was not found on this PC.");
+    var playFailed = RemoteHttp(remoteServer.Port, "POST", "/api/play", "{\"itemId\":\"library-1\"}", bearerHeaders);
+    remoteLibrary.PlayResult = RemoteCommandResult.Success(new RemotePlaybackState
+    {
+        HasMedia = true, IsPlaying = true, Title = "Library Movie", State = "playing", MediaType = "Video"
+    });
+    Check("Remote library play endpoint hands the authenticated item to PC playback",
+        playNoAuth.Status == 401 && playOk.Status == 200 && playOk.Body.Contains("\"ok\":true") &&
+        playOk.Body.Contains("Library Movie") && remoteLibrary.LastPlayItemId == "library-1" &&
+        playQueue is not null &&
+        playQueue.SequenceEqual(new[] { "library-0", "library-1", "library-2" }) &&
+        playMissing.Status == 400 && playMissing.Body.Contains("BAD_REQUEST") &&
+        playFailed.Status == 409 && playFailed.Body.Contains("PLAYER_NOT_INSTALLED"),
+        playOk.Body + " | " + playMissing.Body + " | " + playFailed.Body);
+
     using var remoteWs = new ClientWebSocket();
     remoteWs.ConnectAsync(new Uri($"ws://127.0.0.1:{remoteServer.Port}/ws"), CancellationToken.None)
         .GetAwaiter().GetResult();
@@ -1580,6 +1963,7 @@ try
     var wsReady = WsReceiveJson(remoteWs);
     string wsToken = string.Empty;
     bool wsReadyOk = false;
+    bool wsEmbySessionOk = false;
     try
     {
         using var readyDoc = JsonDocument.Parse(wsReady);
@@ -1588,10 +1972,18 @@ try
                     ready.GetProperty("authMode").GetString() == "emby" &&
                     ready.GetProperty("commands").TryGetProperty("play.toggle", out _);
         wsToken = ready.TryGetProperty("token", out var t) ? t.GetString() ?? string.Empty : string.Empty;
+        if (ready.TryGetProperty("emby", out var wsEmby))
+        {
+            wsEmbySessionOk = wsEmby.GetProperty("accessToken").GetString() == StubEmbyServer.ValidToken &&
+                              wsEmby.GetProperty("serverUrl").GetString() == remoteStubEmby.Url &&
+                              wsEmby.GetProperty("userId").GetString() == StubEmbyServer.UserId;
+        }
     }
     catch { /* checked below */ }
     Check("Remote WebSocket authenticates Emby account and returns ready command catalog",
         wsReadyOk && wsToken.Length >= 32, wsReady);
+    Check("Remote WebSocket ready payload includes the delegated Emby session for library browsing",
+        wsEmbySessionOk, wsReady);
 
     WsSendJson(remoteWs, "{\"type\":\"command\",\"id\":\"cmd-1\",\"command\":\"volume.up\"}");
     var wsResult = WsReceiveMatching(remoteWs, "result", "cmd-1");
@@ -1607,6 +1999,21 @@ try
     Check("Remote WebSocket supports ping and playback status",
         wsPong.Contains("\"type\":\"pong\"") && wsStatus.Contains("\"type\":\"status\"") &&
         wsStatus.Contains("\"playback\""), wsPong + " | " + wsStatus);
+
+    WsSendJson(remoteWs, "{\"type\":\"playerSettings\",\"id\":\"ps1\"}");
+    var wsPlayer = WsReceiveMatching(remoteWs, "playerSettings", "ps1");
+    WsSendJson(remoteWs, "{\"type\":\"setPlayerSettings\",\"id\":\"ps2\",\"settings\":{\"enabled\":true,\"preferredPlayer\":\"PotPlayer\"}}");
+    var wsPlayerSet = WsReceiveMatching(remoteWs, "playerSettings", "ps2");
+    WsSendJson(remoteWs, "{\"type\":\"playItem\",\"id\":\"pi1\",\"itemId\":\"library-ws-1\",\"queueItemIds\":[\"library-ws-1\",\"library-ws-2\"]}");
+    var wsPlay = WsReceiveMatching(remoteWs, "playItemResult", "pi1");
+    WsSendJson(remoteWs, "{\"type\":\"playItem\",\"id\":\"pi2\"}");
+    var wsPlayBad = WsReceiveMatching(remoteWs, "playItemResult", "pi2");
+    Check("Remote WebSocket supports external player settings and library item playback requests",
+        wsPlayer.Contains("\"ok\":true") && wsPlayer.Contains("\"recommendedPlayer\":\"PotPlayer\"") &&
+        wsPlayerSet.Contains("\"ok\":true") && remoteLibrary.LastUpdate is not null &&
+        wsPlay.Contains("\"ok\":true") && wsPlay.Contains("Library Movie") &&
+        remoteLibrary.LastPlayItemId == "library-ws-1" && wsPlayBad.Contains("BAD_REQUEST"),
+        wsPlayer + " | " + wsPlayerSet + " | " + wsPlay + " | " + wsPlayBad);
     Check("Remote server reports the authenticated Android device",
         remoteServer.GetConnectedDevices().Any(d => d.DeviceName == "Test Phone" && d.UserName == "alice" && d.AuthMode == "emby"));
 
@@ -2901,3 +3308,84 @@ internal sealed class StubConnectServer : IDisposable
     }
 }
 
+
+/// <summary>Test double that records whether the internal engine was asked to play.</summary>
+internal sealed class RecordingPlaybackEngine : IPlaybackEngine
+{
+    public int PlayCalls;
+    public bool IsPlaying => false;
+    public PlaybackStatusSnapshot Snapshot() => new() { State = PlaybackStateKind.Stopped };
+    public event EventHandler<PlaybackStatusSnapshot>? StatusChanged { add { } remove { } }
+    public event EventHandler<string>? Error { add { } remove { } }
+    public Task<bool> PlayAsync(PlaybackSource source, long startTicks, CancellationToken ct = default)
+    {
+        PlayCalls++;
+        return Task.FromResult(true);
+    }
+    public Task PauseAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task ResumeAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task SeekAsync(long ticks, CancellationToken ct = default) => Task.CompletedTask;
+    public Task SetVolumeAsync(int level, bool muted, CancellationToken ct = default) => Task.CompletedTask;
+    public Task SelectAudioTrackAsync(int index, CancellationToken ct = default) => Task.CompletedTask;
+    public Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default) => Task.CompletedTask;
+    public Task<bool> SetRateAsync(float rate, CancellationToken ct = default) => Task.FromResult(false);
+}
+
+/// <summary>Test stub controller for Media Remote library playback and player settings endpoints.</summary>
+internal sealed class TestRemoteLibraryController : EmbyLauncher.Core.Remote.IRemoteLibraryController
+{
+    public EmbyLauncher.Core.Remote.RemotePlayerConfiguration Configuration { get; set; } = new()
+    {
+        Enabled = false,
+        PreferredPlayer = "PotPlayer",
+        RecommendedPlayer = "PotPlayer",
+        RecommendedDownloadUrl = "https://potplayer.tv/",
+        CanEnable = true,
+        Players =
+        {
+            new EmbyLauncher.Core.Remote.RemotePlayerOption
+            {
+                Id = "PotPlayer", Name = "PotPlayer", Recommended = true, Installed = true, Available = true,
+                Selected = true, SupportsInstanceReuse = true, DownloadUrl = "https://potplayer.tv/"
+            }
+        }
+    };
+
+    public EmbyLauncher.Core.Remote.RemoteCommandResult UpdateResult { get; set; } =
+        EmbyLauncher.Core.Remote.RemoteCommandResult.Success();
+
+    public EmbyLauncher.Core.Remote.RemoteCommandResult PlayResult { get; set; } =
+        EmbyLauncher.Core.Remote.RemoteCommandResult.Success(new EmbyLauncher.Core.Remote.RemotePlaybackState
+        {
+            HasMedia = true, IsPlaying = true, Title = "Library Movie", State = "playing", MediaType = "Video"
+        });
+
+    public EmbyLauncher.Core.Remote.RemotePlayerSettingsUpdate? LastUpdate { get; private set; }
+    public string? LastPlayItemId { get; private set; }
+    public IReadOnlyList<string>? LastPlayQueue { get; private set; }
+
+    public Task<EmbyLauncher.Core.Remote.RemotePlayerConfiguration> GetPlayerConfigurationAsync(
+        CancellationToken ct = default) => Task.FromResult(Configuration);
+
+    public Task<EmbyLauncher.Core.Remote.RemoteCommandResult> UpdatePlayerConfigurationAsync(
+        EmbyLauncher.Core.Remote.RemotePlayerSettingsUpdate? update, CancellationToken ct = default)
+    {
+        LastUpdate = update;
+        if (UpdateResult.Ok && update is not null)
+        {
+            Configuration.Enabled = update.Enabled ?? Configuration.Enabled;
+            if (!string.IsNullOrWhiteSpace(update.PreferredPlayer))
+                Configuration.PreferredPlayer = update.PreferredPlayer!;
+        }
+        return Task.FromResult(UpdateResult);
+    }
+
+    public Task<EmbyLauncher.Core.Remote.RemoteCommandResult> PlayItemAsync(string itemId,
+        IReadOnlyList<string>? queueItemIds, CancellationToken ct = default)
+    {
+        LastPlayItemId = itemId;
+        LastPlayQueue = queueItemIds;
+        return Task.FromResult(PlayResult);
+    }
+}

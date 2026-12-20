@@ -2,12 +2,14 @@ package com.mediaremote.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.res.AssetManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.LruCache
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -21,30 +23,44 @@ import android.webkit.WebViewClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Collections
 
 /**
  * Single-activity Android WebView shell.
  *
- * The entire remote-control UI lives in app/src/main/assets/www and is served to the
- * WebView through a virtual http://appassets.local origin. That gives the page a normal
- * web origin, so its WebSocket connection to the Windows receiver on the LAN is not
- * blocked as a file:// or mixed-content request. No UI or commands live in native code;
- * native code only hosts the WebView and handles the Android back button while a sheet
- * is open.
+ * The remote-control and library UI lives in app/src/main/assets/www and is
+ * served to the WebView through a virtual http://appassets.local origin. The
+ * native layer hosts the WebView, handles the Android back button, performs
+ * LAN discovery, and provides the secure Emby session bridge (keystore-encrypted
+ * token storage, authenticated API requests and authenticated artwork proxy).
  */
 class MainActivity : Activity() {
 
     private lateinit var webView: WebView
+    private lateinit var embyStore: EmbySessionStore
+
+    @Volatile
+    private var embySession: EmbySession? = null
 
     @Volatile
     private var overlayOpen: Boolean = false
+
+    private val embyImageCache = object : LruCache<String, CachedImage>(IMAGE_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: CachedImage): Int = value.bytes.size
+    }
+
+    private data class CachedImage(val bytes: ByteArray, val mime: String)
 
     private inner class BackBridge {
         @JavascriptInterface
@@ -82,6 +98,144 @@ class MainActivity : Activity() {
                 maker.isEmpty() || model.startsWith(maker, ignoreCase = true) -> model
                 else -> "$maker $model"
             }
+        }
+
+        /** Persist the Emby session securely. Returns non-secret session info JSON. */
+        @JavascriptInterface
+        fun saveEmbySession(
+            serverUrl: String,
+            accessToken: String,
+            userId: String,
+            userName: String,
+            serverId: String
+        ): String = saveEmbySessionInternal(serverUrl, accessToken, userId, userName, serverId)
+
+        @JavascriptInterface
+        fun clearEmbySession() {
+            embySession = null
+            try { embyStore.clear() } catch (_: Exception) { }
+            embyImageCache.evictAll()
+        }
+
+        /** Non-secret session info only; the access token is never returned to JS. */
+        @JavascriptInterface
+        fun getEmbySessionInfo(): String = embySessionInfoJson()
+
+        /**
+         * Perform an authenticated Emby REST request natively. path must be a
+         * same-server absolute API path such as /Users/{id}/Views. The result is
+         * delivered to window.__onEmbyResponse({id,status,body,error}).
+         */
+        @JavascriptInterface
+        fun embyRequest(method: String, path: String, body: String, callbackId: String) {
+            Thread {
+                val result = performEmbyRequest(method, path, body)
+                val payload = JSONObject()
+                    .put("id", callbackId)
+                    .put("status", result.first)
+                    .put("body", result.second)
+                    .put("error", result.third)
+                val quoted = JSONObject.quote(payload.toString())
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.__onEmbyResponse && window.__onEmbyResponse($quoted);",
+                        null
+                    )
+                }
+            }.start()
+        }
+
+        /** Open the official PotPlayer website in the device browser. */
+        @JavascriptInterface
+        fun openExternalUrl(url: String) {
+            try {
+                val uri = Uri.parse(url)
+                val host = uri.host?.lowercase() ?: return
+                if (uri.scheme == "https" && (host == "potplayer.tv" || host == "www.potplayer.tv")) {
+                    val intent = Intent(Intent.ACTION_VIEW, uri)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun saveEmbySessionInternal(
+        serverUrl: String,
+        accessToken: String,
+        userId: String,
+        userName: String,
+        serverId: String
+    ): String {
+        val normalized = serverUrl.trim().trimEnd('/')
+        if (!(normalized.startsWith("http://") || normalized.startsWith("https://")) ||
+            accessToken.isBlank() || userId.isBlank()
+        ) {
+            return JSONObject()
+                .put("hasSession", false)
+                .put("saved", false)
+                .put("error", "invalid_session")
+                .toString()
+        }
+        val session = EmbySession(
+            serverUrl = normalized,
+            accessToken = accessToken.trim(),
+            userId = userId.trim(),
+            userName = userName.trim(),
+            serverId = serverId.trim()
+        )
+        embySession = session
+        val saved = try { embyStore.save(session) } catch (_: Exception) { false }
+        embyImageCache.evictAll()
+        return session.infoJson().put("saved", saved).toString()
+    }
+
+    private fun embySessionInfoJson(): String {
+        val session = embySession ?: return JSONObject().put("hasSession", false).toString()
+        return session.infoJson().put("saved", true).toString()
+    }
+
+    private fun performEmbyRequest(method: String, path: String, body: String): Triple<Int, String, String> {
+        val session = embySession ?: return Triple(401, "", "NO_SESSION")
+        val upper = method.uppercase()
+        if (upper != "GET" && upper != "POST") return Triple(400, "", "BAD_METHOD")
+        if (!path.startsWith("/") || path.startsWith("//") || path.contains("..") ||
+            path.contains("://") || path.contains("\\") || path.contains('\n') || path.contains('\r')
+        ) {
+            return Triple(400, "", "BAD_PATH")
+        }
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL(session.serverUrl.trimEnd('/') + path)
+            if (url.protocol != "http" && url.protocol != "https") return Triple(400, "", "BAD_URL")
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = upper
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                instanceFollowRedirects = false
+                setRequestProperty("X-Emby-Token", session.accessToken)
+                setRequestProperty("Accept", "application/json")
+                if (upper == "POST") {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    val bytes = (if (body.isBlank()) "{}" else body).toByteArray(Charsets.UTF_8)
+                    setFixedLengthStreamingMode(bytes.size)
+                    outputStream.use { it.write(bytes) }
+                }
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.use { input ->
+                val bytes = readLimited(input, MAX_JSON_RESPONSE_BYTES) ?: ByteArray(0)
+                String(bytes, Charsets.UTF_8)
+            } ?: ""
+            Triple(status, text, "")
+        } catch (_: SocketTimeoutException) {
+            Triple(0, "", "TIMEOUT")
+        } catch (_: Exception) {
+            Triple(0, "", "NETWORK_ERROR")
+        } finally {
+            try { connection?.disconnect() } catch (_: Exception) { }
         }
     }
 
@@ -168,6 +322,9 @@ class MainActivity : Activity() {
             window.navigationBarColor = Color.parseColor("#070A0F")
         }
 
+        embyStore = EmbySessionStore(applicationContext)
+        embySession = embyStore.load()
+
         webView = WebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -205,7 +362,9 @@ class MainActivity : Activity() {
                 ): WebResourceResponse? {
                     val uri = Uri.parse(request.url?.toString() ?: return null)
                     if (uri.host != VIRTUAL_HOST) return null
-                    return serveAsset(uri.path ?: "/")
+                    val path = uri.path ?: "/"
+                    if (path == "/emby-image") return proxyEmbyImage(uri)
+                    return serveAsset(path)
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -237,6 +396,92 @@ class MainActivity : Activity() {
         }
 
         webView.loadUrl("http://$VIRTUAL_HOST/index.html")
+    }
+
+    /**
+     * Authenticated Emby artwork proxy. JS <img> tags point at
+     * http://appassets.local/emby-image?itemId=...&type=...&tag=...&maxWidth=...
+     * so the access token never appears in URLs or DOM.
+     */
+    private fun proxyEmbyImage(uri: Uri): WebResourceResponse {
+        val session = embySession ?: return imageError(401)
+        val itemId = uri.getQueryParameter("itemId")?.trim().orEmpty()
+        if (itemId.isEmpty() || itemId.length > 128 ||
+            !itemId.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+        ) return imageError(404)
+
+        val rawType = uri.getQueryParameter("type") ?: "Primary"
+        val type = IMAGE_TYPES.firstOrNull { it.equals(rawType, ignoreCase = true) } ?: "Primary"
+        val tag = (uri.getQueryParameter("tag") ?: "")
+            .trim().take(128).filter { it.code in 32..126 }
+        val maxWidth = (uri.getQueryParameter("maxWidth")?.toIntOrNull() ?: 320).coerceIn(64, 1600)
+        val cacheKey = "${session.serverUrl}|$itemId|$type|$tag|$maxWidth"
+        embyImageCache.get(cacheKey)?.let { cached -> return imageResponse(cached, 200) }
+
+        var connection: HttpURLConnection? = null
+        return try {
+            val builder = StringBuilder(session.serverUrl.trimEnd('/'))
+                .append("/Items/").append(Uri.encode(itemId))
+                .append("/Images/").append(type)
+                .append("?maxWidth=").append(maxWidth)
+                .append("&quality=90")
+            if (tag.isNotEmpty()) {
+                builder.append("&tag=").append(URLEncoder.encode(tag, "UTF-8"))
+            }
+            val url = URL(builder.toString())
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("X-Emby-Token", session.accessToken)
+                setRequestProperty("Accept", "image/*")
+            }
+            val status = connection.responseCode
+            if (status !in 200..299) return imageError(status)
+            val bytes = connection.inputStream.use { readLimited(it, MAX_IMAGE_BYTES) } ?: return imageError(502)
+            if (bytes.isEmpty()) return imageError(404)
+            val mime = connection.contentType?.substringBefore(';')?.trim()
+                ?.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/jpeg"
+            val cached = CachedImage(bytes, mime)
+            embyImageCache.put(cacheKey, cached)
+            imageResponse(cached, 200)
+        } catch (_: Exception) {
+            imageError(502)
+        } finally {
+            try { connection?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
+    private fun imageResponse(image: CachedImage, status: Int): WebResourceResponse {
+        val headers = if (status == 200) {
+            mapOf("Cache-Control" to "private, max-age=86400")
+        } else noStoreHeaders()
+        return WebResourceResponse(
+            image.mime, null, status, if (status == 200) "OK" else "Unavailable",
+            headers, ByteArrayInputStream(image.bytes)
+        )
+    }
+
+    private fun imageError(status: Int): WebResourceResponse {
+        val safeStatus = if (status in 400..599) status else 404
+        return WebResourceResponse(
+            "image/jpeg", null, safeStatus, "Unavailable",
+            noStoreHeaders(), ByteArrayInputStream(ByteArray(0))
+        )
+    }
+
+    private fun readLimited(input: InputStream, limit: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > limit) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun serveAsset(path: String): WebResourceResponse {
@@ -321,5 +566,9 @@ class MainActivity : Activity() {
 
     private companion object {
         const val VIRTUAL_HOST = "appassets.local"
+        const val IMAGE_CACHE_BYTES = 24 * 1024 * 1024
+        const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
+        const val MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
+        val IMAGE_TYPES = listOf("Primary", "Backdrop", "Thumb", "Logo", "Banner", "Art", "Disc")
     }
 }

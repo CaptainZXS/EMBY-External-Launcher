@@ -23,6 +23,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     private const int MaxHeaderBytes = 16 * 1024;
     private const int MaxQueuedCommands = 30;
     private const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private static readonly JsonSerializerOptions UpdateJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     private readonly RemoteServerOptions _options;
     private readonly RemoteAuthService _auth;
@@ -31,6 +32,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     private readonly RemoteKeyBindingStore _bindings;
     private readonly RemoteSessionStore _sessions;
     private readonly AppLogger _logger;
+    private readonly IRemoteLibraryController? _library;
 
     private readonly ConcurrentDictionary<string, WsClient> _wsClients = new();
     private readonly ConcurrentDictionary<string, TcpClient> _openTcp = new();
@@ -71,7 +73,8 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
 
     public EmbyRemoteServer(RemoteServerOptions options, RemoteAuthService auth,
         IRemotePlaybackController playback, RemoteSessionStore sessions, AppLogger logger,
-        IRemoteCommandExecutor? commandExecutor = null, RemoteKeyBindingStore? bindings = null)
+        IRemoteCommandExecutor? commandExecutor = null, RemoteKeyBindingStore? bindings = null,
+        IRemoteLibraryController? library = null)
     {
         _options = options;
         _auth = auth;
@@ -80,6 +83,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         _bindings = bindings ?? new RemoteKeyBindingStore();
         _sessions = sessions;
         _logger = logger;
+        _library = library;
         _bindings.Changed += OnBindingsChanged;
         Port = Math.Clamp(options.Port, 0, 65535);
     }
@@ -420,6 +424,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                     authMode = "emby",
                     user = new { id = record.UserId, name = record.UserName },
                     server = new { id = record.ServerId },
+                    emby = BuildEmbySessionPayload(auth, record),
                     service = RemoteCommands.ServiceName,
                     version = RemoteCommands.Version,
                     launcher = new { name = Environment.MachineName, version = RemoteCommands.Version },
@@ -521,6 +526,108 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                 }
                 var statusCode = result.Ok ? 200 : HttpStatusForCode(result.Code);
                 await WriteJsonAsyncObject(stream, statusCode, payload, cors, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/player", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!TryAuthenticateHttp(request, out _, out _))
+                {
+                    await WriteJsonAsync(stream, 401, new
+                    {
+                        ok = false,
+                        code = "AUTH_REQUIRED",
+                        message = "A remote session token or valid pairing PIN is required."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (request.Method == "GET")
+                {
+                    if (_library is null)
+                    {
+                        await WriteJsonAsync(stream, 422, new { ok = false, code = "UNSUPPORTED", message = "External player settings are not available." }, cors, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    var configuration = await _library.GetPlayerConfigurationAsync(ct).ConfigureAwait(false);
+                    await WriteJsonAsync(stream, 200, new { ok = true, player = BuildPlayerPayload(configuration) }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (request.Method == "POST")
+                {
+                    if (_library is null)
+                    {
+                        await WriteJsonAsync(stream, 422, new { ok = false, code = "UNSUPPORTED", message = "External player settings are not available." }, cors, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    if (!TryConsumeHttpRate(remote))
+                    {
+                        await WriteJsonAsync(stream, 429, new { ok = false, code = "RATE_LIMITED", message = "Too many requests. Slow down and try again." }, cors, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    RemotePlayerSettingsUpdate? update;
+                    try
+                    {
+                        update = request.Body.Length == 0 ? null :
+                            JsonSerializer.Deserialize<RemotePlayerSettingsUpdate>(request.Body, UpdateJsonOptions);
+                    }
+                    catch (JsonException)
+                    {
+                        await WriteJsonAsync(stream, 400, new { ok = false, code = "BAD_REQUEST", message = "Request body must be valid player settings JSON." }, cors, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    var result = await _library.UpdatePlayerConfigurationAsync(update, ct).ConfigureAwait(false);
+                    if (!result.Ok)
+                    {
+                        await WriteJsonAsync(stream, HttpStatusForCode(result.Code), new
+                        {
+                            ok = false,
+                            code = result.Code ?? "ERROR",
+                            message = result.Message
+                        }, cors, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    var configuration = await _library.GetPlayerConfigurationAsync(ct).ConfigureAwait(false);
+                    await WriteJsonAsync(stream, 200, new { ok = true, player = BuildPlayerPayload(configuration) }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            if (request.Method == "POST" && path.Equals("/api/play", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!TryAuthenticateHttp(request, out _, out _))
+                {
+                    await WriteJsonAsync(stream, 401, new
+                    {
+                        ok = false,
+                        code = "AUTH_REQUIRED",
+                        message = "A remote session token or valid pairing PIN is required."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (_library is null)
+                {
+                    await WriteJsonAsync(stream, 422, new { ok = false, code = "UNSUPPORTED", message = "Library playback is not available." }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (!TryConsumeHttpRate(remote))
+                {
+                    await WriteJsonAsync(stream, 429, new { ok = false, code = "RATE_LIMITED", message = "Too many requests. Slow down and try again." }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                using var playDoc = ParseJsonBody(request.Body);
+                var root = playDoc?.RootElement;
+                var itemId = root is { ValueKind: JsonValueKind.Object } ? GetString(root.Value, "itemId") : null;
+                if (string.IsNullOrWhiteSpace(itemId) || itemId.Length > 128)
+                {
+                    await WriteJsonAsync(stream, 400, new { ok = false, code = "BAD_REQUEST", message = "A media itemId is required." }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                var queueIds = ReadQueueIds(root!.Value);
+                var result = await _library.PlayItemAsync(itemId, queueIds, ct).ConfigureAwait(false);
+                var state = result.State ?? await SafeStateAsync(ct).ConfigureAwait(false);
+                var payload = BuildPlayItemPayload(result, state, itemId);
+                await WriteJsonAsyncObject(stream,
+                    result.Ok ? 200 : HttpStatusForCode(result.Code), payload, cors, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -806,6 +913,115 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                     await SendJsonObjectAsync(client, payload).ConfigureAwait(false);
                     return;
                 }
+                case "playerSettings":
+                {
+                    var requestId = ReadRequestId(root);
+                    if (_library is null)
+                    {
+                        await SendJsonAsync(client, new
+                        {
+                            type = "playerSettings", id = requestId, ok = false,
+                            code = "UNSUPPORTED", message = "External player settings are not available."
+                        }).ConfigureAwait(false);
+                        return;
+                    }
+                    var configuration = await _library.GetPlayerConfigurationAsync(ct).ConfigureAwait(false);
+                    await SendJsonObjectAsync(client, new Dictionary<string, object?>
+                    {
+                        ["type"] = "playerSettings",
+                        ["id"] = requestId,
+                        ["ok"] = true,
+                        ["player"] = BuildPlayerPayload(configuration)
+                    }).ConfigureAwait(false);
+                    return;
+                }
+                case "setPlayerSettings":
+                {
+                    var requestId = ReadRequestId(root);
+                    if (_library is null)
+                    {
+                        await SendJsonAsync(client, new
+                        {
+                            type = "playerSettings", id = requestId, ok = false,
+                            code = "UNSUPPORTED", message = "External player settings are not available."
+                        }).ConfigureAwait(false);
+                        return;
+                    }
+                    RemotePlayerSettingsUpdate? update;
+                    try
+                    {
+                        update = root.TryGetProperty("settings", out var settingsEl) &&
+                                 settingsEl.ValueKind == JsonValueKind.Object
+                            ? settingsEl.Deserialize<RemotePlayerSettingsUpdate>(UpdateJsonOptions)
+                            : null;
+                    }
+                    catch (JsonException)
+                    {
+                        update = null;
+                    }
+                    var result = await _library.UpdatePlayerConfigurationAsync(update, ct).ConfigureAwait(false);
+                    if (!result.Ok)
+                    {
+                        await SendJsonAsync(client, new
+                        {
+                            type = "playerSettings", id = requestId, ok = false,
+                            code = result.Code ?? "ERROR", message = result.Message
+                        }).ConfigureAwait(false);
+                        return;
+                    }
+                    var configuration = await _library.GetPlayerConfigurationAsync(ct).ConfigureAwait(false);
+                    await SendJsonObjectAsync(client, new Dictionary<string, object?>
+                    {
+                        ["type"] = "playerSettings",
+                        ["id"] = requestId,
+                        ["ok"] = true,
+                        ["player"] = BuildPlayerPayload(configuration)
+                    }).ConfigureAwait(false);
+                    return;
+                }
+                case "playItem":
+                {
+                    var requestId = ReadRequestId(root);
+                    var itemId = GetString(root, "itemId");
+                    if (string.IsNullOrWhiteSpace(itemId) || itemId.Length > 128)
+                    {
+                        await SendJsonAsync(client, new
+                        {
+                            type = "playItemResult", id = requestId, ok = false,
+                            code = "BAD_REQUEST", message = "A media itemId is required."
+                        }).ConfigureAwait(false);
+                        return;
+                    }
+                    if (_library is null)
+                    {
+                        await SendJsonAsync(client, new
+                        {
+                            type = "playItemResult", id = requestId, ok = false,
+                            code = "UNSUPPORTED", message = "Library playback is not available."
+                        }).ConfigureAwait(false);
+                        return;
+                    }
+                    RemoteCommandResult result;
+                    try
+                    {
+                        result = await _library.PlayItemAsync(itemId, ReadQueueIds(root), ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        result = RemoteCommandResult.Fail("SERVER_SHUTDOWN", "Remote server is shutting down.");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Warning("Remote", $"Library play request failed: {ex.Message}");
+                        result = RemoteCommandResult.Fail("PLAYER_ERROR", "The media could not be started on the PC.");
+                    }
+                    var state = result.State ?? await SafeStateAsync(ct).ConfigureAwait(false);
+                    var payload = BuildPlayItemPayload(result, state, itemId);
+                    payload["type"] = "playItemResult";
+                    payload["id"] = requestId;
+                    await SendJsonObjectAsync(client, payload).ConfigureAwait(false);
+                    return;
+                }
                 default:
                     await SendJsonAsync(client, new { type = "error", code = "BAD_REQUEST", message = "Unknown message type." }).ConfigureAwait(false);
                     return;
@@ -985,7 +1201,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
             auth.ServerId ?? string.Empty, client.Info.DeviceName);
         client.Info.AuthMode = "emby";
         client.Info.UserName = issued.UserName;
-        await SendReadyAsync(client, token, issued, ct).ConfigureAwait(false);
+        await SendReadyAsync(client, token, issued, ct, auth).ConfigureAwait(false);
         client.Info.Authenticated = true;
         client.AuthTimerCts.Cancel();
         DevicesChanged?.Invoke(this, EventArgs.Empty);
@@ -1003,7 +1219,8 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         catch { /* ignore */ }
     }
 
-    private async Task SendReadyAsync(WsClient client, string? token, RemoteSessionRecord? record, CancellationToken ct)
+    private async Task SendReadyAsync(WsClient client, string? token, RemoteSessionRecord? record,
+        CancellationToken ct, RemoteAuthResult? embyAuth = null)
     {
         var state = await SafeStateAsync(ct).ConfigureAwait(false);
         var payload = new Dictionary<string, object?>
@@ -1027,7 +1244,90 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
             payload["user"] = new { id = record.UserId, name = record.UserName };
             payload["server"] = new { id = record.ServerId };
         }
+        if (embyAuth is not null)
+        {
+            var embyPayload = BuildEmbySessionPayload(embyAuth, record);
+            if (embyPayload is not null) payload["emby"] = embyPayload;
+        }
         await SendJsonObjectAsync(client, payload).ConfigureAwait(false);
+    }
+
+    private static object? BuildEmbySessionPayload(RemoteAuthResult auth, RemoteSessionRecord? record)
+    {
+        if (string.IsNullOrWhiteSpace(auth.EmbyAccessToken) || string.IsNullOrWhiteSpace(auth.EmbyServerUrl))
+            return null;
+        return new
+        {
+            serverUrl = auth.EmbyServerUrl,
+            accessToken = auth.EmbyAccessToken,
+            userId = auth.UserId ?? record?.UserId ?? string.Empty,
+            userName = auth.UserName ?? record?.UserName ?? string.Empty,
+            serverId = auth.ServerId ?? record?.ServerId ?? string.Empty
+        };
+    }
+
+    private static object BuildPlayerPayload(RemotePlayerConfiguration configuration) => new
+    {
+        enabled = configuration.Enabled,
+        preferredPlayer = configuration.PreferredPlayer,
+        recommendedPlayer = configuration.RecommendedPlayer,
+        recommendedDownloadUrl = configuration.RecommendedDownloadUrl,
+        canEnable = configuration.CanEnable,
+        message = configuration.Message,
+        players = configuration.Players.Select(p => new
+        {
+            id = p.Id,
+            name = p.Name,
+            recommended = p.Recommended,
+            installed = p.Installed,
+            available = p.Available,
+            selected = p.Selected,
+            supportsInstanceReuse = p.SupportsInstanceReuse,
+            executable = p.Executable,
+            detectedExecutable = p.DetectedExecutable,
+            downloadUrl = p.DownloadUrl,
+            note = p.Note
+        }).ToList()
+    };
+
+    private static string? ReadRequestId(JsonElement root)
+    {
+        var id = GetString(root, "id");
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        return id.Length > 64 ? id[..64] : id;
+    }
+
+    private static List<string>? ReadQueueIds(JsonElement root)
+    {
+        if (!root.TryGetProperty("queueItemIds", out var queueEl) ||
+            queueEl.ValueKind != JsonValueKind.Array) return null;
+        var result = new List<string>();
+        foreach (var el in queueEl.EnumerateArray())
+        {
+            if (result.Count >= 100) break;
+            if (el.ValueKind != JsonValueKind.String) continue;
+            var id = el.GetString();
+            if (!string.IsNullOrWhiteSpace(id) && id.Length <= 128) result.Add(id);
+        }
+        return result.Count > 0 ? result : null;
+    }
+
+    private static Dictionary<string, object?> BuildPlayItemPayload(RemoteCommandResult result,
+        RemotePlaybackState state, string itemId)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["ok"] = result.Ok,
+            ["itemId"] = itemId,
+            ["target"] = BuildTarget(state),
+            ["playback"] = BuildPlayback(state)
+        };
+        if (!result.Ok)
+        {
+            payload["code"] = result.Code ?? "ERROR";
+            payload["message"] = result.Message;
+        }
+        return payload;
     }
 
     private async Task SendJsonAsync(WsClient client, object payload)
@@ -1444,7 +1744,11 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     {
         "QUEUE_BUSY" or "RATE_LIMITED" => 429,
         "UNKNOWN_COMMAND" or "INVALID_COMMAND" or "BAD_REQUEST" => 400,
-        "NO_PLAYBACK" or "NOT_SEEKABLE" or "NO_CHAPTERS" or "NO_ADJACENT_MEDIA" or "NO_SELECTION" or "NO_BINDING" => 409,
+        "AUTH_REQUIRED" or "AUTH_EXPIRED" => 401,
+        "FORBIDDEN" or "FORBIDDEN_USER" => 403,
+        "ITEM_NOT_FOUND" => 404,
+        "NO_PLAYBACK" or "NOT_SEEKABLE" or "NO_CHAPTERS" or "NO_ADJACENT_MEDIA" or "NO_SELECTION" or "NO_BINDING"
+            or "PLAYER_NOT_INSTALLED" or "PLAYER_PATH_INVALID" or "PLAYER_ERROR" or "PLAYBACK_FAILED" => 409,
         "UNSUPPORTED" => 422,
         _ => 500
     };

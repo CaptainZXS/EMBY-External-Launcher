@@ -27,6 +27,7 @@ public sealed class MpcHcAdapter : ProcessPlayerBase
     private readonly string _baseUrl;
     private readonly HttpClient _http;
     private long _lastPosition;
+    private bool _muted;
 
     public override PlayerKind Kind => PlayerKind.MpcHc;
 
@@ -82,7 +83,15 @@ public sealed class MpcHcAdapter : ProcessPlayerBase
 
     public override Task<bool> VolumeUpAsync(CancellationToken ct = default) => PostCommandAsync(CmdVolumeUp, ct: ct);
     public override Task<bool> VolumeDownAsync(CancellationToken ct = default) => PostCommandAsync(CmdVolumeDown, ct: ct);
-    public override Task<bool> ToggleMuteAsync(CancellationToken ct = default) => PostCommandAsync(CmdMute, ct: ct);
+    public override Task<bool> ToggleMuteAsync(CancellationToken ct = default) => SetMutedAsync(!_muted, ct);
+
+    public override async Task<bool> SetMutedAsync(bool muted, CancellationToken ct = default)
+    {
+        if (_muted == muted) return true;
+        var ok = await PostCommandAsync(CmdMute, ct: ct).ConfigureAwait(false);
+        if (ok) _muted = muted;
+        return ok;
+    }
 
     public override void Dispose()
     {
@@ -115,6 +124,7 @@ public sealed class MpcHcAdapter : ProcessPlayerBase
             if (vars.TryGetValue("duration", out var d) && long.TryParse(d, out var dur)) duration = dur;
             if (vars.TryGetValue("volumelevel", out var v) && long.TryParse(v, out var vol)) volume = vol;
             var muted = vars.TryGetValue("muted", out var m) && m == "1";
+            _muted = muted;
 
             if (state != PlayerState.None) _lastPosition = position * TicksPerSecond;
 

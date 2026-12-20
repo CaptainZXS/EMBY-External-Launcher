@@ -19,6 +19,7 @@ public sealed class VlcAdapter : ProcessPlayerBase
     private bool _muted;
 
     public override PlayerKind Kind => PlayerKind.Vlc;
+    public override bool SupportsInstanceReuse => true;
 
     private sealed class VlcStatus
     {
@@ -55,6 +56,50 @@ public sealed class VlcAdapter : ProcessPlayerBase
         }
     }
 
+    public override async Task<bool> ReplaceAsync(string media, long startTicks, CancellationToken ct = default)
+    {
+        if (IsRunning)
+        {
+            try
+            {
+                // Clear the playlist and play the new item inside the running VLC
+                // instance so next/previous swaps content without reopening a window.
+                await SendAsync("pl_empty", ct: ct).ConfigureAwait(false);
+                var started = await SendParameterAsync("in_play", "input", ToVlcInput(media), ct).ConfigureAwait(false);
+                if (started)
+                {
+                    if (startTicks > 0)
+                        await SeekWhenPlayingAsync(startTicks, ct).ConfigureAwait(false);
+                    return true;
+                }
+            }
+            catch { /* fall back to relaunching VLC */ }
+        }
+        return await base.ReplaceAsync(media, startTicks, ct).ConfigureAwait(false);
+    }
+
+    internal static string ToVlcInput(string media)
+    {
+        if (Uri.TryCreate(media, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps ||
+             uri.Scheme == "rtsp" || uri.Scheme == Uri.UriSchemeFile))
+            return uri.AbsoluteUri;
+        return new Uri(Path.GetFullPath(media)).AbsoluteUri;
+    }
+
+    private async Task SeekWhenPlayingAsync(long startTicks, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 12 && !ct.IsCancellationRequested; attempt++)
+        {
+            await Task.Delay(150, ct).ConfigureAwait(false);
+            var status = await GetStatusAsync(ct).ConfigureAwait(false);
+            if (status.State is not (PlayerState.Playing or PlayerState.Paused)) continue;
+            if (status.DurationTicks > 0 && startTicks >= status.DurationTicks - TicksPerSecond) return;
+            await SendAsync("seek", (startTicks / TicksPerSecond).ToString(), ct).ConfigureAwait(false);
+            return;
+        }
+    }
+
     public override Task<bool> PauseAsync(CancellationToken ct = default) => SendAsync("pl_pause", ct: ct);
     public override Task<bool> UnpauseAsync(CancellationToken ct = default) => SendAsync("pl_play", ct: ct);
     public override Task<bool> StopAsync(CancellationToken ct = default) => SendAsync("pl_stop", ct: ct);
@@ -83,9 +128,11 @@ public sealed class VlcAdapter : ProcessPlayerBase
         return SendAsync("volumedown", ct: ct);
     }
 
-    public override Task<bool> ToggleMuteAsync(CancellationToken ct = default)
+    public override Task<bool> ToggleMuteAsync(CancellationToken ct = default) => SetMutedAsync(!_muted, ct);
+
+    public override Task<bool> SetMutedAsync(bool muted, CancellationToken ct = default)
     {
-        _muted = !_muted;
+        _muted = muted;
         var value = (_muted ? 0 : _lastVolume) * 256 / 100;
         return SendAsync("volume", value.ToString(), ct);
     }
@@ -133,6 +180,21 @@ public sealed class VlcAdapter : ProcessPlayerBase
         {
             var url = $"http://127.0.0.1:{_settings.VlcHttpPort}/requests/status.json?command={command}";
             if (value is not null) url += "&val=" + Uri.EscapeDataString(value);
+            using var response = await _http.GetAsync(url, ct);
+            return response.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task<bool> SendParameterAsync(string command, string key, string value, CancellationToken ct)
+    {
+        try
+        {
+            var url = $"http://127.0.0.1:{_settings.VlcHttpPort}/requests/status.json" +
+                      $"?command={command}&{key}={Uri.EscapeDataString(value)}";
             using var response = await _http.GetAsync(url, ct);
             return response.IsSuccessStatusCode;
         }

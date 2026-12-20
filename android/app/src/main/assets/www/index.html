@@ -117,7 +117,17 @@
         <path d="M12 3v6.2M6 9.4h12" fill="none" stroke="currentColor" stroke-width="1.6"/>
         <path d="M12 8v3.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
     </symbol>
-</svg>
+    <symbol id="i-library" viewBox="0 0 24 24">
+        <rect x="3.5" y="4" width="7.2" height="7.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <rect x="13.3" y="4" width="7.2" height="7.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <rect x="3.5" y="12.8" width="7.2" height="7.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <rect x="13.3" y="12.8" width="7.2" height="7.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    </symbol>
+    <symbol id="i-external-player" viewBox="0 0 24 24">
+        <rect x="3" y="4.5" width="18" height="12.5" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path d="M9.5 20h5M12 17v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M10 8.2v5l4.4-2.5L10 8.2Z" fill="currentColor"/>
+    </symbol>
 
 <div class="app-shell">
     <header class="topbar">
@@ -139,6 +149,9 @@
                 <svg class="icon"><use href="#i-mouse"></use></svg>
                 <span>Mouse</span>
             </button>
+            <button id="playerSettingsBtn" class="icon-btn" type="button" aria-label="External player settings" title="External Player">
+                <svg class="icon"><use href="#i-external-player"></use></svg>
+            </button>
             <button id="settingsBtn" class="icon-btn" type="button" aria-label="Connection settings">
                 <svg class="icon"><use href="#i-settings"></use></svg>
             </button>
@@ -153,6 +166,17 @@
                 <svg class="icon"><use href="#i-refresh"></use></svg>
             </button>
         </div>
+
+        <button id="openLibraryBtn" class="library-entry" type="button" aria-label="Select from Library">
+            <span class="library-entry-icon" aria-hidden="true">
+                <svg class="icon"><use href="#i-library"></use></svg>
+            </span>
+            <span class="library-entry-copy">
+                <strong>Select from Library</strong>
+                <span>Browse Emby movies, shows, music and artwork</span>
+            </span>
+            <svg class="icon library-entry-arrow" aria-hidden="true"><use href="#i-forward"></use></svg>
+        </button>
 
         <section class="panel" aria-label="Navigation">
             <div class="panel-head">
@@ -292,6 +316,67 @@
             </div>
         </section>
     </main>
+
+    <main id="libraryView" class="library-view" hidden aria-label="Select from Library">
+        <div class="library-head">
+            <button id="libraryBackBtn" class="glass-icon-btn" type="button" aria-label="Back">
+                <svg class="icon"><use href="#i-back"></use></svg>
+            </button>
+            <div class="library-heading">
+                <span class="eyebrow" id="libraryEyebrow">Emby Library</span>
+                <h2 id="libraryTitle">Select from Library</h2>
+            </div>
+            <button id="libraryRefreshBtn" class="glass-icon-btn" type="button" aria-label="Refresh library">
+                <svg class="icon"><use href="#i-refresh"></use></svg>
+            </button>
+            <button id="libraryPlayerBtn" class="glass-pill-btn" type="button" aria-label="External player settings">
+                <svg class="icon"><use href="#i-external-player"></use></svg><span>Player</span>
+            </button>
+        </div>
+
+        <div id="librarySessionBar" class="library-session-bar" hidden>
+            <span id="librarySessionText" class="library-session-text"></span>
+            <button id="librarySignOutBtn" class="mini-btn" type="button">Sign out</button>
+        </div>
+
+        <div id="libraryToolbar" class="library-toolbar" hidden>
+            <div id="libraryChips" class="library-chips" role="tablist" aria-label="Emby libraries"></div>
+            <div class="library-size-row">
+                <span class="library-size-label">Artwork size</span>
+                <div id="librarySizeControl" class="size-segmented" role="group" aria-label="Artwork size">
+                    <button type="button" class="size-btn" data-size="medium">Medium</button>
+                    <button type="button" class="size-btn" data-size="large">Large</button>
+                    <button type="button" class="size-btn" data-size="extra-large">Extra Large</button>
+                </div>
+            </div>
+        </div>
+
+        <nav id="libraryCrumbs" class="library-crumbs" aria-label="Library location" hidden></nav>
+
+        <div id="libraryLibraries" class="library-list" role="list" aria-label="Emby libraries" hidden></div>
+
+        <div id="libraryState" class="library-state" hidden>
+            <div id="libraryStateSpinner" class="library-spinner" hidden aria-hidden="true"></div>
+            <div id="libraryStateIcon" class="library-state-icon" hidden aria-hidden="true">
+                <svg class="icon"><use href="#i-library"></use></svg>
+            </div>
+            <h3 id="libraryStateTitle"></h3>
+            <p id="libraryStateMessage"></p>
+            <div class="library-state-actions">
+                <button id="libraryStatePrimaryBtn" class="btn btn-primary" type="button" hidden></button>
+                <button id="libraryStateRetryBtn" class="btn btn-secondary" type="button" hidden>Retry</button>
+            </div>
+        </div>
+
+        <div id="libraryGridWrap" class="library-grid-wrap" hidden>
+            <div id="libraryGrid" class="library-grid" role="list" aria-label="Media items"></div>
+        </div>
+
+        <div id="libraryFooter" class="library-footer" hidden>
+            <span id="libraryFooterText" class="library-footer-text"></span>
+            <button id="libraryLoadMoreBtn" class="mini-btn" type="button" hidden>Load more</button>
+        </div>
+    </main>
 </div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -353,7 +438,7 @@
                 <input id="passwordInput" name="password" type="password" placeholder="Password"
                        maxlength="256" autocomplete="current-password">
             </label>
-            <p class="field-help" id="connectHelp">Use the same Emby account configured in Emby External Launcher on your PC. The password is never saved on the phone.</p>
+            <p class="field-help" id="connectHelp">Use the same Emby account configured in Emby External Launcher on your PC. The password is never saved on the phone; an authenticated Emby session token is stored securely on this device for library browsing.</p>
 
             <div id="testResult" class="test-result" role="status" aria-live="polite" hidden></div>
 
@@ -398,10 +483,33 @@
     </section>
 </div>
 
+<div id="playerBackdrop" class="sheet-backdrop" hidden>
+    <section id="playerSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="playerSheetTitle">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <header class="sheet-head">
+            <div>
+                <span class="eyebrow">Playback</span>
+                <h2 id="playerSheetTitle">External Player</h2>
+            </div>
+            <button id="closePlayerSheetBtn" class="icon-btn" type="button" aria-label="Close external player settings">
+                <svg class="icon"><use href="#i-close"></use></svg>
+            </button>
+        </header>
+        <p class="sheet-copy">Videos and audio selected from the Emby library open on your Windows PC. PotPlayer is the recommended external player and replaces the current media in an existing PotPlayer window when supported.</p>
+        <div id="playerSheetStatus" class="test-result" role="status" aria-live="polite" hidden></div>
+        <div id="playerSheetBody" class="player-sheet-body"></div>
+        <div class="sheet-actions">
+            <button id="playerSaveBtn" class="btn btn-primary" type="button">Save</button>
+            <button id="playerRefreshBtn" class="btn btn-secondary" type="button">Refresh detection</button>
+        </div>
+    </section>
+</div>
+
 <noscript>
     <div class="noscript">JavaScript is required to use the Media Remote interface.</div>
 </noscript>
 
+<script src="library.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>

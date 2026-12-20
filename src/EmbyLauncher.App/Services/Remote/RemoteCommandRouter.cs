@@ -47,7 +47,17 @@ public sealed class RemoteCommandRouter : IRemoteCommandExecutor
     private async Task<bool> ShouldUseDirectLauncherControlAsync(RemoteCommandDefinition definition,
         CancellationToken ct)
     {
-        if (!IsLauncherForeground()) return false;
+        var playback = _main.Connection.Playback;
+        if (!IsLauncherForeground())
+        {
+            // A managed external-player session belongs to the launcher even
+            // while the external window is foreground: transport commands
+            // (including previous/next content swapping) must drive that
+            // session through its adapter instead of injecting raw keys.
+            return playback?.IsExternalPlayback == true &&
+                   playback.Session.HasSession &&
+                   IsExternalTransportCommand(definition.Id);
+        }
         try
         {
             var state = await _directPlayback.GetStateAsync(ct).ConfigureAwait(false);
@@ -59,6 +69,11 @@ public sealed class RemoteCommandRouter : IRemoteCommandExecutor
         return definition.Id.StartsWith("nav.", StringComparison.Ordinal) ||
                definition.Id == "play.selected";
     }
+
+    private static bool IsExternalTransportCommand(string id) => id is
+        "play.toggle" or "play.toggleAlt" or "play.stop" or "play.previous" or "play.next" or
+        "play.rewind" or "play.rewindArrow" or "play.fastForward" or "play.fastForwardArrow" or
+        "play.skipBackward" or "play.skipForward";
 
     private static bool IsLauncherForeground()
     {

@@ -74,7 +74,8 @@ public sealed class RemoteViewModel : ObservableObject
             InstanceId = remote.InstanceId,
             DiscoveryEnabled = remote.DiscoveryEnabled,
             SessionStorePath = storePath
-        }, auth, _playbackController, _sessions, main.Logger, _commandRouter, _bindings);
+        }, auth, _playbackController, _sessions, main.Logger, _commandRouter, _bindings,
+            new EmbyRemoteLibraryController(main));
 
         _server.StatusChanged += (_, _) => OnUi(Refresh);
         _server.DevicesChanged += (_, _) => OnUi(Refresh);

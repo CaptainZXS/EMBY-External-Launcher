@@ -20,6 +20,7 @@ public sealed class MpvAdapter : ProcessPlayerBase
     private int _requestId;
 
     public override PlayerKind Kind => PlayerKind.Mpv;
+    public override bool SupportsInstanceReuse => true;
 
     public MpvAdapter(PlayerSettings settings) => _settings = settings;
 
@@ -67,6 +68,35 @@ public sealed class MpvAdapter : ProcessPlayerBase
         }
     }
 
+    public override async Task<bool> ReplaceAsync(string media, long startTicks, CancellationToken ct = default)
+    {
+        if (IsRunning && _pipe is { IsConnected: true })
+        {
+            try
+            {
+                // Load the next/previous item into the running mpv instance.
+                var response = await SendCommandAsync(new object[] { "loadfile", media, "replace" }, ct)
+                    .ConfigureAwait(false);
+                if (IsSuccess(response))
+                {
+                    await SendAsync(new object[] { "set_property", "pause", false }, ct).ConfigureAwait(false);
+                    if (startTicks > 0)
+                        await SendAsync(new[] { "seek", (startTicks / TicksPerSecond).ToString("F3"), "absolute" }, ct)
+                            .ConfigureAwait(false);
+                    return true;
+                }
+            }
+            catch { /* fall back to relaunching mpv */ }
+        }
+        return await base.ReplaceAsync(media, startTicks, ct).ConfigureAwait(false);
+    }
+
+    private static bool IsSuccess(JsonElement response) =>
+        !response.TryGetProperty("error", out var error) ||
+        error.ValueKind == JsonValueKind.Null ||
+        (error.ValueKind == JsonValueKind.String &&
+         string.Equals(error.GetString(), "success", StringComparison.OrdinalIgnoreCase));
+
     public override Task<bool> PauseAsync(CancellationToken ct = default) =>
         SendAsync(new object[] { "set_property", "pause", true }, ct);
 
@@ -95,6 +125,9 @@ public sealed class MpvAdapter : ProcessPlayerBase
 
     public override Task<bool> ToggleMuteAsync(CancellationToken ct = default) =>
         SendAsync(new[] { "cycle", "mute" }, ct);
+
+    public override Task<bool> SetMutedAsync(bool muted, CancellationToken ct = default) =>
+        SendAsync(new object[] { "set_property", "mute", muted }, ct);
 
     public override async Task<PlayerStatus> GetStatusAsync(CancellationToken ct = default)
     {

@@ -10,91 +10,124 @@
                    MediaPlayer="{Binding MediaPlayer, Mode=OneWay}">
         <!-- All controls live inside VideoView.Content so LibVLCSharp renders them
              in its transparent foreground window above the native video surface.
-             The near-transparent background (alpha 1) keeps the layered window
-             hit-testable so mouse movement/clicks can wake hidden controls. -->
+             Glass surfaces use translucent white/teal gradients with soft borders
+             and shadows (see Themes/GlassTheme.xaml and glassomorphism.md). -->
         <Grid x:Name="OverlayRoot" Background="#01000000" Focusable="True"
               MouseMove="OnMouseMove" MouseLeftButtonDown="OnMouseLeftButtonDown"
               PreviewKeyDown="OnPreviewKeyDown">
 
-            <!-- Top info bar -->
-            <Border x:Name="TopBar" VerticalAlignment="Top" Background="#99080D14" Padding="20,12">
+            <!-- Glass top bar -->
+            <Border x:Name="TopBar" Style="{StaticResource GlassPanel}" VerticalAlignment="Top"
+                    HorizontalAlignment="Stretch" Margin="22,18,22,0" Padding="12,10">
                 <Grid>
-                    <StackPanel Orientation="Horizontal">
-                        <Button Content="← Back" Style="{StaticResource GhostButton}" Command="{Binding BackCommand}"/>
-                        <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Title}" Foreground="White" FontWeight="SemiBold"
-                                       FontSize="16" TextTrimming="CharacterEllipsis" MaxWidth="620"
-                                       HorizontalAlignment="Left"/>
-                            <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" FontSize="11"/>
-                        </StackPanel>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Content="‹ Back" Style="{StaticResource GlassPillButton}"
+                            Command="{Binding BackCommand}" ToolTip="Back to details (Esc)"/>
+                    <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center" MinWidth="0">
+                        <TextBlock Text="{Binding Title}" Foreground="#FFFFFFFF" FontWeight="SemiBold"
+                                   FontSize="17" TextTrimming="CharacterEllipsis" MaxWidth="760"
+                                   HorizontalAlignment="Left"/>
+                        <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" FontSize="11"
+                                   Foreground="#C9FFFFFF" Margin="0,1,0,0"/>
                     </StackPanel>
-                    <TextBlock Text="{Binding PlaybackInfo}" Style="{StaticResource Muted}"
-                               HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="11"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Style="{StaticResource GlassChip}" Margin="0,0,8,0">
+                            <TextBlock Text="{Binding PlaybackInfo}" Foreground="#D9FFFFFF" FontSize="11"/>
+                        </Border>
+                        <Button x:Name="PipButton" Content="{Binding PictureInPictureButtonLabel}"
+                                Style="{StaticResource GlassPillButton}"
+                                Command="{Binding PictureInPictureCommand}"
+                                IsEnabled="{Binding IsPictureInPictureAvailable}"
+                                Visibility="{Binding IsPictureInPictureAvailable, Converter={StaticResource BoolToVis}}"
+                                ToolTip="Picture-in-Picture floating player (built-in player only)"
+                                Margin="0,0,8,0"/>
+                        <Button Content="Fullscreen" Style="{StaticResource GlassPillButton}"
+                                Command="{Binding FullscreenCommand}" ToolTip="Toggle fullscreen (F)"/>
+                    </StackPanel>
                 </Grid>
             </Border>
 
-            <!-- Loading -->
-            <Border Background="#CC05070B" Visibility="{Binding ShowLoading, Converter={StaticResource BoolToVis}}"
-                    HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="12" Padding="28,20">
+            <!-- Glass loading card -->
+            <Border Style="{StaticResource GlassPanelStrong}" Background="#D90B222A"
+                    Visibility="{Binding ShowLoading, Converter={StaticResource BoolToVis}}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" Padding="30,22">
                 <StackPanel>
-                    <TextBlock Text="Opening video…" Foreground="{StaticResource TextBrush}" FontSize="16"/>
-                    <ProgressBar Width="240" Height="3" IsIndeterminate="True" Margin="0,12,0,0"
-                                 Foreground="{StaticResource AccentBrush}" Background="Transparent"
+                    <TextBlock Text="Opening video…" Foreground="{StaticResource GlassTextBrush}" FontSize="16"
+                               FontWeight="SemiBold"/>
+                    <ProgressBar Width="250" Height="4" IsIndeterminate="True" Margin="0,14,0,0"
+                                 Foreground="{StaticResource GlassAccentBrushKey}" Background="#33FFFFFF"
                                  BorderThickness="0"/>
                 </StackPanel>
             </Border>
 
-            <!-- Error overlay with specific reason and retry -->
-            <Border Background="#DD05070B" Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"
-                    HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="12"
-                    Padding="28,22" MaxWidth="640">
+            <!-- Glass error overlay -->
+            <Border Style="{StaticResource GlassPanelStrong}" Background="#E60B1820"
+                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Padding="30,24" MaxWidth="640">
                 <StackPanel>
-                    <TextBlock Text="Playback error" Foreground="#FFFFB86B" FontSize="17" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource TextBrush}"
+                    <TextBlock Text="Playback error" Foreground="#FFFFD9A6" FontSize="17" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource GlassTextBrush}"
                                TextWrapping="Wrap" Margin="0,10,0,0" FontSize="13"/>
                     <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
-                        <Button Content="Retry playback" Style="{StaticResource PrimaryButton}"
+                        <Button Content="Retry playback" Style="{StaticResource GlassPillButton}"
                                 Command="{Binding RetryCommand}" IsEnabled="{Binding CanRetry}"/>
-                        <Button Content="Back" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                        <Button Content="Back" Style="{StaticResource GlassPillButton}" Margin="10,0,0,0"
                                 Command="{Binding BackCommand}"/>
                     </StackPanel>
                 </StackPanel>
             </Border>
 
-            <!-- Auto-hiding transport controls -->
-            <Border x:Name="ControlsPanel" VerticalAlignment="Bottom" Background="#E6080D14" Padding="22,12,22,14"
+            <!-- Large frosted play/pause circle (reference glass player) -->
+            <Button x:Name="CenterPlayButton" Style="{StaticResource GlassPlayButton}"
+                    Command="{Binding TogglePlayCommand}" HorizontalAlignment="Center"
+                    VerticalAlignment="Center" ToolTip="Play / Pause"
+                    Visibility="{Binding ShowCenterPlay, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="{Binding PlayPauseGlyph}" Foreground="#F7FFFFFF" FontSize="30"
+                           FontWeight="SemiBold" Margin="4,0,0,0"/>
+            </Button>
+
+            <!-- Auto-hiding glass transport panel -->
+            <Border x:Name="ControlsPanel" Style="{StaticResource GlassPanelStrong}"
+                    VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                    MaxWidth="1240" Margin="22,0,22,20" Padding="18,12,18,14"
                     MouseEnter="OnControlsMouseEnter" MouseLeave="OnControlsMouseLeave">
                 <StackPanel>
-                    <!-- Timeline (click anywhere or drag; commits a single seek on release) -->
-                    <Grid Margin="0,0,0,6">
+                    <!-- Timeline: glass track, glow thumb, click/drag commit on release -->
+                    <Grid Margin="0,0,0,7">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Grid Grid.Column="0">
                             <Slider x:Name="SeekBar" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05"
-                                    Value="{Binding PositionFraction, Mode=OneWay}" Height="24"
+                                    Value="{Binding PositionFraction, Mode=OneWay}" Height="28"
                                     IsEnabled="{Binding CanSeek}"
+                                    Style="{StaticResource GlassSlider}"
                                     PreviewMouseLeftButtonDown="OnSeekMouseDown"
                                     PreviewMouseMove="OnSeekMouseMove"
                                     PreviewMouseLeftButtonUp="OnSeekMouseUp"
-                                    LostMouseCapture="OnSeekLostCapture"
-                                    Foreground="{StaticResource AccentBrush}"/>
-                            <Border HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-30,0,0"
-                                    Background="{StaticResource AccentBrush}" CornerRadius="4" Padding="9,3"
+                                    LostMouseCapture="OnSeekLostCapture"/>
+                            <Border HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-32,0,0"
+                                    Background="#CC1E3A44" BorderBrush="#80FFFFFF" BorderThickness="1"
+                                    CornerRadius="10" Padding="9,3"
                                     Visibility="{Binding IsSeekPreviewVisible, Converter={StaticResource BoolToVis}}"
                                     IsHitTestVisible="False">
                                 <TextBlock Text="{Binding SeekPreviewText}" Foreground="White" FontSize="12"
                                            FontWeight="SemiBold"/>
                             </Border>
                         </Grid>
-                        <TextBlock Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"
-                                   Foreground="{StaticResource TextBrush}" FontSize="12">
+                        <TextBlock Grid.Column="1" Margin="14,0,4,0" VerticalAlignment="Center"
+                                   Foreground="#F2FFFFFF" FontSize="12" FontFamily="Segoe UI">
                             <Run Text="{Binding PositionText, Mode=OneWay}"/><Run Text=" / "/><Run Text="{Binding DurationText, Mode=OneWay}"/>
                         </TextBlock>
                     </Grid>
 
-                    <!-- Transport + volume + speed/fullscreen -->
+                    <!-- Transport + volume + speed -->
                     <Grid Margin="0,4,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -102,91 +135,95 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="Prev video" Style="{StaticResource GhostButton}" Padding="10,7"
+                            <Button Content="⏮" Style="{StaticResource GlassIconButton}"
                                     Command="{Binding PreviousVideoCommand}"
                                     IsEnabled="{Binding CanPreviousVideo}"
                                     ToolTip="Previous video (Ctrl+Left)"/>
-                            <Button Content="{Binding PlayPauseLabel}" Style="{StaticResource GhostButton}"
-                                    Command="{Binding TogglePlayCommand}" Width="82" Margin="6,0,0,0"/>
-                            <Button Content="Stop" Style="{StaticResource GhostButton}"
-                                    Command="{Binding StopCommand}" Margin="6,0,0,0"/>
-                            <Button Content="Next video" Style="{StaticResource GhostButton}" Padding="10,7"
-                                    Margin="6,0,0,0" Command="{Binding NextVideoCommand}"
-                                    IsEnabled="{Binding CanNextVideo}"
-                                    ToolTip="Next video (Ctrl+Right)"/>
-                            <Button Content="Prev chapter" Style="{StaticResource GhostButton}" Padding="10,7"
-                                    Margin="14,0,0,0" Command="{Binding PreviousChapterCommand}"
+                            <Button Content="⏪" Style="{StaticResource GlassIconButton}" Margin="6,0,0,0"
+                                    Command="{Binding PreviousChapterCommand}"
                                     IsEnabled="{Binding CanPreviousChapter}"
                                     ToolTip="Previous chapter (PageUp)"/>
-                            <Button Content="Next chapter" Style="{StaticResource GhostButton}" Padding="10,7"
-                                    Margin="6,0,0,0" Command="{Binding NextChapterCommand}"
+                            <Button Content="{Binding PlayPauseGlyph}" Style="{StaticResource GlassIconButton}"
+                                    Margin="8,0,0,0" FontSize="15"
+                                    Command="{Binding TogglePlayCommand}"
+                                    ToolTip="Play / Pause (Space)"/>
+                            <Button Content="Stop" Style="{StaticResource GlassPillButton}" Margin="8,0,0,0"
+                                    Command="{Binding StopCommand}"/>
+                            <Button Content="⏩" Style="{StaticResource GlassIconButton}" Margin="8,0,0,0"
+                                    Command="{Binding NextChapterCommand}"
                                     IsEnabled="{Binding CanNextChapter}"
                                     ToolTip="Next chapter (PageDown)"/>
+                            <Button Content="⏭" Style="{StaticResource GlassIconButton}" Margin="6,0,0,0"
+                                    Command="{Binding NextVideoCommand}"
+                                    IsEnabled="{Binding CanNextVideo}"
+                                    ToolTip="Next video (Ctrl+Right)"/>
                         </StackPanel>
+
                         <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center"
                                     VerticalAlignment="Center">
-                            <Button Content="{Binding MuteLabel}" Style="{StaticResource GhostButton}"
+                            <Button Content="{Binding MuteGlyph}" Style="{StaticResource GlassIconButton}"
                                     Command="{Binding MuteCommand}" IsEnabled="{Binding HasAudio}"
-                                    ToolTip="Mute / unmute (M)"/>
-                            <Slider x:Name="VolumeBar" Width="120" Minimum="0" Maximum="1"
+                                    ToolTip="{Binding MuteLabel}"/>
+                            <Slider x:Name="VolumeBar" Width="130" Minimum="0" Maximum="1"
                                     IsEnabled="{Binding HasAudio}" VerticalAlignment="Center" Margin="8,0,0,0"
                                     Value="{Binding VolumeFraction, Mode=OneWay}"
+                                    Style="{StaticResource GlassSlider}"
                                     PreviewMouseLeftButtonDown="OnVolumeMouseDown"
                                     PreviewMouseMove="OnVolumeMouseMove"
                                     PreviewMouseLeftButtonUp="OnVolumeMouseUp"
-                                    LostMouseCapture="OnVolumeLostCapture"
-                                    Foreground="{StaticResource AccentBrush}"/>
-                            <TextBlock Text="{Binding VolumeText}" Foreground="{StaticResource TextBrush}"
+                                    LostMouseCapture="OnVolumeLostCapture"/>
+                            <TextBlock Text="{Binding VolumeText}" Foreground="#F2FFFFFF"
                                        FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0" MinWidth="38"/>
                         </StackPanel>
+
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="Speed" Style="{StaticResource Muted}" VerticalAlignment="Center"
-                                       Margin="0,0,6,0"/>
-                            <ComboBox Width="82" ItemsSource="{Binding PlaybackRates}"
+                            <TextBlock Text="Speed" Foreground="#C9FFFFFF" VerticalAlignment="Center"
+                                       Margin="0,0,6,0" FontSize="12"/>
+                            <ComboBox Width="82" Height="30" ItemsSource="{Binding PlaybackRates}"
                                       SelectedItem="{Binding SelectedPlaybackRate, Mode=TwoWay}"
                                       ToolTip="Playback speed ([ / ])"/>
-                            <Button Content="{Binding FullscreenLabel}" Style="{StaticResource GhostButton}"
-                                    Command="{Binding FullscreenCommand}" Margin="8,0,0,0"
-                                    ToolTip="Toggle fullscreen (F)"/>
                         </StackPanel>
                     </Grid>
 
-                    <!-- Track and chapter selectors -->
-                    <Grid Margin="0,8,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="Audio" Style="{StaticResource Muted}" VerticalAlignment="Center"
-                                       Margin="0,0,6,0"/>
-                            <ComboBox Width="170" ItemsSource="{Binding AudioTracks}" DisplayMemberPath="Name"
-                                      SelectedValuePath="Index"
-                                      SelectedValue="{Binding SelectedAudioIndex, Mode=TwoWay}"
-                                      IsEnabled="{Binding HasAudio}"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
-                            <TextBlock Text="Subtitles" Style="{StaticResource Muted}" VerticalAlignment="Center"
-                                       Margin="0,0,6,0"/>
-                            <ComboBox Width="170" ItemsSource="{Binding SubtitleTracks}" DisplayMemberPath="Name"
-                                      SelectedValuePath="Index"
-                                      SelectedValue="{Binding SelectedSubtitleIndex, Mode=TwoWay}"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
-                            <TextBlock Text="Chapters" Style="{StaticResource Muted}" VerticalAlignment="Center"
-                                       Margin="0,0,6,0"/>
-                            <ComboBox x:Name="ChaptersBox" Width="230" ItemsSource="{Binding Chapters}"
-                                      DisplayMemberPath="Display" IsEnabled="{Binding HasChapters}"
-                                      SelectionChanged="OnChapterSelectionChanged"/>
-                        </StackPanel>
-                        <TextBlock Grid.Column="3" Text="{Binding CurrentChapterText}" Style="{StaticResource Muted}"
-                                   HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0"
-                                   TextTrimming="CharacterEllipsis"/>
-                    </Grid>
+                    <!-- Track and chapter selectors in a subtle glass strip -->
+                    <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
+                            CornerRadius="14" Padding="10,7" Margin="0,9,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Audio" Foreground="#C9FFFFFF" VerticalAlignment="Center"
+                                           Margin="0,0,6,0" FontSize="12"/>
+                                <ComboBox Width="160" Height="28" ItemsSource="{Binding AudioTracks}" DisplayMemberPath="Name"
+                                          SelectedValuePath="Index"
+                                          SelectedValue="{Binding SelectedAudioIndex, Mode=TwoWay}"
+                                          IsEnabled="{Binding HasAudio}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                                <TextBlock Text="Subtitles" Foreground="#C9FFFFFF" VerticalAlignment="Center"
+                                           Margin="0,0,6,0" FontSize="12"/>
+                                <ComboBox Width="160" Height="28" ItemsSource="{Binding SubtitleTracks}" DisplayMemberPath="Name"
+                                          SelectedValuePath="Index"
+                                          SelectedValue="{Binding SelectedSubtitleIndex, Mode=TwoWay}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                                <TextBlock Text="Chapters" Foreground="#C9FFFFFF" VerticalAlignment="Center"
+                                           Margin="0,0,6,0" FontSize="12"/>
+                                <ComboBox x:Name="ChaptersBox" Width="210" Height="28" ItemsSource="{Binding Chapters}"
+                                          DisplayMemberPath="Display" IsEnabled="{Binding HasChapters}"
+                                          SelectionChanged="OnChapterSelectionChanged"/>
+                            </StackPanel>
+                            <TextBlock Grid.Column="3" Text="{Binding CurrentChapterText}" Foreground="#C9FFFFFF"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0"
+                                       FontSize="11.5" TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                    </Border>
 
-                    <TextBlock Style="{StaticResource Muted}" FontSize="11" Margin="0,6,0,0"
+                    <TextBlock Foreground="#99FFFFFF" FontSize="10.5" Margin="2,7,0,0"
                                Text="Space play/pause · Left/Right seek 10s · Up/Down volume · PgUp/PgDn chapters · Ctrl+Left/Right prev/next video · [ ] speed · F fullscreen · M mute · Esc back"/>
                 </StackPanel>
             </Border>

@@ -19,6 +19,7 @@ public partial class App : Application
     public static string? PlaybackInitializationError { get; private set; }
     private static LibVlcEngine? _videoEngine;
     private static LibVlcEngine? _audioEngine;
+    private static VideoPlayerViewModel? _videoViewModel;
 
 #if DEBUG
     private const bool IsDebugBuild = true;
@@ -101,6 +102,7 @@ public partial class App : Application
             var facade = new AppPlaybackFacade(Connection, router);
 
             var videoVm = new VideoPlayerViewModel(facade, router, _videoEngine, MainVm, Logger);
+            _videoViewModel = videoVm;
             var audioVm = new AudioPlayerViewModel(facade, router, _audioEngine, MainVm, Logger);
             var videoView = new Views.VideoPlayerView(videoVm);
             var audioView = new Views.AudioPlayerView(audioVm);
@@ -121,6 +123,8 @@ public partial class App : Application
         Logger.Info("Startup", "Showing the main window...");
         window.Show();
         Logger.Info("Startup", "Main window shown.");
+        if (_videoViewModel is not null)
+            Services.PictureInPictureService.Initialize(_videoViewModel, window);
 
         var shortcuts = ShortcutService.Apply(window, Settings.Current.Keyboard, MainVm);
         Logger.Info("Startup", $"{shortcuts} keyboard shortcut(s) registered.");
@@ -252,6 +256,8 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         Logger.Info("Startup", $"Application exiting with code {e.ApplicationExitCode}.");
+        try { Services.PictureInPictureService.PrepareShutdown(); }
+        catch { /* already gone */ }
         // Stop accepting remote-control connections cleanly before the process exits.
         try
         {

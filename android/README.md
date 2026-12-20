@@ -1,6 +1,30 @@
 # Emby Remote Android App
 
-Android WebView remote for Emby External Launcher.
+Android WebView remote and library browser for Emby External Launcher.
+
+## Select from Library
+
+- The remote interface exposes **Select from Library** (kept separate from the
+  keyboard/touchpad remote; Android back returns through library selection).
+- Libraries come from `GET /Users/{userId}/Views`; collections use
+  `GET /Users/{userId}/Items` with polished hierarchy rules (Movies, TV Shows →
+  Seasons → Episodes, Music artists → albums → tracks, folders), 60-item
+  pagination and nested breadcrumb navigation.
+- Artwork uses real Emby image tags through the native `/emby-image` proxy
+  (`X-Emby-Token` added natively, 24 MB LRU cache). Grid sizes Medium / Large /
+  Extra Large keep artwork aspect ratio and cap the visible grid at 2×2 with
+  scrolling for the rest.
+- The authenticated Emby access token returned by the receiver after the
+  existing username/password sign-in is stored only in native
+  `EmbySessionStore` (Android Keystore AES-GCM) and reused through the native
+  `embyRequest` bridge; it is never written to localStorage or logged.
+- Tapping a playable video/audio item sends `playItem` to the Windows receiver,
+  which launches the configured external player (PotPlayer recommended) or the
+  in-app player. External Player settings (`playerSettings`/`setPlayerSettings`)
+  show PotPlayer as recommended with the official https://potplayer.tv/ link,
+  detection, manual path and enable toggle.
+- Logic tests: `node tests/RemoteLibraryTests/remote_library.test.js` (run from
+  the repo root).
 
 ## Integration
 

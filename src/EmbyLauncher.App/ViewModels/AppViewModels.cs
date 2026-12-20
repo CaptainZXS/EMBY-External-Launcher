@@ -162,7 +162,13 @@ public sealed class MainViewModel : ObservableObject
         }
         else if (_connection.Playback is not null)
         {
-            var ok = await _connection.Playback.StartWithOptionsAsync(item, null, null, null, null, transcode);
+            // External players manage their own window; close a floating PiP
+            // window and hide PiP availability for the built-in player.
+            Services.PictureInPictureService.Close();
+            VideoPlayerVm?.NotifyExternalPlaybackChanged();
+            var ok = await _connection.Playback.StartWithOptionsAsync(
+                item, null, null, null, null, transcode, queue: queue);
+            VideoPlayerVm?.NotifyExternalPlaybackChanged();
             if (!ok) ShowToast("The external player could not be started.");
         }
         else ShowToast("Connect to a server before playing media.");

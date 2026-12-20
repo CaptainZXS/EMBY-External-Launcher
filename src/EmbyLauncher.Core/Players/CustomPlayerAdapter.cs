@@ -34,6 +34,7 @@ public sealed class CustomPlayerAdapter : ProcessPlayerBase
     public override Task<bool> VolumeUpAsync(CancellationToken ct = default) => Task.FromResult(false);
     public override Task<bool> VolumeDownAsync(CancellationToken ct = default) => Task.FromResult(false);
     public override Task<bool> ToggleMuteAsync(CancellationToken ct = default) => Task.FromResult(false);
+    public override Task<bool> SetMutedAsync(bool muted, CancellationToken ct = default) => Task.FromResult(false);
     public override Task<PlayerStatus> GetStatusAsync(CancellationToken ct = default) =>
         Task.FromResult(IsRunning
             ? new PlayerStatus { State = PlayerState.Playing }

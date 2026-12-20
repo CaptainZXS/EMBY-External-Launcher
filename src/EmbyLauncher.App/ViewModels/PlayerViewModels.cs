@@ -101,6 +101,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
     private PlaybackSource? _lastSource;
     private bool _nextVideoAvailable;
     private bool _previousVideoAvailable;
+    private bool _isPictureInPictureActive;
 
     public VideoPlayerViewModel(AppPlaybackFacade playback, PlaybackEngineRouter router,
         LibVlcEngine engine, MainViewModel main, AppLogger logger)
@@ -131,6 +132,8 @@ public sealed class VideoPlayerViewModel : ObservableObject
         PreviousChapterCommand = new RelayCommand(_ => _ = PreviousChapterAsync(), _ => CanPreviousChapter);
         NextChapterCommand = new RelayCommand(_ => _ = NextChapterAsync(), _ => CanNextChapter);
         RetryCommand = new RelayCommand(_ => _ = RetryAsync(), _ => CanRetry);
+        PictureInPictureCommand = new RelayCommand(_ => PictureInPictureService.Toggle(this),
+            _ => IsPictureInPictureAvailable);
     }
 
     public MediaPlayer MediaPlayer => _engine.Player;
@@ -148,10 +151,59 @@ public sealed class VideoPlayerViewModel : ObservableObject
     public RelayCommand PreviousChapterCommand { get; }
     public RelayCommand NextChapterCommand { get; }
     public RelayCommand RetryCommand { get; }
+    public RelayCommand PictureInPictureCommand { get; }
 
     public string Title { get => _title; set => Set(ref _title, value); }
     public BaseItemDto? CurrentItem => _item;
     public bool HasMedia => _item is not null;
+
+    /// <summary>
+    /// PiP belongs to the built-in player only. When playback is handed off to
+    /// an external player (PotPlayer, VLC, etc.) that player owns its window, so
+    /// Picture-in-Picture is unavailable and its button is hidden.
+    /// </summary>
+    public bool IsPictureInPictureAvailable =>
+        HasMedia && _main.Connection?.Playback?.IsExternalPlayback != true;
+
+    public bool IsPictureInPictureActive
+    {
+        get => _isPictureInPictureActive;
+        internal set
+        {
+            if (!Set(ref _isPictureInPictureActive, value)) return;
+            OnPropertyChanged(nameof(PictureInPictureButtonLabel));
+        }
+    }
+
+    public string PictureInPictureButtonLabel => IsPictureInPictureActive ? "Exit PiP" : "PiP";
+
+    /// <summary>Real source aspect ratio (width / height), used by the PiP window.</summary>
+    public double VideoAspectRatio
+    {
+        get
+        {
+            var track = _lastSource?.VideoTrack;
+            if (track?.Width is > 0 && track.Height is > 0)
+                return (double)track.Width.Value / track.Height.Value;
+            var stream = _item?.MediaSources?.FirstOrDefault()?.MediaStreams?
+                .FirstOrDefault(s => s.Type == MediaStreamType.Video && s.Width is > 0 && s.Height is > 0);
+            if (stream?.Width is > 0 && stream.Height is > 0)
+                return (double)stream.Width.Value / stream.Height.Value;
+            return 16.0 / 9.0;
+        }
+    }
+
+    public string PlayPauseGlyph => !IsPlaying || IsPaused ? "▶" : "⏸";
+    public string MuteGlyph => IsMuted || Volume == 0 ? "🔇" : "🔊";
+
+    /// <summary>Re-evaluate PiP availability after external playback was requested.</summary>
+    public void NotifyExternalPlaybackChanged()
+    {
+        OnPropertyChanged(nameof(IsPictureInPictureAvailable));
+        PictureInPictureCommand.RaiseCanExecuteChanged();
+        if (!IsPictureInPictureAvailable && IsPictureInPictureActive)
+            PictureInPictureService.Close();
+    }
     public string Subtitle { get => _subtitle; set => Set(ref _subtitle, value); }
     public string ErrorText
     {
@@ -266,6 +318,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
             if (!Set(ref _volume, clamped)) return;
             OnPropertyChanged(nameof(VolumeFraction));
             OnPropertyChanged(nameof(VolumeText));
+            OnPropertyChanged(nameof(MuteGlyph));
         }
     }
     public double VolumeFraction => Volume / 100.0;
@@ -273,7 +326,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
     public bool IsMuted
     {
         get => _isMuted;
-        set { if (Set(ref _isMuted, value)) OnPropertyChanged(nameof(MuteLabel)); }
+        set { if (Set(ref _isMuted, value)) { OnPropertyChanged(nameof(MuteLabel)); OnPropertyChanged(nameof(MuteGlyph)); } }
     }
     public string MuteLabel => IsMuted ? "Unmute" : "Mute";
     public bool HasAudio { get => _hasAudio; private set => Set(ref _hasAudio, value); }
@@ -281,18 +334,25 @@ public sealed class VideoPlayerViewModel : ObservableObject
     public bool IsLoading
     {
         get => _isLoading;
-        set { if (Set(ref _isLoading, value)) OnPropertyChanged(nameof(ShowLoading)); }
+        set
+        {
+            if (!Set(ref _isLoading, value)) return;
+            OnPropertyChanged(nameof(ShowLoading));
+            OnPropertyChanged(nameof(ShowCenterPlay));
+        }
     }
     public bool ShowLoading => IsLoading && !HasError;
+    /// <summary>Central glass play circle is hidden while loading or showing an error.</summary>
+    public bool ShowCenterPlay => !ShowLoading && !HasError;
     public bool IsPlaying
     {
         get => _isPlaying;
-        set { if (Set(ref _isPlaying, value)) OnPropertyChanged(nameof(PlayPauseLabel)); }
+        set { if (Set(ref _isPlaying, value)) { OnPropertyChanged(nameof(PlayPauseLabel)); OnPropertyChanged(nameof(PlayPauseGlyph)); } }
     }
     public bool IsPaused
     {
         get => _isPaused;
-        private set { if (Set(ref _isPaused, value)) OnPropertyChanged(nameof(PlayPauseLabel)); }
+        private set { if (Set(ref _isPaused, value)) { OnPropertyChanged(nameof(PlayPauseLabel)); OnPropertyChanged(nameof(PlayPauseGlyph)); } }
     }
     public string PlayPauseLabel => !IsPlaying || IsPaused ? "Play" : "Pause";
     public bool IsFullscreen
@@ -423,6 +483,10 @@ public sealed class VideoPlayerViewModel : ObservableObject
             }
 
             _item = full;
+            OnPropertyChanged(nameof(HasMedia));
+            OnPropertyChanged(nameof(IsPictureInPictureAvailable));
+            OnPropertyChanged(nameof(VideoAspectRatio));
+            PictureInPictureCommand.RaiseCanExecuteChanged();
             if (!preserveQueue)
             {
                 _queue.Clear();
@@ -535,6 +599,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
         HasAudio = source.AudioTracks.Count > 0;
         CanSeek = source.CanSeek;
         if (source.RunTimeTicks > 0 && DurationTicks <= 0) DurationTicks = source.RunTimeTicks;
+        OnPropertyChanged(nameof(VideoAspectRatio));
     }
 
     private void LoadChapters(BaseItemDto item)
@@ -648,6 +713,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
             _hasError = true;
             OnPropertyChanged(nameof(HasError));
             OnPropertyChanged(nameof(ShowLoading));
+            OnPropertyChanged(nameof(ShowCenterPlay));
             CanRetry = info.IsRetryable;
             IsLoading = false;
         });
@@ -660,6 +726,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
         ErrorText = string.Empty;
         OnPropertyChanged(nameof(HasError));
         OnPropertyChanged(nameof(ShowLoading));
+        OnPropertyChanged(nameof(ShowCenterPlay));
         CanRetry = false;
     }
 
@@ -914,6 +981,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
 
     public async Task StopAndCloseAsync()
     {
+        if (IsPictureInPictureActive) PictureInPictureService.Close();
         await StopAsync();
         IsFullscreen = false;
         _router.SetActive(null);
@@ -922,6 +990,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
 
     public async Task CloseAsync()
     {
+        if (IsPictureInPictureActive) PictureInPictureService.Close();
         await StopAsync();
         IsFullscreen = false;
         _router.SetActive(null);

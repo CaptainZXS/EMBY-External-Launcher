@@ -1,6 +1,6 @@
 namespace EmbyLauncher.Core.Players;
 
-public enum PlayerKind { MpcHc, Vlc, Mpv, Custom }
+public enum PlayerKind { MpcHc, Vlc, Mpv, PotPlayer, Custom }
 
 public enum PlayerState { None, Playing, Paused, Stopped }
 
@@ -19,10 +19,18 @@ public interface IPlayerAdapter : IDisposable
     bool CanControl { get; }
     bool CanSeek { get; }
     bool IsRunning { get; }
+    /// <summary>True when the adapter can load new media into the existing player instance.</summary>
+    bool SupportsInstanceReuse { get; }
 
     event EventHandler? Exited;
 
     Task<bool> PlayAsync(string media, long startTicks, CancellationToken ct = default);
+    /// <summary>
+    /// Switch the content played by this adapter (next/previous item). Adapters
+    /// with a control interface load the new media into the running player;
+    /// launch-only adapters close the old process and start a fresh instance.
+    /// </summary>
+    Task<bool> ReplaceAsync(string media, long startTicks, CancellationToken ct = default);
     Task<bool> PauseAsync(CancellationToken ct = default);
     Task<bool> UnpauseAsync(CancellationToken ct = default);
     Task<bool> StopAsync(CancellationToken ct = default);
@@ -31,5 +39,7 @@ public interface IPlayerAdapter : IDisposable
     Task<bool> VolumeUpAsync(CancellationToken ct = default);
     Task<bool> VolumeDownAsync(CancellationToken ct = default);
     Task<bool> ToggleMuteAsync(CancellationToken ct = default);
+    /// <summary>Set the mute state explicitly (used to keep the adapter in sync with the session).</summary>
+    Task<bool> SetMutedAsync(bool muted, CancellationToken ct = default);
     Task<PlayerStatus> GetStatusAsync(CancellationToken ct = default);
 }

@@ -15,7 +15,8 @@ public enum PreferredPlayer
     MpcHc,
     Vlc,
     Mpv,
-    Custom
+    Custom,
+    PotPlayer
 }
 
 public enum PlaybackMode
@@ -95,7 +96,13 @@ public sealed class PathMapping
 
 public sealed class PlayerSettings
 {
-    public PreferredPlayer DefaultPlayer { get; set; } = PreferredPlayer.Automatic;
+    /// <summary>PotPlayer is the recommended/preferred external player.</summary>
+    public PreferredPlayer DefaultPlayer { get; set; } = PreferredPlayer.PotPlayer;
+
+    /// <summary>PotPlayer (recommended). Manual override for automatic detection.</summary>
+    public string PotPlayerExecutable { get; set; } = string.Empty;
+    /// <summary>Optional launch template; {url}/{path} = media, {start} = resume seconds.</summary>
+    public string PotPlayerArguments { get; set; } = string.Empty;
 
     public string MpcHcExecutable { get; set; } = string.Empty;
     public string MpcHcArguments { get; set; } = "/play /fullscreen /start {s} /close";
@@ -141,6 +148,7 @@ public sealed class AppSettings
     public NotificationPreferences Notifications { get; set; } = new();
     public KeyboardSettings Keyboard { get; set; } = new();
     public RemoteSettings Remote { get; set; } = new();
+    public PictureInPictureSettings PictureInPicture { get; set; } = new();
 }
 
 /// <summary>Persisted settings for the in-process Emby Remote LAN server.</summary>
@@ -175,6 +183,22 @@ public sealed class PerformanceSettings
 }
 
 public enum ThemeMode { Dark, Light, System }
+
+/// <summary>Picture-in-Picture topmost ("pin") behavior.</summary>
+public enum PipPinMode
+{
+    /// <summary>Keep the PiP window above other windows at all times.</summary>
+    Always,
+    /// <summary>Never force the PiP window above other windows.</summary>
+    Never,
+    /// <summary>Stay above other windows while playing; release when paused or stopped.</summary>
+    WhilePlaying
+}
+
+public sealed class PictureInPictureSettings
+{
+    public PipPinMode PinMode { get; set; } = PipPinMode.Always;
+}
 
 public sealed class GeneralSettings
 {

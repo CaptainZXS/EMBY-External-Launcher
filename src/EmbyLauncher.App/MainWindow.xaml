@@ -5,6 +5,7 @@
         xmlns:ctx="clr-namespace:EmbyLauncher.App.Services"
         xmlns:conv="clr-namespace:EmbyLauncher.App.Converters"
         Title="Emby External Launcher"
+        Icon="pack://application:,,,/EmbyLauncher.App;component/Assets/Icon.png"
         WindowStyle="None" ResizeMode="NoResize" WindowState="Maximized"
         MinHeight="480" MinWidth="640"
         Background="{StaticResource WindowBrush}"

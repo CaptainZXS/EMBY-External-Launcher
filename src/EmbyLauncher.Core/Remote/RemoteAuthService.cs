@@ -85,7 +85,11 @@ public sealed class RemoteAuthService
             }
 
             _logger.Info("Remote", $"Emby account '{userName}' authenticated for remote control.");
-            return new RemoteAuthResult(true, null, "Authenticated", userId, userName, serverId);
+            // The issued Emby access token is handed to the Android client once
+            // (over the authenticated LAN session) so it can persist it securely
+            // and browse the library directly. It is never logged.
+            return new RemoteAuthResult(true, null, "Authenticated", userId, userName, serverId,
+                api.BaseUrl, result.Token ?? api.Token);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

@@ -6,7 +6,9 @@
         <StackPanel Margin="32,26,32,60" MaxWidth="940" HorizontalAlignment="Left">
             <TextBlock Text="Player settings" Style="{StaticResource Heading}"/>
             <TextBlock Text="Configure the external player and how media is resolved" Style="{StaticResource Muted}"
-                       Margin="0,4,0,20"/>
+                       Margin="0,4,0,6"/>
+            <TextBlock Text="External video playback is used when 'Use the internal video player' is unchecked in Settings → Playback. Emby Remote Next/Previous swaps the item playing in the external player (VLC and mpv switch in place; MPC-HC and custom players relaunch)."
+                       Style="{StaticResource Muted}" MaxWidth="820" HorizontalAlignment="Left" Margin="0,0,0,20"/>
 
             <Border Style="{StaticResource Card}" Margin="0,0,0,16">
                 <StackPanel>
@@ -32,6 +34,32 @@
                                      Margin="0,6,0,0"/>
                         </StackPanel>
                     </Grid>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="PotPlayer (Recommended)" Style="{StaticResource Subheading}"/>
+                    <TextBlock Text="Recommended external video and audio player. When already running, /current switches the existing PotPlayer window to the newly selected item instead of opening another instance."
+                               Style="{StaticResource Muted}" Margin="0,2,0,10" TextWrapping="Wrap"/>
+                    <CheckBox Content="Enable external player for Media Remote library playback"
+                              IsChecked="{Binding EnableExternalPlayer, Mode=TwoWay}" Margin="0,0,0,9"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBox Text="{Binding Players.PotPlayerExecutable}" Height="34" ToolTip="Path to PotPlayerMini64.exe"/>
+                        <Button Grid.Column="1" Content="Detect" Style="{StaticResource GhostButton}" Height="34"
+                                Margin="8,0,0,0" Command="{Binding DetectPotPlayerCommand}"/>
+                        <Button Grid.Column="2" Content="Download PotPlayer" Style="{StaticResource GhostButton}" Height="34"
+                                Margin="8,0,0,0" Command="{Binding OpenPotPlayerWebsiteCommand}"
+                                ToolTip="Open the official PotPlayer website (https://potplayer.tv/)"/>
+                    </Grid>
+                    <TextBlock Text="{Binding PotPlayerDetectedPath, StringFormat=Detected: {0}}" Style="{StaticResource Muted}"
+                               Margin="0,6,0,0" TextWrapping="Wrap"/>
+                    <TextBlock Text="PotPlayer must be installed from https://potplayer.tv/ (or its executable path entered above) before enabling it."
+                               Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                    <TextBlock Text="Arguments ({url}/{path} = media, {start} = resume seconds)" Style="{StaticResource Muted}"
+                               Margin="0,10,0,4"/>
+                    <TextBox Text="{Binding Players.PotPlayerArguments}" Height="34"/>
                 </StackPanel>
             </Border>
 

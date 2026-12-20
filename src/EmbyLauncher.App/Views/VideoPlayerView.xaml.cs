@@ -18,6 +18,7 @@ public partial class VideoPlayerView : UserControl
     private bool _mouseOverControls;
     private bool _controlsVisible = true;
     private bool _syncingChapter;
+    private bool _pipWasActive;
 
     public VideoPlayerView(VideoPlayerViewModel viewModel)
     {
@@ -33,7 +34,9 @@ public partial class VideoPlayerView : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        VideoSurface.MediaPlayer = _vm.MediaPlayer;
+        _pipWasActive = _vm.IsPictureInPictureActive;
+        if (_pipWasActive) DetachVideoSurface();
+        else VideoSurface.MediaPlayer = _vm.MediaPlayer;
         OverlayRoot.Focus();
         Focus();
         ShowChrome(animate: false);
@@ -53,6 +56,19 @@ public partial class VideoPlayerView : UserControl
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(VideoPlayerViewModel.IsPictureInPictureActive))
+        {
+            if (_vm.IsPictureInPictureActive)
+            {
+                _pipWasActive = true;
+                DetachVideoSurface();
+            }
+            else if (_pipWasActive)
+            {
+                _pipWasActive = false;
+                ReattachVideoSurface();
+            }
+        }
         if (e.PropertyName is nameof(VideoPlayerViewModel.CurrentChapterIndex) or nameof(VideoPlayerViewModel.HasChapters))
             SyncChapterSelection();
         if (e.PropertyName is nameof(VideoPlayerViewModel.IsPlaying) or nameof(VideoPlayerViewModel.IsPaused)
@@ -60,6 +76,27 @@ public partial class VideoPlayerView : UserControl
         {
             if (_vm.HasError || _vm.ShowLoading || !_vm.IsPlaying || _vm.IsPaused) ShowChrome();
             KickHideTimer();
+        }
+    }
+
+    /// <summary>Release the native video handle while the PiP window renders the same MediaPlayer.</summary>
+    private void DetachVideoSurface()
+    {
+        try { VideoSurface.MediaPlayer = null; }
+        catch (Exception ex) { App.Logger?.Debug("Player", $"PiP video detach skipped: {ex.Message}"); }
+    }
+
+    /// <summary>Re-attach the shared MediaPlayer to the in-app player after PiP closes.</summary>
+    private void ReattachVideoSurface()
+    {
+        try
+        {
+            VideoSurface.MediaPlayer = null;
+            VideoSurface.MediaPlayer = _vm.MediaPlayer;
+        }
+        catch (Exception ex)
+        {
+            App.Logger?.Warning("Player", $"Video surface reattach after PiP failed: {ex.Message}");
         }
     }
 

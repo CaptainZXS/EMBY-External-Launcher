@@ -17,12 +17,24 @@
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Official application icon from the project root Assets folder. The PNG is
+         the original source image (used for WPF windows/taskbar); Icon.ico is the
+         multi-size Windows icon derived from the same artwork for the EXE resource. -->
+    <Resource Include="..\..\Assets\Icon.png" Link="Assets\Icon.png" />
+    <Resource Include="..\..\Assets\Icon.ico" Link="Assets\Icon.ico" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <ApplicationIcon>..\..\Assets\Icon.ico</ApplicationIcon>
+    <AssemblyTitle>Emby External Launcher</AssemblyTitle>
+    <Product>Emby External Launcher</Product>
+    <Company>Emby External Launcher</Company>
   </PropertyGroup>
 
   <!-- Development build: symbols kept, optimizations off, output isolated

@@ -1,0 +1,1094 @@
+/* Media Remote — Emby library browsing, session, artwork and grid logic.
+ *
+ * Pure, dependency-free module shared by the Android WebView UI and the
+ * code-level Node tests. It contains no network primitives of its own: all
+ * authenticated Emby requests go through the native bridge (secure token
+ * storage + HTTP client), which also proxies artwork so the token never
+ * appears in image URLs or DOM.
+ */
+(function (root) {
+    'use strict';
+
+    var PAGE_SIZE = 60;
+    var MAX_COLUMNS = 2;
+    var MAX_VISIBLE_ROWS = 2;
+    var DEFAULT_SIZE = 'large';
+    var POTPLAYER_URL = 'https://potplayer.tv/';
+    var FIELDS = [
+        'PrimaryImageAspectRatio', 'Overview', 'ProductionYear', 'RunTimeTicks',
+        'MediaSources', 'Path', 'ParentIndexNumber', 'IndexNumber', 'SeriesName',
+        'Album', 'AlbumArtist', 'Artists', 'ChildCount', 'CollectionType',
+        'ImageTags', 'BackdropImageTags', 'ParentBackdropItemId', 'ParentBackdropImageTag'
+    ].join(',');
+
+    var ARTWORK_SIZES = {
+        medium: { id: 'medium', label: 'Medium', minTileWidth: 110, gap: 8, captionHeight: 34, maxColumns: 2 },
+        large: { id: 'large', label: 'Large', minTileWidth: 136, gap: 10, captionHeight: 42, maxColumns: 2 },
+        'extra-large': { id: 'extra-large', label: 'Extra Large', minTileWidth: 210, gap: 12, captionHeight: 48, maxColumns: 2 }
+    };
+    var SIZE_ORDER = ['medium', 'large', 'extra-large'];
+
+    var CONTAINER_TYPES = {
+        series: true, season: true, musicartist: true, musicalbum: true, folder: true,
+        boxset: true, collectionfolder: true, userview: true, photoalbum: true,
+        playlist: true, channel: true, tvchannel: true
+    };
+
+    function clamp(value, min, max) {
+        value = Number(value);
+        if (!isFinite(value)) value = min;
+        return Math.max(min, Math.min(max, value));
+    }
+
+    function normalizeSize(size) {
+        var id = String(size || '').toLowerCase().replace(/_/g, '-');
+        if (id === 'extralarge' || id === 'extra large') id = 'extra-large';
+        return ARTWORK_SIZES[id] ? id : DEFAULT_SIZE;
+    }
+
+    function normalizeBaseUrl(url) {
+        var text = String(url == null ? '' : url).trim();
+        if (!/^https?:\/\//i.test(text)) return '';
+        try {
+            var parsed = new URL(text);
+            if (!parsed.hostname) return '';
+            return (parsed.protocol + '//' + parsed.host + parsed.pathname).replace(/\/+$/, '');
+        } catch (e) {
+            return '';
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Emby query/path builders + normalization
+    // ---------------------------------------------------------------------
+
+    function buildLibrariesPath(userId) {
+        return '/Users/' + encodeURIComponent(String(userId || '')) + '/Views?IncludeExternalContent=false';
+    }
+
+    function buildUserPath(userId) {
+        return '/Users/' + encodeURIComponent(String(userId || ''));
+    }
+
+    function getDefaultChildType(container) {
+        if (!container) return null;
+        var type = String(container.type || '').toLowerCase();
+        if (type === 'series') return 'Season';
+        if (type === 'season') return 'Episode';
+        if (type === 'musicartist') return 'MusicAlbum';
+        if (type === 'musicalbum') return 'Audio';
+        var collection = String(container.collectionType || '').toLowerCase();
+        if (!collection) return null;
+        switch (collection) {
+            case 'movies': return 'Movie';
+            case 'tvshows': return 'Series';
+            case 'music': return 'MusicArtist';
+            case 'musicvideos': return 'MusicVideo';
+            case 'homevideos': return 'Video';
+            case 'boxsets': return 'BoxSet';
+            case 'books': return 'Book';
+            case 'photos': return 'Photo';
+            default: return null;
+        }
+    }
+
+    function buildItemsPath(options) {
+        options = options || {};
+        var container = options.container || null;
+        var includeType = getDefaultChildType(container);
+        var isLibraryRoot = options.isLibraryRoot === true;
+        var recursive = isLibraryRoot && !!includeType;
+        var startIndex = Math.max(0, Math.floor(Number(options.startIndex) || 0));
+        var limit = clamp(Number(options.limit) || PAGE_SIZE, 1, 200);
+        var sortBy = 'SortName';
+        if (includeType === 'Episode') sortBy = 'ParentIndexNumber,IndexNumber';
+        else if (includeType === 'Season') sortBy = 'IndexNumber';
+        else if (includeType === 'Audio') sortBy = 'IndexNumber,SortName';
+        var params = [];
+        function add(key, value) {
+            if (value === null || value === undefined || value === '') return;
+            params.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(value)));
+        }
+        add('ParentId', options.parentId || (container && container.id) || '');
+        add('StartIndex', startIndex);
+        add('Limit', limit);
+        add('SortBy', sortBy);
+        add('SortOrder', 'Ascending');
+        add('Recursive', recursive ? 'true' : 'false');
+        add('IncludeItemTypes', includeType || '');
+        add('Fields', FIELDS);
+        add('EnableImages', 'true');
+        add('EnableUserData', 'true');
+        add('ImageTypeLimit', '1');
+        add('EnableImageTypes', 'Primary,Backdrop,Thumb');
+        return '/Users/' + encodeURIComponent(String(options.userId || '')) + '/Items?' + params.join('&');
+    }
+
+    function normalizeImageTags(raw) {
+        var tags = {};
+        if (raw && typeof raw === 'object') {
+            for (var key in raw) {
+                if (Object.prototype.hasOwnProperty.call(raw, key) &&
+                    typeof raw[key] === 'string' && raw[key]) {
+                    tags[key] = raw[key];
+                }
+            }
+        }
+        return tags;
+    }
+
+    function normalizeLibrary(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        var id = typeof raw.Id === 'string' ? raw.Id : (typeof raw.id === 'string' ? raw.id : '');
+        if (!id) return null;
+        var collectionType = String(raw.CollectionType || raw.collectionType || '').toLowerCase();
+        var type = String(raw.Type || raw.type || 'CollectionFolder');
+        return {
+            id: id,
+            name: String(raw.Name || raw.name || 'Library'),
+            type: type,
+            collectionType: collectionType,
+            childCount: Number(raw.ChildCount != null ? raw.ChildCount : raw.childCount) || 0,
+            imageTags: normalizeImageTags(raw.ImageTags || raw.imageTags),
+            primaryImageAspectRatio: Number(raw.PrimaryImageAspectRatio != null
+                ? raw.PrimaryImageAspectRatio : raw.primaryImageAspectRatio) || 0,
+            isLibraryRoot: true
+        };
+    }
+
+    function normalizeItem(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        var id = typeof raw.Id === 'string' ? raw.Id : (typeof raw.id === 'string' ? raw.id : '');
+        if (!id) return null;
+        var type = String(raw.Type || raw.type || '');
+        var typeLower = type.toLowerCase();
+        var mediaType = String(raw.MediaType || raw.mediaType || '');
+        var isAudio = mediaType.toLowerCase() === 'audio' || typeLower === 'audio';
+        var isFolder = raw.IsFolder === true || raw.isFolder === true || CONTAINER_TYPES[typeLower] === true;
+        var isVideoType = {
+            movie: true, episode: true, video: true, musicvideo: true, trailer: true, boxset: false
+        }[typeLower] === true;
+        var backdropTags = Array.isArray(raw.BackdropImageTags) ? raw.BackdropImageTags.slice() :
+            (Array.isArray(raw.backdropImageTags) ? raw.backdropImageTags.slice() : []);
+        return {
+            id: id,
+            name: String(raw.Name || raw.name || 'Untitled'),
+            type: type,
+            typeLower: typeLower,
+            mediaType: mediaType,
+            collectionType: String(raw.CollectionType || raw.collectionType || '').toLowerCase(),
+            isFolder: isFolder,
+            seriesId: String(raw.SeriesId || raw.seriesId || ''),
+            seriesName: String(raw.SeriesName || raw.seriesName || ''),
+            parentIndexNumber: raw.ParentIndexNumber != null ? Number(raw.ParentIndexNumber) : null,
+            indexNumber: raw.IndexNumber != null ? Number(raw.IndexNumber) : null,
+            productionYear: Number(raw.ProductionYear || raw.productionYear) || 0,
+            runTimeTicks: Number(raw.RunTimeTicks || raw.runTimeTicks) || 0,
+            overview: String(raw.Overview || raw.overview || ''),
+            childCount: Number(raw.ChildCount != null ? raw.ChildCount : raw.childCount) || 0,
+            imageTags: normalizeImageTags(raw.ImageTags || raw.imageTags),
+            backdropImageTags: backdropTags,
+            parentBackdropItemId: String(raw.ParentBackdropItemId || raw.parentBackdropItemId || ''),
+            parentBackdropImageTag: String(raw.ParentBackdropImageTag || raw.parentBackdropImageTag || ''),
+            primaryImageAspectRatio: Number(raw.PrimaryImageAspectRatio != null
+                ? raw.PrimaryImageAspectRatio : raw.primaryImageAspectRatio) || 0,
+            playable: !isFolder && (isAudio || isVideoType || mediaType.length > 0),
+            isAudio: isAudio,
+            isVideo: !isAudio && isVideoType
+        };
+    }
+
+    function normalizeItemsResponse(body) {
+        var items = [];
+        var list = body && Array.isArray(body.Items) ? body.Items :
+            (body && Array.isArray(body.items) ? body.items : []);
+        for (var i = 0; i < list.length; i++) {
+            var item = normalizeItem(list[i]);
+            if (item) items.push(item);
+        }
+        var total = body && (body.TotalRecordCount != null ? body.TotalRecordCount : body.totalRecordCount);
+        total = Number(total);
+        if (!isFinite(total) || total < items.length) total = items.length;
+        return { items: items, total: total };
+    }
+
+    function normalizeLibrariesResponse(body) {
+        var list = body && Array.isArray(body.Items) ? body.Items :
+            (body && Array.isArray(body.items) ? body.items : []);
+        var libraries = [];
+        for (var i = 0; i < list.length; i++) {
+            var library = normalizeLibrary(list[i]);
+            if (library) libraries.push(library);
+        }
+        // Real libraries only: skip collections/views that are not browsable media libraries.
+        return libraries;
+    }
+
+    function libraryKind(library) {
+        if (!library) return 'mixed';
+        return String(library.collectionType || '').toLowerCase() || 'mixed';
+    }
+
+    // ---------------------------------------------------------------------
+    // Artwork URLs + aspect ratios (real Emby tags only)
+    // ---------------------------------------------------------------------
+
+    function getArtworkCandidates(item) {
+        if (!item) return [];
+        var candidates = [];
+        var id = item.id || '';
+        function push(itemId, type, tag) {
+            if (!itemId || !tag) return;
+            candidates.push({ itemId: itemId, type: type, tag: tag });
+        }
+        var tags = item.imageTags || {};
+        push(id, 'Primary', tags.Primary);
+        push(id, 'Thumb', tags.Thumb);
+        if (Array.isArray(item.backdropImageTags) && item.backdropImageTags.length) {
+            push(id, 'Backdrop', item.backdropImageTags[0]);
+        }
+        if (item.parentBackdropImageTag) {
+            push(item.parentBackdropItemId || id, 'Backdrop', item.parentBackdropImageTag);
+        }
+        return candidates;
+    }
+
+    function buildImageProxyUrl(itemId, candidate, maxWidth) {
+        var width = Math.round(clamp(Number(maxWidth) || 320, 64, 1600));
+        var parts = [
+            'itemId=' + encodeURIComponent(String(itemId || (candidate && candidate.itemId) || '')),
+            'type=' + encodeURIComponent(String((candidate && candidate.type) || 'Primary')),
+            'maxWidth=' + width
+        ];
+        if (candidate && candidate.tag) parts.push('tag=' + encodeURIComponent(String(candidate.tag)));
+        return '/emby-image?' + parts.join('&');
+    }
+
+    function isEpisodeLike(item) {
+        if (!item) return false;
+        return item.typeLower === 'episode' || item.typeLower === 'video' || item.typeLower === 'musicvideo';
+    }
+
+    function getAspectRatio(item, containerKind) {
+        if (item && item.primaryImageAspectRatio > 0.2 && item.primaryImageAspectRatio < 3.2) {
+            return item.primaryImageAspectRatio;
+        }
+        if (item) {
+            if (isEpisodeLike(item)) return 16 / 9;
+            if (item.typeLower === 'audio' || item.typeLower === 'musicartist' ||
+                item.typeLower === 'musicalbum' || item.isAudio) return 1;
+            if (item.typeLower === 'movie' || item.typeLower === 'series' ||
+                item.typeLower === 'season' || item.typeLower === 'book' ||
+                item.typeLower === 'boxset') return 2 / 3;
+        }
+        var kind = String(containerKind || '').toLowerCase();
+        if (kind === 'music') return 1;
+        if (kind === 'musicvideos' || kind === 'homevideos') return 16 / 9;
+        if (kind === 'photos') return 1;
+        return 2 / 3;
+    }
+
+    function getContainerAspect(items, containerKind, container) {
+        if (container && String(container.type || '').toLowerCase() === 'season') return 2 / 3;
+        if (items && items.length) {
+            return getAspectRatio(items[0], containerKind);
+        }
+        return getAspectRatio(null, containerKind);
+    }
+
+    function formatDurationTicks(ticks) {
+        var totalSeconds = Math.max(0, Math.round((Number(ticks) || 0) / 10000000));
+        var hours = Math.floor(totalSeconds / 3600);
+        var minutes = Math.floor((totalSeconds % 3600) / 60);
+        var mm = (minutes < 10 ? '0' : '') + minutes;
+        if (hours > 0) return hours + 'h ' + mm + 'm';
+        return minutes + 'm';
+    }
+
+    function itemMetaLine(item) {
+        if (!item) return '';
+        var parts = [];
+        if (item.typeLower === 'episode' && item.parentIndexNumber != null && item.indexNumber != null) {
+            var s = (item.parentIndexNumber < 10 ? '0' : '') + item.parentIndexNumber;
+            var e = (item.indexNumber < 10 ? '0' : '') + item.indexNumber;
+            parts.push('S' + s + 'E' + e);
+            if (item.seriesName) parts.push(item.seriesName);
+        } else if (item.productionYear) {
+            parts.push(String(item.productionYear));
+        }
+        if (item.isFolder && item.childCount > 0) {
+            parts.push(item.childCount + (item.typeLower === 'series' ? ' seasons' : ' items'));
+        } else if (item.runTimeTicks > 0) {
+            parts.push(formatDurationTicks(item.runTimeTicks));
+        }
+        return parts.join(' · ');
+    }
+
+    function buildQueueIds(items, index, radius) {
+        if (!Array.isArray(items) || index < 0 || index >= items.length) return [];
+        var r = Math.max(0, Math.floor(Number(radius == null ? 20 : radius)));
+        var start = Math.max(0, index - r);
+        var end = Math.min(items.length, index + r + 1);
+        var ids = [];
+        for (var i = start; i < end; i++) {
+            if (items[i] && items[i].id) ids.push(items[i].id);
+        }
+        return ids;
+    }
+
+    // ---------------------------------------------------------------------
+    // Grid sizing: max 2 columns and max 2 visible rows (2x2); scroll rest
+    // ---------------------------------------------------------------------
+
+    function computeGridMetrics(viewportWidth, viewportHeight, sizeKey, aspectRatio) {
+        var size = ARTWORK_SIZES[normalizeSize(sizeKey)];
+        var width = Math.max(120, Number(viewportWidth) || 320);
+        var height = Math.max(0, Number(viewportHeight) || 0);
+        var ratio = Number(aspectRatio);
+        if (!isFinite(ratio) || ratio <= 0.2 || ratio >= 4) ratio = 2 / 3;
+        var gap = size.gap;
+        var maxColumns = Math.min(MAX_COLUMNS, size.maxColumns);
+        var colsByWidth = Math.floor((width + gap) / (size.minTileWidth + gap));
+        var columns = Math.max(1, Math.min(maxColumns, colsByWidth || 1));
+        var tileWidth = Math.max(1, (width - gap * (columns - 1)) / columns);
+        var artworkHeight = tileWidth / ratio;
+        var rowHeight = artworkHeight + size.captionHeight;
+        var rowsAvailable = height > 0 ? Math.floor((height + gap) / (rowHeight + gap)) : MAX_VISIBLE_ROWS;
+        var visibleRows = Math.max(1, Math.min(MAX_VISIBLE_ROWS, rowsAvailable || 1));
+        var gridMaxHeight = visibleRows * rowHeight + (visibleRows - 1) * gap;
+        if (height > 0) gridMaxHeight = Math.min(height, gridMaxHeight);
+        return {
+            size: size.id,
+            columns: columns,
+            visibleRows: visibleRows,
+            tileWidth: Math.round(tileWidth * 100) / 100,
+            artworkHeight: Math.round(artworkHeight * 100) / 100,
+            rowHeight: Math.round(rowHeight * 100) / 100,
+            gap: gap,
+            captionHeight: size.captionHeight,
+            gridMaxHeight: Math.round(gridMaxHeight * 100) / 100,
+            aspectRatio: ratio
+        };
+    }
+
+    // ---------------------------------------------------------------------
+    // External player configuration helpers
+    // ---------------------------------------------------------------------
+
+    function normalizePlayerConfiguration(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        var players = [];
+        var sourcePlayers = Array.isArray(raw.players) ? raw.players : [];
+        for (var i = 0; i < sourcePlayers.length; i++) {
+            var p = sourcePlayers[i];
+            if (!p || typeof p !== 'object') continue;
+            var id = String(p.id || '');
+            if (!id) continue;
+            var downloadUrl = typeof p.downloadUrl === 'string' && /^https:\/\/potplayer\.tv\/?$/i.test(p.downloadUrl)
+                ? POTPLAYER_URL : (id.toLowerCase() === 'potplayer' ? POTPLAYER_URL : '');
+            players.push({
+                id: id,
+                name: String(p.name || id),
+                recommended: p.recommended === true || id.toLowerCase() === 'potplayer',
+                installed: p.installed === true,
+                available: p.available === true,
+                selected: p.selected === true,
+                supportsInstanceReuse: p.supportsInstanceReuse === true,
+                executable: String(p.executable || ''),
+                detectedExecutable: String(p.detectedExecutable || ''),
+                downloadUrl: downloadUrl,
+                note: String(p.note || '')
+            });
+        }
+        return {
+            enabled: raw.enabled === true,
+            preferredPlayer: String(raw.preferredPlayer || 'PotPlayer'),
+            recommendedPlayer: String(raw.recommendedPlayer || 'PotPlayer'),
+            recommendedDownloadUrl: POTPLAYER_URL,
+            canEnable: raw.canEnable === true,
+            message: String(raw.message || ''),
+            players: players
+        };
+    }
+
+    function findPlayer(config, id) {
+        if (!config || !Array.isArray(config.players)) return null;
+        for (var i = 0; i < config.players.length; i++) {
+            if (String(config.players[i].id).toLowerCase() === String(id || '').toLowerCase()) {
+                return config.players[i];
+            }
+        }
+        return null;
+    }
+
+    function enableBlockReason(config, selectedId, enabled) {
+        if (!enabled) return '';
+        var player = findPlayer(config, selectedId || (config && config.preferredPlayer));
+        if (!player) return 'Select an external player before enabling it.';
+        if (!player.available) {
+            if (player.recommended || player.id.toLowerCase() === 'potplayer') {
+                return 'PotPlayer is not installed on this PC. Install PotPlayer from ' + POTPLAYER_URL +
+                    ' or enter its executable path before enabling the external player.';
+            }
+            return player.name + ' was not found on this PC. Install it or enter its executable path before enabling the external player.';
+        }
+        return '';
+    }
+
+    // ---------------------------------------------------------------------
+    // Emby session manager (existing receiver credentials -> secure native store)
+    // ---------------------------------------------------------------------
+
+    function createEmbySessionManager(options) {
+        options = options || {};
+        var native = options.native;
+        var onChange = typeof options.onChange === 'function' ? options.onChange : function () { };
+        var state = {
+            status: 'signed-out', // signed-out | checking | active | expired | offline | invalid
+            session: null,        // {serverUrl, userId, userName, serverId}; never contains token
+            error: '',
+            code: '',
+            saved: true
+        };
+
+        function snapshot() {
+            return {
+                status: state.status,
+                session: state.session ? {
+                    serverUrl: state.session.serverUrl,
+                    userId: state.session.userId,
+                    userName: state.session.userName,
+                    serverId: state.session.serverId
+                } : null,
+                error: state.error,
+                code: state.code,
+                saved: state.saved
+            };
+        }
+
+        function notify() {
+            try { onChange(snapshot()); } catch (e) { /* listener errors must not break auth */ }
+        }
+
+        async function validate() {
+            var session = state.session;
+            if (!session) {
+                state.status = 'signed-out';
+                state.error = '';
+                state.code = '';
+                return snapshot();
+            }
+            state.status = 'checking';
+            state.error = '';
+            state.code = '';
+            notify();
+            var result;
+            try {
+                result = await native.request('GET', buildUserPath(session.userId), null);
+            } catch (e) {
+                result = { status: 0, body: '', error: 'NETWORK_ERROR' };
+            }
+            if (!result || (!result.status && result.error)) {
+                state.status = 'offline';
+                state.code = 'EMBY_UNAVAILABLE';
+                state.error = 'Cannot reach the Emby server. Check that the server is running and the network connection, then retry.';
+                notify();
+                return snapshot();
+            }
+            if (result.status === 401) {
+                state.status = 'expired';
+                state.code = 'AUTH_EXPIRED';
+                state.error = 'Your Emby session expired. Sign in again with your Emby account to continue.';
+                try { await native.clear(); } catch (e) { /* ignore */ }
+                notify();
+                return snapshot();
+            }
+            if (result.status === 403) {
+                state.status = 'expired';
+                state.code = 'FORBIDDEN_USER';
+                state.error = 'This Emby account is not allowed to browse this server.';
+                notify();
+                return snapshot();
+            }
+            if (result.status >= 500) {
+                state.status = 'offline';
+                state.code = 'EMBY_UNAVAILABLE';
+                state.error = 'The Emby server is temporarily unavailable. Retry in a moment.';
+                notify();
+                return snapshot();
+            }
+            if (result.status !== 200) {
+                state.status = 'invalid';
+                state.code = 'SESSION_INVALID';
+                state.error = 'The saved Emby session is not valid. Sign in again with your Emby account.';
+                try { await native.clear(); } catch (e) { /* ignore */ }
+                notify();
+                return snapshot();
+            }
+            var user = null;
+            try { user = typeof result.body === 'string' ? JSON.parse(result.body) : result.body; }
+            catch (e) { user = null; }
+            if (!user || typeof user !== 'object') {
+                state.status = 'invalid';
+                state.code = 'SESSION_INVALID';
+                state.error = 'The Emby server returned an unexpected session response.';
+                notify();
+                return snapshot();
+            }
+            var returnedId = String(user.Id || user.id || '');
+            var returnedServer = String(user.ServerId || user.serverId || '');
+            if (returnedId && returnedId.toLowerCase() !== String(session.userId).toLowerCase()) {
+                state.status = 'invalid';
+                state.code = 'SESSION_MISMATCH';
+                state.error = 'The Emby account does not match this session. Sign in again.';
+                state.session = null;
+                try { await native.clear(); } catch (e) { /* ignore */ }
+                notify();
+                return snapshot();
+            }
+            if (returnedServer && session.serverId &&
+                returnedServer.toLowerCase() !== String(session.serverId).toLowerCase()) {
+                state.status = 'invalid';
+                state.code = 'SERVER_MISMATCH';
+                state.error = 'The Emby server does not match this session. Sign in again.';
+                state.session = null;
+                try { await native.clear(); } catch (e) { /* ignore */ }
+                notify();
+                return snapshot();
+            }
+            if (typeof user.Name === 'string' && user.Name) state.session.userName = user.Name;
+            state.status = 'active';
+            state.code = '';
+            state.error = '';
+            notify();
+            return snapshot();
+        }
+
+        async function restore() {
+            var info = null;
+            try { info = await Promise.resolve(native.loadInfo()); }
+            catch (e) { info = null; }
+            if (!info || info.hasSession !== true || !normalizeBaseUrl(info.serverUrl) || !info.userId) {
+                state.session = null;
+                state.status = 'signed-out';
+                state.error = '';
+                state.code = '';
+                notify();
+                return snapshot();
+            }
+            state.session = {
+                serverUrl: normalizeBaseUrl(info.serverUrl),
+                userId: String(info.userId),
+                userName: String(info.userName || ''),
+                serverId: String(info.serverId || '')
+            };
+            state.saved = info.saved !== false;
+            await validate();
+            return snapshot();
+        }
+
+        async function signInFromReceiver(emby) {
+            if (!emby || typeof emby !== 'object') {
+                return { ok: false, code: 'INVALID_SESSION', message: 'No Emby session was returned.' };
+            }
+            var serverUrl = normalizeBaseUrl(emby.serverUrl);
+            var token = typeof emby.accessToken === 'string' ? emby.accessToken.trim() : '';
+            var userId = typeof emby.userId === 'string' ? emby.userId.trim() : '';
+            if (!serverUrl || !token || !userId) {
+                return { ok: false, code: 'INVALID_SESSION', message: 'The Emby session response is incomplete.' };
+            }
+            var saveResult = null;
+            try {
+                saveResult = await Promise.resolve(native.save({
+                    serverUrl: serverUrl,
+                    accessToken: token,
+                    userId: userId,
+                    userName: String(emby.userName || ''),
+                    serverId: String(emby.serverId || '')
+                }));
+            } catch (e) {
+                saveResult = { hasSession: false, saved: false, error: 'SECURE_STORAGE_ERROR' };
+            }
+            if (!saveResult || saveResult.hasSession !== true) {
+                state.status = 'signed-out';
+                state.error = 'The Emby session could not be stored securely on this device.';
+                state.code = 'SESSION_SAVE_FAILED';
+                notify();
+                return { ok: false, code: state.code, message: state.error };
+            }
+            state.session = {
+                serverUrl: serverUrl,
+                userId: userId,
+                userName: String(emby.userName || ''),
+                serverId: String(emby.serverId || '')
+            };
+            state.saved = saveResult.saved !== false;
+            if (!state.saved) {
+                state.error = 'Secure storage is unavailable; the Emby session is active for this app session only.';
+            }
+            await validate();
+            return {
+                ok: state.status === 'active',
+                status: state.status,
+                code: state.code || undefined,
+                message: state.error || undefined
+            };
+        }
+
+        async function retry() {
+            if (!state.session) return restore();
+            await validate();
+            return snapshot();
+        }
+
+        async function retryRestore() {
+            return restore();
+        }
+
+        async function signOut() {
+            state.session = null;
+            state.status = 'signed-out';
+            state.error = '';
+            state.code = '';
+            try { await native.clear(); } catch (e) { /* ignore */ }
+            notify();
+            return snapshot();
+        }
+
+        async function handleUnauthorized() {
+            if (state.status !== 'expired') {
+                state.status = 'expired';
+                state.code = 'AUTH_EXPIRED';
+                state.error = 'Your Emby session expired. Sign in again with your Emby account to continue.';
+                try { await native.clear(); } catch (e) { /* ignore */ }
+                notify();
+            }
+        }
+
+        async function requestJson(method, path, body) {
+            if (!state.session || state.status === 'signed-out') {
+                var authError = new Error('Sign in with your Emby account to browse the library.');
+                authError.code = 'AUTH_REQUIRED';
+                authError.status = 401;
+                throw authError;
+            }
+            var payload = body == null ? null : (typeof body === 'string' ? body : JSON.stringify(body));
+            var result;
+            try {
+                result = await native.request(method, path, payload);
+            } catch (e) {
+                result = { status: 0, body: '', error: 'NETWORK_ERROR' };
+            }
+            if (!result || (!result.status && result.error)) {
+                var netError = new Error('Cannot reach the Emby server. Check your network connection and retry.');
+                netError.code = 'EMBY_UNAVAILABLE';
+                netError.status = 0;
+                throw netError;
+            }
+            if (result.status === 401) {
+                await handleUnauthorized();
+                var expired = new Error(state.error || 'Your Emby session expired.');
+                expired.code = 'AUTH_EXPIRED';
+                expired.status = 401;
+                throw expired;
+            }
+            if (result.status === 403) {
+                var forbidden = new Error('This Emby account cannot access that content.');
+                forbidden.code = 'FORBIDDEN';
+                forbidden.status = 403;
+                throw forbidden;
+            }
+            if (result.status < 200 || result.status >= 300) {
+                var message = '';
+                try {
+                    var parsedError = typeof result.body === 'string' ? JSON.parse(result.body) : result.body;
+                    if (parsedError && typeof parsedError.Message === 'string') message = parsedError.Message;
+                } catch (e) { /* non-JSON error body */ }
+                var httpError = new Error(message || ('Emby server returned HTTP ' + result.status + '.'));
+                httpError.code = 'HTTP_' + result.status;
+                httpError.status = result.status;
+                throw httpError;
+            }
+            if (typeof result.body !== 'string') return result.body;
+            if (!result.body) return {};
+            try { return JSON.parse(result.body); }
+            catch (e) {
+                var parseError = new Error('The Emby server returned an unreadable response.');
+                parseError.code = 'INVALID_RESPONSE';
+                parseError.status = result.status;
+                throw parseError;
+            }
+        }
+
+        return {
+            restore: restore,
+            signInFromReceiver: signInFromReceiver,
+            retry: retry,
+            retryRestore: retryRestore,
+            signOut: signOut,
+            handleUnauthorized: handleUnauthorized,
+            requestJson: requestJson,
+            getSnapshot: snapshot,
+            status: function () { return state.status; },
+            hasSession: function () { return !!state.session; }
+        };
+    }
+
+    // ---------------------------------------------------------------------
+    // Library browsing controller (libraries -> folders/seasons/episodes)
+    // ---------------------------------------------------------------------
+
+    function createLibraryController(options) {
+        options = options || {};
+        var session = options.session;
+        var onChange = typeof options.onChange === 'function' ? options.onChange : function () { };
+        var initialSize = normalizeSize(options.size);
+        var state = {
+            view: 'libraries', // libraries | browse
+            libraries: [],
+            librariesLoaded: false,
+            selectedLibrary: null,
+            path: [],
+            items: [],
+            total: 0,
+            hasMore: false,
+            loading: false,
+            loadingMore: false,
+            error: null,
+            size: initialSize
+        };
+        var listGeneration = 0;
+        var itemsGeneration = 0;
+
+        function notify() {
+            try { onChange(getState()); } catch (e) { /* ignore render errors */ }
+        }
+
+        function getState() {
+            return {
+                view: state.view,
+                libraries: state.libraries.slice(),
+                librariesLoaded: state.librariesLoaded,
+                selectedLibrary: state.selectedLibrary,
+                path: state.path.slice(),
+                items: state.items.slice(),
+                total: state.total,
+                hasMore: state.hasMore,
+                loading: state.loading,
+                loadingMore: state.loadingMore,
+                error: state.error ? { code: state.error.code, message: state.error.message } : null,
+                size: state.size,
+                session: session.getSnapshot()
+            };
+        }
+
+        function activeUserId() {
+            var snap = session.getSnapshot();
+            return snap && snap.status === 'active' && snap.session ? snap.session.userId : '';
+        }
+
+        function friendlyError(error, fallback) {
+            if (!error) return { code: 'LOAD_FAILED', message: fallback };
+            if (error.code === 'EMBY_UNAVAILABLE') {
+                return { code: 'EMBY_UNAVAILABLE', message: error.message || 'Cannot reach the Emby server. Check your network connection and retry.' };
+            }
+            if (error.code === 'HTTP_401' || error.code === 'AUTH_EXPIRED') {
+                return { code: 'AUTH_EXPIRED', message: error.message || 'Your Emby session expired. Sign in again.' };
+            }
+            return { code: error.code || 'LOAD_FAILED', message: error.message || fallback };
+        }
+
+        function clearBrowseState() {
+            itemsGeneration++;
+            state.selectedLibrary = null;
+            state.path = [];
+            state.items = [];
+            state.total = 0;
+            state.hasMore = false;
+            state.loading = false;
+            state.loadingMore = false;
+            state.error = null;
+        }
+
+        async function loadLibraries() {
+            state.view = 'libraries';
+            clearBrowseState();
+            var userId = activeUserId();
+            if (!userId) {
+                state.loading = false;
+                notify();
+                return;
+            }
+            var gen = ++listGeneration;
+            state.loading = true;
+            state.error = null;
+            notify();
+            try {
+                var body = await session.requestJson('GET', buildLibrariesPath(userId), null);
+                if (gen !== listGeneration) return;
+                state.libraries = normalizeLibrariesResponse(body);
+                state.librariesLoaded = true;
+                state.loading = false;
+                state.error = null;
+                notify();
+            } catch (error) {
+                if (gen !== listGeneration) return;
+                state.loading = false;
+                state.librariesLoaded = false;
+                if (error && (error.code === 'AUTH_EXPIRED' || error.code === 'AUTH_REQUIRED')) {
+                    state.error = null;
+                } else {
+                    state.error = friendlyError(error, 'Could not load your Emby libraries.');
+                }
+                notify();
+            }
+        }
+
+        async function loadItems(append) {
+            var userId = activeUserId();
+            if (!userId || state.view !== 'browse' || state.path.length === 0) return;
+            var node = state.path[state.path.length - 1];
+            if (append && (state.loadingMore || !state.hasMore || state.loading)) return;
+            var gen;
+            if (append) {
+                gen = itemsGeneration;
+                state.loadingMore = true;
+            } else {
+                gen = ++itemsGeneration;
+                state.loading = true;
+                state.loadingMore = false;
+                state.error = null;
+                state.items = [];
+                state.total = 0;
+                state.hasMore = false;
+            }
+            notify();
+            var startIndex = append ? state.items.length : 0;
+            var path = buildItemsPath({
+                userId: userId,
+                parentId: node.id,
+                container: node,
+                isLibraryRoot: node.isLibraryRoot === true,
+                startIndex: startIndex,
+                limit: PAGE_SIZE
+            });
+            try {
+                var body = await session.requestJson('GET', path, null);
+                if (gen !== itemsGeneration) return;
+                var page = normalizeItemsResponse(body);
+                if (append) {
+                    var seen = {};
+                    for (var i = 0; i < state.items.length; i++) seen[state.items[i].id] = true;
+                    for (var j = 0; j < page.items.length; j++) {
+                        if (!seen[page.items[j].id]) {
+                            state.items.push(page.items[j]);
+                            seen[page.items[j].id] = true;
+                        }
+                    }
+                    state.total = Math.max(state.total, page.total, state.items.length);
+                } else {
+                    state.items = page.items;
+                    state.total = page.total;
+                }
+                state.hasMore = state.items.length < state.total;
+                state.loading = false;
+                state.loadingMore = false;
+                state.error = null;
+                notify();
+            } catch (error) {
+                if (gen !== itemsGeneration) return;
+                state.loading = false;
+                state.loadingMore = false;
+                if (error && (error.code === 'AUTH_EXPIRED' || error.code === 'AUTH_REQUIRED')) {
+                    state.error = null;
+                } else {
+                    state.error = friendlyError(error, 'Could not load items in this library.');
+                }
+                notify();
+            }
+        }
+
+        async function selectLibrary(libraryOrId) {
+            var library = typeof libraryOrId === 'string'
+                ? state.libraries.find(function (l) { return l.id === libraryOrId; })
+                : libraryOrId;
+            if (!library) return false;
+            listGeneration++;
+            state.librariesLoaded = true;
+            state.selectedLibrary = library;
+            state.view = 'browse';
+            state.path = [{
+                id: library.id,
+                name: library.name,
+                type: library.type,
+                collectionType: library.collectionType,
+                isLibraryRoot: true
+            }];
+            state.error = null;
+            notify();
+            await loadItems(false);
+            return true;
+        }
+
+        async function openItem(item) {
+            if (!item) return { action: 'none' };
+            if (item.isFolder) {
+                state.path.push({
+                    id: item.id,
+                    name: item.name,
+                    type: item.type,
+                    collectionType: item.collectionType,
+                    isLibraryRoot: false
+                });
+                notify();
+                await loadItems(false);
+                return { action: 'navigate', item: item };
+            }
+            if (item.playable) {
+                var index = -1;
+                for (var i = 0; i < state.items.length; i++) {
+                    if (state.items[i].id === item.id) { index = i; break; }
+                }
+                return {
+                    action: 'play',
+                    item: item,
+                    queueItemIds: index >= 0 ? buildQueueIds(state.items, index, 20) : [item.id]
+                };
+            }
+            return { action: 'none' };
+        }
+
+        async function loadMore() {
+            if (state.view !== 'browse' || state.loading || state.loadingMore || !state.hasMore) return;
+            await loadItems(true);
+        }
+
+        async function retry() {
+            if (session.status() !== 'active') {
+                await session.retry();
+                var snap = session.getSnapshot();
+                if (snap.status === 'active') await onSessionChanged();
+                return;
+            }
+            if (state.view === 'libraries') await loadLibraries();
+            else if (state.path.length) await loadItems(false);
+            else await loadLibraries();
+        }
+
+        async function goBack() {
+            if (state.view === 'browse') {
+                if (state.path.length > 1) {
+                    state.path.pop();
+                    state.error = null;
+                    notify();
+                    await loadItems(false);
+                    return 'browsed';
+                }
+                clearBrowseState();
+                listGeneration++;
+                state.view = 'libraries';
+                notify();
+                if (!state.librariesLoaded) await loadLibraries();
+                else notify();
+                return 'libraries';
+            }
+            return 'exit';
+        }
+
+        function setSize(size) {
+            var normalized = normalizeSize(size);
+            if (state.size === normalized) return state.size;
+            state.size = normalized;
+            notify();
+            return state.size;
+        }
+
+        function open() {
+            state.view = 'libraries';
+            notify();
+            if (session.status() === 'active' && (!state.librariesLoaded || !state.libraries.length) && !state.loading) {
+                return loadLibraries();
+            }
+            return Promise.resolve();
+        }
+
+        async function onSessionChanged() {
+            var snapshot = session.getSnapshot();
+            if (snapshot.status === 'active') {
+                if (state.view === 'browse' && state.selectedLibrary && state.path.length) {
+                    await loadItems(false);
+                } else if (!state.librariesLoaded || !state.libraries.length) {
+                    await loadLibraries();
+                } else {
+                    notify();
+                }
+            } else {
+                // Auth/session loss: cancel in-flight list ownership and show auth state.
+                listGeneration++;
+                itemsGeneration++;
+                state.loading = false;
+                state.loadingMore = false;
+                notify();
+            }
+        }
+
+        function forceRefresh() {
+            if (state.view === 'browse' && state.path.length) return loadItems(false);
+            return loadLibraries();
+        }
+
+        return {
+            open: open,
+            loadLibraries: loadLibraries,
+            selectLibrary: selectLibrary,
+            openItem: openItem,
+            loadMore: loadMore,
+            retry: retry,
+            goBack: goBack,
+            setSize: setSize,
+            onSessionChanged: onSessionChanged,
+            forceRefresh: forceRefresh,
+            getState: getState,
+            getSize: function () { return state.size; }
+        };
+    }
+
+    var api = {
+        PAGE_SIZE: PAGE_SIZE,
+        MAX_COLUMNS: MAX_COLUMNS,
+        MAX_VISIBLE_ROWS: MAX_VISIBLE_ROWS,
+        DEFAULT_SIZE: DEFAULT_SIZE,
+        POTPLAYER_URL: POTPLAYER_URL,
+        ARTWORK_SIZES: ARTWORK_SIZES,
+        SIZE_ORDER: SIZE_ORDER,
+        FIELDS: FIELDS,
+        clamp: clamp,
+        normalizeSize: normalizeSize,
+        normalizeBaseUrl: normalizeBaseUrl,
+        buildLibrariesPath: buildLibrariesPath,
+        buildUserPath: buildUserPath,
+        getDefaultChildType: getDefaultChildType,
+        buildItemsPath: buildItemsPath,
+        normalizeLibrary: normalizeLibrary,
+        normalizeItem: normalizeItem,
+        normalizeItemsResponse: normalizeItemsResponse,
+        normalizeLibrariesResponse: normalizeLibrariesResponse,
+        libraryKind: libraryKind,
+        getArtworkCandidates: getArtworkCandidates,
+        buildImageProxyUrl: buildImageProxyUrl,
+        getAspectRatio: getAspectRatio,
+        getContainerAspect: getContainerAspect,
+        itemMetaLine: itemMetaLine,
+        formatDurationTicks: formatDurationTicks,
+        buildQueueIds: buildQueueIds,
+        computeGridMetrics: computeGridMetrics,
+        normalizePlayerConfiguration: normalizePlayerConfiguration,
+        findPlayer: findPlayer,
+        enableBlockReason: enableBlockReason,
+        createEmbySessionManager: createEmbySessionManager,
+        createLibraryController: createLibraryController
+    };
+
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    if (root) root.MediaRemoteLibrary = api;
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

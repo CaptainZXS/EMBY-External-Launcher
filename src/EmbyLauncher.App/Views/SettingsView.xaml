@@ -226,7 +226,7 @@
                          <TextBlock Text="Internal player (LibVLC)" Style="{StaticResource GroupTitle}"/>
                          <CheckBox Content="Use the internal video player" Style="{StaticResource Toggle}"
                                    IsChecked="{Binding PlaybackUseInternalVideoPlayer, Mode=TwoWay}"/>
-                         <TextBlock Text="The internal player uses LibVLC; external players remain available in the Players settings."
+                         <TextBlock Text="The internal player uses LibVLC. When unchecked, videos open in the default external player configured under Players; Next/Previous from Emby Remote swaps the playing item in that player."
                                     Style="{StaticResource Hint}"/>
                          <CheckBox Content="Enable hardware acceleration" Style="{StaticResource Toggle}"
                                    IsChecked="{Binding PlaybackHardwareAcceleration, Mode=TwoWay}"/>

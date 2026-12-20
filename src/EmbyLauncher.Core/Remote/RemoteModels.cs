@@ -15,7 +15,9 @@ public sealed record RemoteAuthResult(
     string Message,
     string? UserId = null,
     string? UserName = null,
-    string? ServerId = null);
+    string? ServerId = null,
+    string? EmbyServerUrl = null,
+    string? EmbyAccessToken = null);
 
 public sealed class RemotePlaybackState
 {

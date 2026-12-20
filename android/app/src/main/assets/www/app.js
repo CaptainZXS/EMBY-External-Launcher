@@ -68,7 +68,12 @@
         NO_BINDING: 'No key is assigned to that action in Windows Settings > Remote Controls.',
         INJECTION_FAILED: 'Windows rejected the input. Try again.',
         UNKNOWN_COMMAND: 'That control is not enabled on the receiver.',
-        BAD_REQUEST: 'The receiver could not read that command.'
+        BAD_REQUEST: 'The receiver could not read that command.',
+        ITEM_NOT_FOUND: 'The selected Emby item was not found on this server.',
+        PLAYER_NOT_INSTALLED: 'The external player is not installed on the PC. Install PotPlayer or configure its executable path.',
+        PLAYER_PATH_INVALID: 'The configured player executable was not found on the PC.',
+        PLAYER_ERROR: 'The media could not be started on the PC.',
+        PLAYBACK_FAILED: 'The external player could not switch to that item.'
     };
 
     var state = {
@@ -104,6 +109,18 @@
         discoveredServers: [],
         discovering: false,
         discoveryTimer: null,
+        wsRequests: new Map(),
+        libraryOpen: false,
+        libraryStateAction: '',
+        libraryGridKey: '',
+        libraryLayoutTimer: null,
+        emby: null,
+        library: null,
+        browserEmby: null,
+        playerSheetOpen: false,
+        playerConfig: null,
+        playerDraft: null,
+        playerConfigBusy: false,
         touchpad: {
             open: false,
             pointers: new Map(),
@@ -298,6 +315,11 @@
             window.clearTimeout(pending.timeout);
         });
         state.pending.clear();
+        state.wsRequests.forEach(function (request) {
+            window.clearTimeout(request.timer);
+            try { request.reject({ code: 'OFFLINE', message: 'Connection to the PC was closed.' }); } catch (e) { /* ignore */ }
+        });
+        state.wsRequests.clear();
     }
 
     function deviceName() {
@@ -545,6 +567,9 @@
         state.target = null;
         state.playback = null;
         state.password = '';
+        if (state.emby) {
+            try { state.emby.signOut(); } catch (e) { /* ignore */ }
+        }
         handleTouchpadDisconnected();
         setFormBusy(false);
         stopStatusSpinner();
@@ -589,6 +614,19 @@
     }
 
     function handleMessage(message, ws) {
+        if (message.id && state.wsRequests.has(message.id)) {
+            var pendingRequest = state.wsRequests.get(message.id);
+            if (pendingRequest.types.indexOf(message.type) !== -1) {
+                window.clearTimeout(pendingRequest.timer);
+                state.wsRequests.delete(message.id);
+                if (message.playback) state.playback = normalizePlayback(message.playback);
+                if (message.target) state.target = normalizeTarget(message.target);
+                if (message.playback || message.target) updateUI();
+                pendingRequest.resolve(message);
+                return;
+            }
+        }
+
         if (message.type === 'ready') {
             clearConnectTimeout();
             state.authenticated = true;
@@ -624,6 +662,7 @@
             }
             updateUI();
             showToast('Connected to PC', 'ok', 1000);
+            handleEmbyReadyPayload(message);
             return;
         }
 
@@ -657,6 +696,7 @@
             if (code === 'AUTH_EXPIRED' ||
                 (code === 'AUTH_FAILED' && state.pendingAuthMode === 'token')) {
                 clearConnectTimeout();
+                if (state.emby) { try { state.emby.signOut(); } catch (e) { /* ignore */ } }
                 state.config.token = '';
                 state.config.authMode = 'emby';
                 persistConfig();
@@ -682,6 +722,9 @@
                 code === 'EMBY_UNAVAILABLE' || code === 'EMBY_NOT_CONFIGURED' ||
                 code === 'RATE_LIMITED') {
                 clearConnectTimeout();
+                if (code === 'AUTH_FAILED' || code === 'FORBIDDEN_USER') {
+                    if (state.emby) { try { state.emby.signOut(); } catch (e) { /* ignore */ } }
+                }
                 state.authFailed = true;
                 state.manualDisconnect = true;
                 state.authenticated = false;
@@ -1097,7 +1140,7 @@
         el.sheetBackdrop.hidden = false;
         state.sheetOpen = true;
         document.body.classList.add('sheet-open');
-        setOverlayBridge(true);
+        refreshOverlayBridge();
 
         if (!isConnected() && !state.discovering) requestDiscovery();
 
@@ -1112,7 +1155,7 @@
         state.sheetOpen = false;
         el.sheetBackdrop.classList.remove('is-open');
         document.body.classList.remove('sheet-open');
-        setOverlayBridge(false);
+        refreshOverlayBridge();
 
         state.sheetHideTimer = window.setTimeout(function () {
             state.sheetHideTimer = null;
@@ -1326,8 +1369,1008 @@
     }
 
     // ---------------------------------------------------------------------
-    // Full-screen touchpad / mouse protocol
+    // Select from Library: secure Emby session, artwork grid, playback handoff
     // ---------------------------------------------------------------------
+
+    var embyRequestSeq = 0;
+    var embyRequestWaiters = new Map();
+
+    window.__onEmbyResponse = function (payload) {
+        var data = payload;
+        if (typeof payload === 'string') {
+            try { data = JSON.parse(payload); } catch (e) { return; }
+        }
+        if (!data || !data.id) return;
+        var waiter = embyRequestWaiters.get(data.id);
+        if (!waiter) return;
+        embyRequestWaiters.delete(data.id);
+        window.clearTimeout(waiter.timer);
+        waiter.resolve({
+            status: Number(data.status) || 0,
+            body: typeof data.body === 'string' ? data.body : '',
+            error: typeof data.error === 'string' ? data.error : ''
+        });
+    };
+
+    function embyNativeBridgeAvailable() {
+        return !!(window.AndroidRemote &&
+            typeof window.AndroidRemote.embyRequest === 'function' &&
+            typeof window.AndroidRemote.getEmbySessionInfo === 'function' &&
+            typeof window.AndroidRemote.saveEmbySession === 'function');
+    }
+
+    function nativeEmbyRequest(method, path, body) {
+        return new Promise(function (resolve) {
+            if (embyNativeBridgeAvailable()) {
+                var id = 'emby' + (++embyRequestSeq) + '_' + Date.now().toString(36);
+                var timer = window.setTimeout(function () {
+                    if (!embyRequestWaiters.has(id)) return;
+                    embyRequestWaiters.delete(id);
+                    resolve({ status: 0, body: '', error: 'TIMEOUT' });
+                }, 22000);
+                embyRequestWaiters.set(id, { resolve: resolve, timer: timer });
+                try {
+                    window.AndroidRemote.embyRequest(method, path,
+                        body == null ? '' : String(body), id);
+                } catch (e) {
+                    window.clearTimeout(timer);
+                    embyRequestWaiters.delete(id);
+                    resolve({ status: 0, body: '', error: 'BRIDGE_ERROR' });
+                }
+                return;
+            }
+            // Plain-browser fallback (no native secure store): token stays in memory only.
+            var fb = state.browserEmby;
+            if (!fb || !fb.session || !fb.session.serverUrl || !fb.session.accessToken) {
+                resolve({ status: 0, body: '', error: 'BRIDGE_UNAVAILABLE' });
+                return;
+            }
+            var headers = { 'X-Emby-Token': fb.session.accessToken, 'Accept': 'application/json' };
+            var options = { method: method, headers: headers, cache: 'no-store' };
+            if (method === 'POST') {
+                headers['Content-Type'] = 'application/json';
+                options.body = body == null ? '{}' : String(body);
+            }
+            fetch(fb.session.serverUrl.replace(/\/+$/, '') + path, options).then(function (response) {
+                return response.text().then(function (text) {
+                    resolve({ status: response.status, body: text, error: '' });
+                });
+            }).catch(function () {
+                resolve({ status: 0, body: '', error: 'NETWORK_ERROR' });
+            });
+        });
+    }
+
+    function createAndroidEmbyAdapter() {
+        var bridge = window.AndroidRemote;
+        return {
+            loadInfo: function () {
+                try { return JSON.parse(bridge.getEmbySessionInfo() || '{}'); }
+                catch (e) { return { hasSession: false }; }
+            },
+            save: function (session) {
+                try {
+                    return JSON.parse(bridge.saveEmbySession(
+                        session.serverUrl, session.accessToken, session.userId,
+                        session.userName, session.serverId) || '{}');
+                } catch (e) { return { hasSession: false, saved: false }; }
+            },
+            clear: function () {
+                try { bridge.clearEmbySession(); } catch (e) { /* ignore */ }
+            },
+            request: nativeEmbyRequest
+        };
+    }
+
+    function createBrowserEmbyAdapter() {
+        return {
+            loadInfo: function () {
+                return state.browserEmby && state.browserEmby.info
+                    ? state.browserEmby.info : { hasSession: false };
+            },
+            save: function (session) {
+                state.browserEmby = {
+                    info: {
+                        hasSession: true, saved: false, serverUrl: session.serverUrl,
+                        userId: session.userId, userName: session.userName, serverId: session.serverId
+                    },
+                    session: session
+                };
+                return { hasSession: true, saved: false };
+            },
+            clear: function () { state.browserEmby = null; },
+            request: nativeEmbyRequest
+        };
+    }
+
+    function initializeLibrary() {
+        var lib = window.MediaRemoteLibrary;
+        if (!lib) return;
+        var adapter = embyNativeBridgeAvailable() ? createAndroidEmbyAdapter() : createBrowserEmbyAdapter();
+        var storedSize = 'large';
+        try {
+            storedSize = lib.normalizeSize(window.localStorage.getItem('mediaRemote.library.size') || 'large');
+        } catch (e) { /* storage unavailable */ }
+        state.emby = lib.createEmbySessionManager({
+            native: adapter,
+            onChange: function () {
+                if (state.library && state.libraryOpen) state.library.onSessionChanged();
+                renderLibrary();
+            }
+        });
+        state.library = lib.createLibraryController({
+            session: state.emby,
+            size: storedSize,
+            onChange: function () { renderLibrary(); }
+        });
+        renderLibrary();
+        state.emby.restore().then(function () { renderLibrary(); });
+    }
+
+    function handleEmbyReadyPayload(message) {
+        if (!state.emby) return;
+        if (message.emby && typeof message.emby === 'object') {
+            state.emby.signInFromReceiver(message.emby).then(function (result) {
+                if (state.libraryOpen) renderLibrary();
+                if (!result.ok && result.code === 'SESSION_SAVE_FAILED') {
+                    showToast(result.message || 'Emby session could not be stored securely.', 'error', 2600);
+                }
+            });
+            return;
+        }
+        // Tokens restored by the receiver do not include an Emby login payload.
+        // Keep a securely stored Emby session only if it belongs to the same user.
+        var snap = state.emby.getSnapshot();
+        var receiverName = message.user && typeof message.user.name === 'string' ? message.user.name : '';
+        if (snap.session && receiverName && snap.session.userName && snap.session.userName !== receiverName) {
+            state.emby.signOut();
+        }
+    }
+
+    function sendWsRequest(type, payload, expectedTypes, timeoutMs) {
+        return new Promise(function (resolve, reject) {
+            if (!isConnected()) {
+                reject({ code: 'OFFLINE', message: 'Connect to your PC first.' });
+                return;
+            }
+            var id = 'r' + (++state.sequence) + '_' + Date.now().toString(36);
+            var types = Array.isArray(expectedTypes) ? expectedTypes : [expectedTypes];
+            var timer = window.setTimeout(function () {
+                if (!state.wsRequests.has(id)) return;
+                state.wsRequests.delete(id);
+                reject({ code: 'TIMEOUT', message: 'No response from the PC. Check the connection and retry.' });
+            }, timeoutMs || 9000);
+            state.wsRequests.set(id, { resolve: resolve, reject: reject, timer: timer, types: types });
+            var message = { id: id, type: type };
+            if (payload) {
+                for (var key in payload) {
+                    if (Object.prototype.hasOwnProperty.call(payload, key)) message[key] = payload[key];
+                }
+            }
+            try {
+                state.ws.send(JSON.stringify(message));
+            } catch (e) {
+                window.clearTimeout(timer);
+                state.wsRequests.delete(id);
+                reject({ code: 'OFFLINE', message: 'Connection to the PC was lost.' });
+            }
+        });
+    }
+
+    function createEl(tag, className, text) {
+        var node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+    }
+
+    function svgUse(symbolId, className) {
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', className || 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        use.setAttribute('href', '#' + symbolId);
+        svg.appendChild(use);
+        return svg;
+    }
+
+    function collectionLabel(library) {
+        var kind = library && library.collectionType ? library.collectionType : '';
+        switch (kind) {
+            case 'movies': return 'Movies';
+            case 'tvshows': return 'TV Shows';
+            case 'music': return 'Music';
+            case 'musicvideos': return 'Music videos';
+            case 'homevideos': return 'Home videos';
+            case 'boxsets': return 'Collections';
+            case 'books': return 'Books';
+            case 'photos': return 'Photos';
+            default: return library && library.type ? library.type : 'Library';
+        }
+    }
+
+    function collectionIcon(library) {
+        var kind = library && library.collectionType ? library.collectionType : '';
+        if (kind === 'music') return 'i-audio';
+        if (kind === 'tvshows' || kind === 'homevideos') return 'i-playpause';
+        return 'i-library';
+    }
+
+    function librarySessionActive(snap) {
+        return snap && snap.session && snap.session.status === 'active';
+    }
+
+    function renderLibrary() {
+        if (!el.libraryView || !state.library) return;
+        var lib = window.MediaRemoteLibrary;
+        var open = state.libraryOpen === true;
+        el.libraryView.hidden = !open;
+        if (el.appShell) el.appShell.classList.toggle('library-open', open);
+        if (!open) return;
+
+        var snap = state.library.getState();
+        var sessionSnap = snap.session || { status: 'signed-out', session: null };
+        var session = sessionSnap.session;
+        var view = snap.view;
+        var active = librarySessionActive(snap);
+
+        // Session info strip.
+        if (el.librarySessionBar) {
+            var hasMeta = !!session && !!session.serverUrl;
+            el.librarySessionBar.hidden = !hasMeta;
+            if (hasMeta) {
+                var text = 'Signed in as ' + (session.userName || 'Emby user') + ' · ' + session.serverUrl;
+                if (sessionSnap.saved === false) text += ' · not saved securely';
+                el.librarySessionText.textContent = text;
+            }
+        }
+
+        // Size selector.
+        var sizeButtons = document.querySelectorAll('#librarySizeControl .size-btn');
+        for (var s = 0; s < sizeButtons.length; s++) {
+            var sizeId = sizeButtons[s].getAttribute('data-size');
+            sizeButtons[s].classList.toggle('is-active', sizeId === snap.size);
+            sizeButtons[s].setAttribute('aria-pressed', sizeId === snap.size ? 'true' : 'false');
+        }
+
+        // Toolbar + chips belong to the collection browser.
+        var browsing = view === 'browse' && !!snap.selectedLibrary;
+        if (el.libraryToolbar) el.libraryToolbar.hidden = !browsing || !active;
+        if (browsing) {
+            el.libraryEyebrow.textContent = 'Emby Library';
+            el.libraryTitle.textContent = snap.selectedLibrary.name || 'Library';
+            if (el.libraryChips) {
+                el.libraryChips.innerHTML = '';
+                for (var c = 0; c < snap.libraries.length; c++) {
+                    (function (library) {
+                        var chip = createEl('button', 'library-chip', library.name);
+                        chip.type = 'button';
+                        chip.setAttribute('role', 'tab');
+                        chip.setAttribute('data-library-id', library.id);
+                        var isActive = library.id === snap.selectedLibrary.id;
+                        chip.classList.toggle('is-active', isActive);
+                        chip.setAttribute('aria-selected', isActive ? 'true' : 'false');
+                        chip.addEventListener('click', function () {
+                            if (isActive) return;
+                            state.library.selectLibrary(library);
+                        });
+                        el.libraryChips.appendChild(chip);
+                    })(snap.libraries[c]);
+                }
+            }
+        } else {
+            el.libraryEyebrow.textContent = 'Emby Library';
+            el.libraryTitle.textContent = 'Select from Library';
+        }
+
+        function hideAllContent() {
+            if (el.libraryLibraries) el.libraryLibraries.hidden = true;
+            if (el.libraryCrumbs) el.libraryCrumbs.hidden = true;
+            if (el.libraryGridWrap) el.libraryGridWrap.hidden = true;
+            if (el.libraryFooter) el.libraryFooter.hidden = true;
+            if (el.libraryState) el.libraryState.hidden = true;
+        }
+
+        function showState(options) {
+            // options: title, message, spinner, primaryLabel, primaryAction, retry, icon
+            if (el.libraryState) el.libraryState.hidden = false;
+            if (el.libraryStateSpinner) el.libraryStateSpinner.hidden = !options.spinner;
+            if (el.libraryStateIcon) {
+                el.libraryStateIcon.hidden = !!options.spinner;
+                el.libraryStateIcon.setAttribute('data-kind', options.kind || 'info');
+            }
+            el.libraryStateTitle.textContent = options.title || '';
+            el.libraryStateMessage.textContent = options.message || '';
+            state.libraryStateAction = '';
+            if (el.libraryStatePrimaryBtn) {
+                if (options.primaryLabel) {
+                    el.libraryStatePrimaryBtn.hidden = false;
+                    el.libraryStatePrimaryBtn.textContent = options.primaryLabel;
+                    state.libraryStateAction = options.primaryAction || '';
+                } else {
+                    el.libraryStatePrimaryBtn.hidden = true;
+                }
+            }
+            if (el.libraryStateRetryBtn) el.libraryStateRetryBtn.hidden = !options.retry;
+        }
+
+        if (!active) {
+            hideAllContent();
+            var status = sessionSnap.status || 'signed-out';
+            if (status === 'checking') {
+                showState({
+                    title: 'Checking Emby session…',
+                    message: 'Restoring your saved Emby connection.',
+                    spinner: true
+                });
+                return;
+            }
+            if (status === 'offline') {
+                showState({
+                    title: 'Emby server unreachable',
+                    message: sessionSnap.error || 'Cannot reach the Emby server. Check the network connection and retry.',
+                    primaryLabel: 'Retry connection',
+                    primaryAction: 'retry-session',
+                    retry: false,
+                    kind: 'warning'
+                });
+                return;
+            }
+            if (status === 'expired') {
+                showState({
+                    title: 'Emby session expired',
+                    message: sessionSnap.error || 'Your Emby session expired. Sign in again to continue.',
+                    primaryLabel: 'Sign in with Emby',
+                    primaryAction: 'signin',
+                    kind: 'warning'
+                });
+                return;
+            }
+            if (status === 'invalid') {
+                showState({
+                    title: 'Emby session invalid',
+                    message: sessionSnap.error || 'Sign in again with your Emby account.',
+                    primaryLabel: 'Sign in with Emby',
+                    primaryAction: 'signin',
+                    kind: 'warning'
+                });
+                return;
+            }
+            var hasHost = !!state.config.host;
+            showState({
+                title: 'Sign in to browse your Emby library',
+                message: hasHost
+                    ? 'Connect with your Emby username and password. The password is never saved on the phone; an authenticated Emby session token is stored securely on this device.'
+                    : 'Connect to your Windows PC and Emby account first, then select from your libraries.',
+                primaryLabel: hasHost ? 'Sign in with Emby' : 'Connect to PC',
+                primaryAction: 'signin',
+                kind: 'info'
+            });
+            return;
+        }
+
+        if (view === 'libraries') {
+            if (el.libraryCrumbs) el.libraryCrumbs.hidden = true;
+            if (el.libraryGridWrap) el.libraryGridWrap.hidden = true;
+            if (el.libraryFooter) el.libraryFooter.hidden = true;
+            if (snap.loading) {
+                if (el.libraryLibraries) el.libraryLibraries.hidden = true;
+                showState({ title: 'Loading your Emby libraries…', message: '', spinner: true });
+                return;
+            }
+            if (snap.error) {
+                if (el.libraryLibraries) el.libraryLibraries.hidden = true;
+                showState({
+                    title: 'Could not load libraries',
+                    message: snap.error.message || 'The Emby libraries could not be loaded.',
+                    retry: true,
+                    kind: 'error'
+                });
+                return;
+            }
+            if (!snap.libraries.length) {
+                if (el.libraryLibraries) el.libraryLibraries.hidden = true;
+                showState({
+                    title: 'No libraries found',
+                    message: 'This Emby user has no available libraries on the server.',
+                    retry: true,
+                    kind: 'info'
+                });
+                return;
+            }
+            if (el.libraryState) el.libraryState.hidden = true;
+            if (el.libraryLibraries) {
+                el.libraryLibraries.hidden = false;
+                renderLibraryList(snap.libraries);
+            }
+            return;
+        }
+
+        // Browse view (selected library / nested folders, seasons and episodes).
+        if (el.libraryLibraries) el.libraryLibraries.hidden = true;
+        renderLibraryCrumbs(snap);
+        if (snap.loading && snap.items.length === 0) {
+            state.libraryGridKey = '';
+            if (el.libraryGrid) el.libraryGrid.innerHTML = '';
+            if (el.libraryGridWrap) el.libraryGridWrap.hidden = true;
+            if (el.libraryFooter) el.libraryFooter.hidden = true;
+            var node = snap.path.length ? snap.path[snap.path.length - 1] : null;
+            showState({ title: 'Loading ' + ((node && node.name) || 'library') + '…', message: '', spinner: true });
+            return;
+        }
+        if (snap.error) {
+            if (el.libraryGridWrap) el.libraryGridWrap.hidden = true;
+            if (el.libraryFooter) el.libraryFooter.hidden = true;
+            showState({
+                title: 'Could not load items',
+                message: snap.error.message || 'The library items could not be loaded.',
+                retry: true,
+                kind: 'error'
+            });
+            return;
+        }
+        if (!snap.items.length) {
+            if (el.libraryGridWrap) el.libraryGridWrap.hidden = true;
+            if (el.libraryFooter) el.libraryFooter.hidden = true;
+            showState({
+                title: 'Nothing here yet',
+                message: 'This folder does not contain any playable or browsable media.',
+                kind: 'info'
+            });
+            return;
+        }
+        if (el.libraryState) el.libraryState.hidden = true;
+        if (el.libraryGridWrap) el.libraryGridWrap.hidden = false;
+        if (el.libraryFooter) el.libraryFooter.hidden = false;
+        renderLibraryGrid(snap);
+        if (el.libraryFooterText) {
+            el.libraryFooterText.textContent = 'Showing ' + snap.items.length + ' of ' + snap.total + ' item' + (snap.total === 1 ? '' : 's');
+        }
+        if (el.libraryLoadMoreBtn) {
+            el.libraryLoadMoreBtn.hidden = !snap.hasMore;
+            el.libraryLoadMoreBtn.disabled = snap.loadingMore;
+            el.libraryLoadMoreBtn.textContent = snap.loadingMore ? 'Loading…' : 'Load more';
+        }
+    }
+
+    function renderLibraryList(libraries) {
+        if (!el.libraryLibraries) return;
+        var lib = window.MediaRemoteLibrary;
+        el.libraryLibraries.innerHTML = '';
+        for (var i = 0; i < libraries.length; i++) {
+            (function (library) {
+                var card = createEl('button', 'library-card');
+                card.type = 'button';
+                card.setAttribute('role', 'listitem');
+                card.setAttribute('data-library-id', library.id);
+                var iconWrap = createEl('span', 'library-card-icon');
+                iconWrap.appendChild(svgUse(collectionIcon(library), 'icon'));
+                card.appendChild(iconWrap);
+                var copy = createEl('span', 'library-card-copy');
+                copy.appendChild(createEl('strong', 'library-card-name', library.name));
+                var count = library.childCount > 0 ? ' · ' + library.childCount + ' items' : '';
+                copy.appendChild(createEl('span', 'library-card-meta', collectionLabel(library) + count));
+                card.appendChild(copy);
+                card.appendChild(svgUse('i-forward', 'icon library-card-arrow'));
+                card.addEventListener('click', function () {
+                    state.library.selectLibrary(library);
+                });
+                el.libraryLibraries.appendChild(card);
+            })(libraries[i]);
+        }
+    }
+
+    function renderLibraryCrumbs(snap) {
+        if (!el.libraryCrumbs) return;
+        el.libraryCrumbs.innerHTML = '';
+        el.libraryCrumbs.hidden = false;
+        var root = createEl('button', 'library-crumb library-crumb-link', 'Libraries');
+        root.type = 'button';
+        root.addEventListener('click', function () {
+            navigateLibraryToRoot();
+        });
+        el.libraryCrumbs.appendChild(root);
+        var path = snap.path || [];
+        for (var i = 0; i < path.length; i++) {
+            el.libraryCrumbs.appendChild(createEl('span', 'library-crumb-sep', '›'));
+            var node = path[i];
+            if (i === path.length - 1) {
+                var current = createEl('span', 'library-crumb library-crumb-current', node.name || 'Library');
+                current.setAttribute('aria-current', 'page');
+                el.libraryCrumbs.appendChild(current);
+            } else {
+                (function (targetIndex) {
+                    var btn = createEl('button', 'library-crumb library-crumb-link', node.name || 'Library');
+                    btn.type = 'button';
+                    btn.addEventListener('click', function () {
+                        navigateLibraryToIndex(targetIndex);
+                    });
+                    el.libraryCrumbs.appendChild(btn);
+                })(i);
+            }
+        }
+    }
+
+    async function navigateLibraryToRoot() {
+        var snap = state.library.getState();
+        while (snap.view === 'browse') {
+            await state.library.goBack();
+            snap = state.library.getState();
+        }
+        renderLibrary();
+    }
+
+    async function navigateLibraryToIndex(index) {
+        var snap = state.library.getState();
+        var guard = 0;
+        while (snap.view === 'browse' && snap.path.length > index + 1 && guard++ < 12) {
+            await state.library.goBack();
+            snap = state.library.getState();
+        }
+        renderLibrary();
+    }
+
+    function renderLibraryGrid(snap) {
+        if (!el.libraryGrid) return;
+        var lib = window.MediaRemoteLibrary;
+        var kind = lib.libraryKind(snap.selectedLibrary);
+        var pathKey = (snap.path || []).map(function (p) { return p.id; }).join('/');
+        var key = pathKey + '|' + snap.size;
+        if (state.libraryGridKey !== key) {
+            el.libraryGrid.innerHTML = '';
+            el.libraryGrid.scrollTop = 0;
+            state.libraryGridKey = key;
+        }
+        var existing = el.libraryGrid.querySelectorAll('.media-tile').length;
+        if (existing > snap.items.length) {
+            el.libraryGrid.innerHTML = '';
+            existing = 0;
+        }
+        for (var i = existing; i < snap.items.length; i++) {
+            el.libraryGrid.appendChild(buildMediaTile(snap.items[i], snap.size, kind));
+        }
+        applyLibraryGridLayout(snap);
+    }
+
+    function buildMediaTile(item, size, containerKind) {
+        var lib = window.MediaRemoteLibrary;
+        var tile = createEl('button', 'media-tile');
+        tile.type = 'button';
+        tile.setAttribute('role', 'listitem');
+        tile.setAttribute('data-item-id', item.id);
+        tile.setAttribute('data-item-type', item.typeLower || 'item');
+        tile.setAttribute('data-folder', item.isFolder ? 'true' : 'false');
+        tile.setAttribute('aria-label', item.name + (item.isFolder ? ', open' : ', play'));
+        if (item.isFolder) tile.classList.add('is-folder');
+
+        var art = createEl('div', 'media-art');
+        art.style.aspectRatio = String(lib.getAspectRatio(item, containerKind));
+        var candidates = lib.getArtworkCandidates(item);
+        if (candidates.length) {
+            var img = document.createElement('img');
+            img.className = 'media-art-img';
+            img.setAttribute('loading', 'lazy');
+            img.setAttribute('decoding', 'async');
+            img.alt = '';
+            var maxWidth = size === 'extra-large' ? 560 : (size === 'medium' ? 280 : 380);
+            var candidateIndex = 0;
+            var applySource = function () {
+                img.src = lib.buildImageProxyUrl(item.id, candidates[candidateIndex], maxWidth);
+            };
+            img.addEventListener('error', function () {
+                candidateIndex++;
+                if (candidateIndex < candidates.length) applySource();
+                else {
+                    if (img.parentNode) img.parentNode.removeChild(img);
+                    art.classList.add('is-fallback');
+                    var glyph = createEl('span', 'media-fallback-glyph', item.isFolder ? '▸' : '▶');
+                    art.appendChild(glyph);
+                }
+            }, { once: false });
+            applySource();
+            art.appendChild(img);
+        } else {
+            art.classList.add('is-fallback');
+            art.appendChild(createEl('span', 'media-fallback-glyph', item.isFolder ? '▸' : '▶'));
+        }
+
+        if (item.isFolder) {
+            var folderBadge = createEl('span', 'media-badge', item.childCount > 0 ? String(item.childCount) : '›');
+            art.appendChild(folderBadge);
+        } else {
+            var playBadge = createEl('span', 'media-play-badge');
+            playBadge.appendChild(svgUse('i-playpause', 'icon'));
+            art.appendChild(playBadge);
+        }
+        tile.appendChild(art);
+        tile.appendChild(createEl('div', 'media-title', item.name));
+        var meta = lib.itemMetaLine(item);
+        if (meta) tile.appendChild(createEl('div', 'media-meta', meta));
+        return tile;
+    }
+
+    function applyLibraryGridLayout(snap) {
+        if (!el.libraryGrid || !el.libraryGridWrap) return;
+        var lib = window.MediaRemoteLibrary;
+        var width = el.libraryGridWrap.clientWidth;
+        if (!width || width < 80) {
+            var shellPad = 32;
+            width = Math.max(240, (el.libraryGrid.parentNode && el.libraryGrid.parentNode.clientWidth) ||
+                window.innerWidth - shellPad);
+        }
+        var height = el.libraryGridWrap.clientHeight;
+        if (!height || height < 80) height = Math.max(220, Math.floor(window.innerHeight * 0.58));
+        var kind = lib.libraryKind(snap.selectedLibrary);
+        var node = snap.path && snap.path.length ? snap.path[snap.path.length - 1] : null;
+        var aspect = lib.getContainerAspect(snap.items, kind, node);
+        var metrics = lib.computeGridMetrics(width, height, snap.size, aspect);
+        el.libraryGrid.style.gridTemplateColumns = 'repeat(' + metrics.columns + ', minmax(0, 1fr))';
+        el.libraryGrid.style.gap = metrics.gap + 'px';
+        el.libraryGrid.style.maxHeight = Math.min(height, metrics.gridMaxHeight) + 'px';
+        el.libraryGrid.style.setProperty('--art-aspect', String(metrics.aspectRatio));
+        el.libraryGrid.style.setProperty('--tile-caption-h', metrics.captionHeight + 'px');
+        el.libraryGrid.setAttribute('data-size', metrics.size);
+        el.libraryGrid.setAttribute('data-columns', String(metrics.columns));
+        el.libraryGrid.setAttribute('data-visible-rows', String(metrics.visibleRows));
+        el.libraryGrid.setAttribute('data-tile-width', String(metrics.tileWidth));
+    }
+
+    function scheduleLibraryLayout() {
+        if (!state.libraryOpen) return;
+        if (state.libraryLayoutTimer) window.clearTimeout(state.libraryLayoutTimer);
+        state.libraryLayoutTimer = window.setTimeout(function () {
+            state.libraryLayoutTimer = null;
+            renderLibrary();
+        }, 120);
+    }
+
+    function handleLibraryBack() {
+        if (!state.library) return;
+        if (!state.libraryOpen) return;
+        state.library.goBack().then(function (result) {
+            if (result === 'exit') closeLibraryView();
+            else renderLibrary();
+        }).catch(function () { renderLibrary(); });
+    }
+
+    function refreshOverlayBridge() {
+        setOverlayBridge(state.sheetOpen === true || state.touchpad.open === true ||
+            state.libraryOpen === true || state.playerSheetOpen === true);
+    }
+
+    function openLibraryView() {
+        if (state.sheetOpen) closeSheet();
+        state.libraryOpen = true;
+        renderLibrary();
+        refreshOverlayBridge();
+        if (state.library) {
+            var snap = state.library.getState();
+            if (!snap.session || snap.session.status === 'signed-out') {
+                state.emby.restore().then(function () {
+                    if (state.emby.status() === 'active') return state.library.open();
+                }).then(function () { renderLibrary(); });
+            } else {
+                state.library.open().then(function () { renderLibrary(); });
+            }
+        }
+    }
+
+    function closeLibraryView() {
+        state.libraryOpen = false;
+        renderLibrary();
+        refreshOverlayBridge();
+    }
+
+    function playLibraryItem(item, queueItemIds) {
+        if (!isConnected()) {
+            showToast('Connect to your PC to play media in the external player.', 'error', 2200);
+            return;
+        }
+        if (navigator.vibrate) {
+            try { navigator.vibrate(8); } catch (e) { /* ignore */ }
+        }
+        showToast('Starting ' + (item.name || 'media') + '…', 'info', 1200);
+        sendWsRequest('playItem', {
+            itemId: item.id,
+            queueItemIds: Array.isArray(queueItemIds) ? queueItemIds : [item.id]
+        }, 'playItemResult', 14000).then(function (message) {
+            if (message.ok) {
+                showToast('Playing: ' + (item.name || 'media'), 'ok', 1600);
+            } else {
+                var text = (typeof message.message === 'string' && message.message) ||
+                    ERROR_TEXT[message.code] || 'Could not start playback on the PC.';
+                showToast(text, 'error', 3200);
+            }
+        }).catch(function (error) {
+            var text = (error && error.code === 'OFFLINE')
+                ? 'Connect to your PC to play media.'
+                : ((error && error.message) || 'Could not send the play request to the PC.');
+            showToast(text, 'error', 2800);
+        });
+    }
+
+    // ---------------------------------------------------------------------
+    // External player settings sheet
+    // ---------------------------------------------------------------------
+
+    function playerDraftFromConfig(config) {
+        var paths = {};
+        var players = config && Array.isArray(config.players) ? config.players : [];
+        for (var i = 0; i < players.length; i++) {
+            var p = players[i];
+            paths[p.id] = p.executable || p.detectedExecutable || '';
+        }
+        return {
+            enabled: config ? config.enabled === true : false,
+            preferredPlayer: config && config.preferredPlayer ? config.preferredPlayer : 'PotPlayer',
+            paths: paths
+        };
+    }
+
+    function showPlayerStatus(kind, text) {
+        if (!el.playerSheetStatus) return;
+        if (!text) {
+            el.playerSheetStatus.hidden = true;
+            el.playerSheetStatus.textContent = '';
+            return;
+        }
+        el.playerSheetStatus.hidden = false;
+        el.playerSheetStatus.setAttribute('data-state', kind || 'info');
+        el.playerSheetStatus.textContent = text;
+    }
+
+    function openPlayerSheet() {
+        if (state.playerSheetOpen) return;
+        if (state.sheetOpen) closeSheet();
+        state.playerSheetOpen = true;
+        el.playerBackdrop.hidden = false;
+        document.body.classList.add('sheet-open');
+        refreshOverlayBridge();
+        window.requestAnimationFrame(function () {
+            if (state.playerSheetOpen) el.playerBackdrop.classList.add('is-open');
+        });
+        requestPlayerConfiguration(true);
+    }
+
+    function closePlayerSheet() {
+        if (!state.playerSheetOpen) return;
+        state.playerSheetOpen = false;
+        el.playerBackdrop.classList.remove('is-open');
+        if (!state.sheetOpen) document.body.classList.remove('sheet-open');
+        refreshOverlayBridge();
+        window.setTimeout(function () {
+            if (!state.playerSheetOpen) el.playerBackdrop.hidden = true;
+        }, 230);
+    }
+
+    function requestPlayerConfiguration(showSpinner) {
+        if (showSpinner) {
+            state.playerConfigBusy = true;
+            if (el.playerSheetBody) {
+                el.playerSheetBody.innerHTML = '';
+                el.playerSheetBody.appendChild(createEl('div', 'player-sheet-loading', 'Loading external player settings…'));
+            }
+        }
+        return sendWsRequest('playerSettings', {}, 'playerSettings', 7000).then(function (message) {
+            state.playerConfigBusy = false;
+            if (!message.ok) {
+                showPlayerStatus('error', message.message || ERROR_TEXT[message.code] || 'Could not load external player settings.');
+                if (el.playerSheetBody) el.playerSheetBody.innerHTML = '';
+                return;
+            }
+            state.playerConfig = window.MediaRemoteLibrary.normalizePlayerConfiguration(message.player);
+            state.playerDraft = playerDraftFromConfig(state.playerConfig);
+            renderPlayerSheet();
+            showPlayerStatus('info', state.playerConfig.message || '');
+        }).catch(function (error) {
+            state.playerConfigBusy = false;
+            showPlayerStatus('error', (error && error.message) || 'Could not reach the PC. Check the connection and retry.');
+            if (el.playerSheetBody) el.playerSheetBody.innerHTML = '';
+        });
+    }
+
+    function renderPlayerSheet() {
+        if (!el.playerSheetBody || !state.playerConfig || !state.playerDraft) return;
+        var config = state.playerConfig;
+        var draft = state.playerDraft;
+        var lib = window.MediaRemoteLibrary;
+        el.playerSheetBody.innerHTML = '';
+
+        // Enable external player toggle.
+        var enableRow = createEl('label', 'player-toggle-row');
+        var enableCopy = createEl('span', 'player-toggle-copy');
+        enableCopy.appendChild(createEl('strong', '', 'Enable External Player'));
+        enableCopy.appendChild(createEl('span', 'field-help', 'Use the selected external player for videos and audio selected from the Emby library.'));
+        enableRow.appendChild(enableCopy);
+        var enableInput = document.createElement('input');
+        enableInput.type = 'checkbox';
+        enableInput.id = 'playerEnabledToggle';
+        enableInput.className = 'player-toggle-input';
+        enableInput.checked = draft.enabled === true;
+        enableInput.addEventListener('change', function () {
+            draft.enabled = enableInput.checked;
+            var blocked = lib.enableBlockReason(config, draft.preferredPlayer, draft.enabled);
+            showPlayerStatus(blocked ? 'error' : 'info', blocked || '');
+        });
+        enableRow.appendChild(enableInput);
+        el.playerSheetBody.appendChild(enableRow);
+
+        var selected = lib.findPlayer(config, draft.preferredPlayer) ||
+            (config.players.length ? config.players[0] : null);
+        if (!selected) {
+            el.playerSheetBody.appendChild(createEl('p', 'field-help', 'No external player options are available.'));
+            return;
+        }
+        draft.preferredPlayer = selected.id;
+
+        var list = createEl('div', 'player-options');
+        for (var i = 0; i < config.players.length; i++) {
+            (function (player) {
+                var active = player.id === selected.id;
+                var card = createEl('div', 'player-option' + (active ? ' is-selected' : ''));
+                card.setAttribute('data-player-id', player.id);
+
+                var selectRow = createEl('button', 'player-option-select');
+                selectRow.type = 'button';
+                selectRow.setAttribute('aria-pressed', active ? 'true' : 'false');
+                var radio = createEl('span', 'player-option-radio' + (active ? ' is-on' : ''));
+                selectRow.appendChild(radio);
+                var nameWrap = createEl('span', 'player-option-name-wrap');
+                nameWrap.appendChild(createEl('strong', 'player-option-name', player.name));
+                if (player.recommended) {
+                    nameWrap.appendChild(createEl('span', 'player-badge', 'Recommended'));
+                }
+                selectRow.appendChild(nameWrap);
+                var availability = player.available
+                    ? (player.executable ? 'Configured' : 'Detected')
+                    : 'Not installed';
+                selectRow.appendChild(createEl('span',
+                    'player-option-status' + (player.available ? ' is-available' : ' is-missing'),
+                    availability));
+                selectRow.addEventListener('click', function () {
+                    if (draft.preferredPlayer === player.id) return;
+                    draft.preferredPlayer = player.id;
+                    if (!draft.paths[player.id]) {
+                        draft.paths[player.id] = player.executable || player.detectedExecutable || '';
+                    }
+                    renderPlayerSheet();
+                    var blocked = lib.enableBlockReason(config, draft.preferredPlayer, draft.enabled);
+                    showPlayerStatus(blocked ? 'error' : 'info', blocked || '');
+                });
+                card.appendChild(selectRow);
+                card.appendChild(createEl('div', 'player-option-note', player.note || ''));
+                list.appendChild(card);
+            })(config.players[i]);
+        }
+        el.playerSheetBody.appendChild(list);
+
+        // Detail panel for the selected player.
+        var detail = createEl('div', 'player-detail');
+        if (selected.recommended || selected.id.toLowerCase() === 'potplayer') {
+            var downloadRow = createEl('div', 'player-download-row');
+            downloadRow.appendChild(createEl('span', 'player-download-copy',
+                'Official website: potplayer.tv'));
+            var downloadBtn = createEl('button', 'btn btn-secondary player-download-btn');
+            downloadBtn.type = 'button';
+            downloadBtn.textContent = 'Download PotPlayer';
+            downloadBtn.addEventListener('click', function () {
+                openExternalPlayerUrl(config.recommendedDownloadUrl || lib.POTPLAYER_URL);
+            });
+            downloadRow.appendChild(downloadBtn);
+            detail.appendChild(downloadRow);
+            if (!selected.available) {
+                detail.appendChild(createEl('p', 'player-warning',
+                    'PotPlayer is not installed on this PC. Install PotPlayer from potplayer.tv or enter its executable path below before enabling the external player.'));
+            }
+        }
+        var detectedText = selected.detectedExecutable
+            ? 'Detected automatically: ' + selected.detectedExecutable
+            : 'Automatic detection did not find this player on the PC.';
+        detail.appendChild(createEl('div', 'player-detected', detectedText));
+
+        var pathLabel = createEl('label', 'field player-path-field');
+        pathLabel.appendChild(createEl('span', '', 'Executable path (manual override)'));
+        var pathInput = document.createElement('input');
+        pathInput.type = 'text';
+        pathInput.id = 'playerPathInput';
+        pathInput.setAttribute('autocapitalize', 'off');
+        pathInput.setAttribute('autocorrect', 'off');
+        pathInput.setAttribute('spellcheck', 'false');
+        pathInput.setAttribute('maxlength', '520');
+        pathInput.placeholder = selected.recommended || selected.id.toLowerCase() === 'potplayer'
+            ? 'C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe'
+            : 'Full path to the player executable';
+        pathInput.value = draft.paths[selected.id] || '';
+        pathInput.addEventListener('input', function () {
+            draft.paths[selected.id] = pathInput.value;
+        });
+        pathLabel.appendChild(pathInput);
+        detail.appendChild(pathLabel);
+        detail.appendChild(createEl('p', 'field-help',
+            'Leave empty to use automatic detection. PotPlayer reuses an existing window when switching items; other players follow their configured launch behavior.'));
+        el.playerSheetBody.appendChild(detail);
+
+        if (el.playerSaveBtn) {
+            el.playerSaveBtn.disabled = false;
+            el.playerSaveBtn.textContent = 'Save';
+        }
+    }
+
+    function buildPlayerSettingsPayload() {
+        var draft = state.playerDraft || {};
+        var settings = {
+            enabled: draft.enabled === true,
+            preferredPlayer: draft.preferredPlayer || 'PotPlayer'
+        };
+        var paths = draft.paths || {};
+        var id = settings.preferredPlayer;
+        var value = String(paths[id] || '').trim();
+        if (id === 'PotPlayer') settings.potPlayerExecutable = value;
+        else if (id === 'Vlc') settings.vlcExecutable = value;
+        else if (id === 'Mpv') settings.mpvExecutable = value;
+        else if (id === 'MpcHc') settings.mpcHcExecutable = value;
+        else if (id === 'Custom') settings.customExecutable = value;
+        return settings;
+    }
+
+    function savePlayerConfiguration() {
+        if (!state.playerConfig || !state.playerDraft) return;
+        var lib = window.MediaRemoteLibrary;
+        var blocked = lib.enableBlockReason(state.playerConfig,
+            state.playerDraft.preferredPlayer, state.playerDraft.enabled);
+        if (blocked) {
+            showPlayerStatus('error', blocked);
+            showToast(blocked, 'error', 3200);
+            return;
+        }
+        var settings = buildPlayerSettingsPayload();
+        if (el.playerSaveBtn) {
+            el.playerSaveBtn.disabled = true;
+            el.playerSaveBtn.textContent = 'Saving…';
+        }
+        showPlayerStatus('pending', 'Saving external player settings…');
+        sendWsRequest('setPlayerSettings', { settings: settings }, 'playerSettings', 9000)
+            .then(function (message) {
+                if (el.playerSaveBtn) {
+                    el.playerSaveBtn.disabled = false;
+                    el.playerSaveBtn.textContent = 'Save';
+                }
+                if (!message.ok) {
+                    var text = (typeof message.message === 'string' && message.message) ||
+                        ERROR_TEXT[message.code] || 'Could not save external player settings.';
+                    showPlayerStatus('error', text);
+                    showToast(text, 'error', 3200);
+                    return;
+                }
+                state.playerConfig = lib.normalizePlayerConfiguration(message.player);
+                state.playerDraft = playerDraftFromConfig(state.playerConfig);
+                renderPlayerSheet();
+                var selected = lib.findPlayer(state.playerConfig, state.playerDraft.preferredPlayer);
+                var name = selected ? selected.name : 'External player';
+                showPlayerStatus('ok', state.playerConfig.enabled
+                    ? 'External player enabled: ' + name
+                    : 'External player disabled');
+                showToast('External player settings saved', 'ok', 1400);
+            }).catch(function (error) {
+                if (el.playerSaveBtn) {
+                    el.playerSaveBtn.disabled = false;
+                    el.playerSaveBtn.textContent = 'Save';
+                }
+                var text = (error && error.message) || 'Could not reach the PC to save settings.';
+                showPlayerStatus('error', text);
+                showToast(text, 'error', 2800);
+            });
+    }
+
+    function openExternalPlayerUrl(url) {
+        var lib = window.MediaRemoteLibrary;
+        // Only the official PotPlayer website may be opened from this control.
+        var target = (lib && lib.POTPLAYER_URL) || 'https://potplayer.tv/';
+        if (window.AndroidRemote && typeof window.AndroidRemote.openExternalUrl === 'function') {
+            try { window.AndroidRemote.openExternalUrl(target); return; } catch (e) { /* fall through */ }
+        }
+        try { window.open(target, '_blank', 'noopener'); } catch (e) { /* ignore */ }
+    }
 
     function nextMouseId() {
         state.touchpad.mouseSequence += 1;
@@ -1377,7 +2420,7 @@
         state.touchpad.open = true;
         el.touchpadOverlay.hidden = false;
         document.body.classList.add('touchpad-open');
-        setOverlayBridge(true);
+        refreshOverlayBridge();
         updateTouchpadStatus();
         if (!isConnected()) showToast('Connect to your PC to use the touchpad', 'info', 1800);
     }
@@ -1391,7 +2434,7 @@
         el.touchpadDragBadge.hidden = true;
         el.touchpadRipple.hidden = true;
         document.body.classList.remove('touchpad-open');
-        setOverlayBridge(state.sheetOpen);
+        refreshOverlayBridge();
         updateTouchpadStatus();
     }
 
@@ -1777,7 +2820,9 @@
         });
         el.targetRefresh.addEventListener('click', requestStatus);
         if (el.mouseModeBtn) el.mouseModeBtn.addEventListener('click', enterTouchpad);
+        if (el.playerSettingsBtn) el.playerSettingsBtn.addEventListener('click', openPlayerSheet);
         bindTouchpad();
+        bindLibraryUi();
 
         // Hide stale test feedback while editing any connection field.
         [el.hostInput, el.portInput, el.pinInput, el.usernameInput, el.passwordInput].forEach(function (input) {
@@ -1788,9 +2833,9 @@
         });
 
         document.addEventListener('keydown', function (event) {
-            if (event.key === 'Escape' && state.sheetOpen) {
-                closeSheet();
-            }
+            if (event.key !== 'Escape') return;
+            if (state.playerSheetOpen) closePlayerSheet();
+            else if (state.sheetOpen) closeSheet();
         });
 
         window.addEventListener('online', function () {
@@ -1823,12 +2868,117 @@
             }
         });
 
-        // Called by MainActivity when Android's back button is pressed while the
-        // connection sheet or the full-screen touchpad is open.
+        // Called by MainActivity when Android's back button is pressed while an
+        // overlay (touchpad, sheets, or the library browser) is open.
         window.__remoteCloseOverlay = function () {
             if (state.touchpad.open) exitTouchpad();
-            else closeSheet();
+            else if (state.playerSheetOpen) closePlayerSheet();
+            else if (state.sheetOpen) closeSheet();
+            else if (state.libraryOpen) handleLibraryBack();
         };
+    }
+
+    function bindLibraryUi() {
+        if (el.openLibraryBtn) el.openLibraryBtn.addEventListener('click', openLibraryView);
+        if (el.libraryBackBtn) el.libraryBackBtn.addEventListener('click', handleLibraryBack);
+        if (el.libraryRefreshBtn) {
+            el.libraryRefreshBtn.addEventListener('click', function () {
+                if (!state.library) return;
+                if (state.emby && state.emby.status() === 'active') {
+                    state.library.forceRefresh();
+                    showToast('Refreshing library…', 'info', 900);
+                } else if (state.emby) {
+                    state.emby.retryRestore().then(function () {
+                        if (state.emby.status() === 'active') state.library.onSessionChanged();
+                        renderLibrary();
+                    });
+                }
+            });
+        }
+        if (el.libraryPlayerBtn) el.libraryPlayerBtn.addEventListener('click', openPlayerSheet);
+        if (el.librarySizeControl) {
+            el.librarySizeControl.addEventListener('click', function (event) {
+                var button = event.target && event.target.closest ? event.target.closest('[data-size]') : null;
+                if (!button || !state.library) return;
+                var size = state.library.setSize(button.getAttribute('data-size'));
+                try { window.localStorage.setItem('mediaRemote.library.size', size); } catch (e) { /* ignore */ }
+                renderLibrary();
+            });
+        }
+        if (el.librarySignOutBtn) {
+            el.librarySignOutBtn.addEventListener('click', function () {
+                if (!state.emby) return;
+                state.emby.signOut().then(function () {
+                    renderLibrary();
+                    showToast('Signed out of Emby library', 'info', 1400);
+                });
+            });
+        }
+        if (el.libraryStatePrimaryBtn) {
+            el.libraryStatePrimaryBtn.addEventListener('click', function () {
+                if (state.libraryStateAction === 'retry-session') {
+                    if (!state.emby) return;
+                    state.emby.retry().then(function () { renderLibrary(); });
+                } else {
+                    openSheet(true);
+                    showToast('Sign in with your Emby account to restore library access.', 'info', 2400);
+                }
+            });
+        }
+        if (el.libraryStateRetryBtn) {
+            el.libraryStateRetryBtn.addEventListener('click', function () {
+                if (state.library) state.library.retry().then(function () { renderLibrary(); });
+            });
+        }
+        if (el.libraryLoadMoreBtn) {
+            el.libraryLoadMoreBtn.addEventListener('click', function () {
+                if (state.library) state.library.loadMore();
+            });
+        }
+        if (el.libraryGrid) {
+            el.libraryGrid.addEventListener('click', function (event) {
+                var tile = event.target && event.target.closest ? event.target.closest('.media-tile') : null;
+                if (!tile || !state.library) return;
+                var id = tile.getAttribute('data-item-id');
+                var snap = state.library.getState();
+                var item = null;
+                for (var i = 0; i < snap.items.length; i++) {
+                    if (snap.items[i].id === id) { item = snap.items[i]; break; }
+                }
+                if (!item) return;
+                state.library.openItem(item).then(function (result) {
+                    if (result && result.action === 'play') playLibraryItem(result.item, result.queueItemIds);
+                    else if (result && result.action === 'navigate') {
+                        if (el.libraryGrid) el.libraryGrid.scrollTop = 0;
+                        renderLibrary();
+                    }
+                });
+            });
+            el.libraryGrid.addEventListener('scroll', function () {
+                if (!state.library || !state.libraryOpen) return;
+                var snap = state.library.getState();
+                if (snap.view !== 'browse' || !snap.hasMore || snap.loading || snap.loadingMore) return;
+                if (el.libraryGrid.scrollTop + el.libraryGrid.clientHeight >= el.libraryGrid.scrollHeight - 140) {
+                    state.library.loadMore();
+                }
+            }, { passive: true });
+        }
+        if (el.closePlayerSheetBtn) el.closePlayerSheetBtn.addEventListener('click', closePlayerSheet);
+        if (el.playerBackdrop) {
+            el.playerBackdrop.addEventListener('click', function (event) {
+                if (event.target === el.playerBackdrop) closePlayerSheet();
+            });
+        }
+        if (el.playerSaveBtn) el.playerSaveBtn.addEventListener('click', savePlayerConfiguration);
+        if (el.playerRefreshBtn) {
+            el.playerRefreshBtn.addEventListener('click', function () {
+                requestPlayerConfiguration(true).then(function () {
+                    if (state.playerConfig) showPlayerStatus('info', 'Player detection refreshed.');
+                });
+            });
+        }
+        window.addEventListener('resize', scheduleLibraryLayout);
+        window.addEventListener('orientationchange', scheduleLibraryLayout);
     }
 
     function cacheElements() {
@@ -1867,12 +3017,49 @@
         el.connectBtn = document.getElementById('connectBtn');
         el.disconnectBtn = document.getElementById('disconnectBtn');
         el.receiverMeta = document.getElementById('receiverMeta');
+        el.appShell = document.querySelector('.app-shell');
+        el.playerSettingsBtn = document.getElementById('playerSettingsBtn');
+        el.openLibraryBtn = document.getElementById('openLibraryBtn');
+        el.libraryView = document.getElementById('libraryView');
+        el.libraryBackBtn = document.getElementById('libraryBackBtn');
+        el.libraryRefreshBtn = document.getElementById('libraryRefreshBtn');
+        el.libraryPlayerBtn = document.getElementById('libraryPlayerBtn');
+        el.librarySessionBar = document.getElementById('librarySessionBar');
+        el.librarySessionText = document.getElementById('librarySessionText');
+        el.librarySignOutBtn = document.getElementById('librarySignOutBtn');
+        el.libraryToolbar = document.getElementById('libraryToolbar');
+        el.libraryChips = document.getElementById('libraryChips');
+        el.librarySizeControl = document.getElementById('librarySizeControl');
+        el.libraryCrumbs = document.getElementById('libraryCrumbs');
+        el.libraryLibraries = document.getElementById('libraryLibraries');
+        el.libraryEyebrow = document.getElementById('libraryEyebrow');
+        el.libraryTitle = document.getElementById('libraryTitle');
+        el.libraryState = document.getElementById('libraryState');
+        el.libraryStateSpinner = document.getElementById('libraryStateSpinner');
+        el.libraryStateIcon = document.getElementById('libraryStateIcon');
+        el.libraryStateTitle = document.getElementById('libraryStateTitle');
+        el.libraryStateMessage = document.getElementById('libraryStateMessage');
+        el.libraryStatePrimaryBtn = document.getElementById('libraryStatePrimaryBtn');
+        el.libraryStateRetryBtn = document.getElementById('libraryStateRetryBtn');
+        el.libraryGridWrap = document.getElementById('libraryGridWrap');
+        el.libraryGrid = document.getElementById('libraryGrid');
+        el.libraryFooter = document.getElementById('libraryFooter');
+        el.libraryFooterText = document.getElementById('libraryFooterText');
+        el.libraryLoadMoreBtn = document.getElementById('libraryLoadMoreBtn');
+        el.playerBackdrop = document.getElementById('playerBackdrop');
+        el.playerSheet = document.getElementById('playerSheet');
+        el.closePlayerSheetBtn = document.getElementById('closePlayerSheetBtn');
+        el.playerSheetStatus = document.getElementById('playerSheetStatus');
+        el.playerSheetBody = document.getElementById('playerSheetBody');
+        el.playerSaveBtn = document.getElementById('playerSaveBtn');
+        el.playerRefreshBtn = document.getElementById('playerRefreshBtn');
     }
 
     function init() {
         cacheElements();
         bindButtons();
         bindUi();
+        initializeLibrary();
         updateUI();
         updateTouchpadStatus();
 
