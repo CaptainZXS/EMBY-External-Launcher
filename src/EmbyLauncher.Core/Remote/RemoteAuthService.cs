@@ -44,8 +44,16 @@ public sealed class RemoteAuthService
                     : "Enter a valid Emby server address (for example http://192.168.0.104:8096).");
         }
 
-        var expectedUserId = _connection.Api?.UserId ?? profile?.UserId;
-        var expectedServerId = _connection.ServerId ?? profile?.ServerId;
+        // Only enforce the launcher's active profile user/server when the
+        // Android client authenticates against that same server. The wizard
+        // lets the user pick another discovered/entered Emby server, whose
+        // account id and server id naturally differ from the desktop profile.
+        var sameAsActiveProfile = string.IsNullOrWhiteSpace(selectedServer) ||
+            (profile is not null && ServerAddress.TryValidate(profile.Url, out var profileUrl, out _) &&
+             string.Equals(ServerAddress.Normalize(normalized), ServerAddress.Normalize(profileUrl),
+                 StringComparison.OrdinalIgnoreCase));
+        var expectedUserId = sameAsActiveProfile ? (_connection.Api?.UserId ?? profile?.UserId) : null;
+        var expectedServerId = sameAsActiveProfile ? (_connection.ServerId ?? profile?.ServerId) : null;
 
         using var api = new EmbyApiClient(normalized, "E2EL-Remote-Auth", _logger,
             Math.Clamp(_settings.Current.HttpTimeoutSeconds, 5, 15));
@@ -55,18 +63,8 @@ public sealed class RemoteAuthService
                 .ConfigureAwait(false);
             if (!result.Success)
             {
-                var code = result.Issue switch
-                {
-                    AuthIssue.InvalidCredential => "AUTH_FAILED",
-                    AuthIssue.ServerUnreachable or AuthIssue.NetworkError
-                        => "EMBY_UNAVAILABLE",
-                    AuthIssue.NotEmbyServer => "EMBY_UNAVAILABLE",
-                    _ => "AUTH_FAILED"
-                };
-                var message = code == "EMBY_UNAVAILABLE"
-                    ? "The launcher cannot reach its Emby server right now."
-                    : "Invalid Emby username or password.";
-                _logger.Info("Remote", $"Emby account authentication failed for remote client: {code}.");
+                var (code, message) = MapFailure(result.Issue, result.Error);
+                _logger.Info("Remote", $"Emby account authentication failed for remote client: {code} ({result.Issue}).");
                 return new RemoteAuthResult(false, code, message);
             }
 
@@ -108,4 +106,31 @@ public sealed class RemoteAuthService
                 "The launcher cannot reach its Emby server right now.");
         }
     }
+
+    /// <summary>
+    /// Maps detailed Emby auth issues onto distinct remote error codes/messages
+    /// so callers never present timeouts, TLS failures or server errors as an
+    /// invalid username/password.
+    /// </summary>
+    public static (string Code, string Message) MapFailure(AuthIssue issue, string? error = null) =>
+        issue switch
+        {
+            AuthIssue.InvalidCredential => ("AUTH_FAILED", "Invalid Emby username or password."),
+            AuthIssue.Timeout => ("EMBY_TIMEOUT",
+                "The Emby server did not respond in time. Check the server address and network, then try again."),
+            AuthIssue.ServerUnreachable or AuthIssue.NetworkError => ("EMBY_UNAVAILABLE",
+                "The launcher cannot reach the Emby server. Check the address, port and network."),
+            AuthIssue.TlsError => ("EMBY_TLS_ERROR",
+                "The secure connection to the Emby server failed. Check the HTTPS certificate or use the correct address."),
+            AuthIssue.NotEmbyServer or AuthIssue.WrongAddress => ("NOT_EMBY",
+                error ?? "That address did not identify as an Emby server."),
+            AuthIssue.HttpError => ("EMBY_SERVER_ERROR",
+                error ?? "The Emby server reported an error while signing in."),
+            AuthIssue.InvalidResponse => ("EMBY_SERVER_ERROR",
+                error ?? "The Emby server returned an unexpected sign-in response."),
+            AuthIssue.Forbidden => ("FORBIDDEN_USER",
+                error ?? "This Emby account is not allowed to sign in on this server."),
+            AuthIssue.MissingCredential => ("AUTH_FAILED", "Enter your Emby username and password."),
+            _ => ("AUTH_FAILED", error ?? "Invalid Emby username or password.")
+        };
 }

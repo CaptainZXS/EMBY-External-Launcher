@@ -197,7 +197,8 @@ public sealed class EmbyApiClient : IDisposable
         try
         {
             ct.ThrowIfCancellationRequested();
-            var response = await _systemApi.GetSystemInfoPublic().ConfigureAwait(false);
+            var probeTask = _systemApi.GetSystemInfoPublic();
+            var response = await WaitWithCancellationAsync(probeTask, ct).ConfigureAwait(false);
             if (response.IsSuccessful)
             {
                 if (IsEmbyPublicInfo(response.Data))
@@ -317,6 +318,7 @@ public sealed class EmbyApiClient : IDisposable
                 _logger.Warning("Auth", $"Login not attempted: {preflight.Error}");
                 return preflight;
             }
+            var probeInfo = _lastProbe?.Info;
 
             var login = await ExecuteAsync(
                 () => _userApi.PostUsersAuthenticatebyname(
@@ -337,14 +339,26 @@ public sealed class EmbyApiClient : IDisposable
             ReplaceClient(new EmbyKnownTokenAuthenticator(AuthInfo(_userId), _token));
             CredentialKind = EmbyCredentialKind.UserAccessToken;
 
-            result.SystemInfo = await GetSystemInfoAsync(ct).ConfigureAwait(false);
+            // The login response already returns the authenticated user and
+            // server identity, and the preflight returned the public server
+            // info. Avoid a third sequential network round-trip that only
+            // delayed Android remote sign-in and created another timeout point.
             if (user is null)
                 user = await ResolveUserAsync(username, userIdHint, null, ct).ConfigureAwait(false);
 
+            var resolvedServerId = !string.IsNullOrWhiteSpace(login.ServerId)
+                ? login.ServerId
+                : probeInfo?.Id ?? user?.ServerId;
+            result.SystemInfo = new SystemInfo
+            {
+                Id = resolvedServerId ?? probeInfo?.Id ?? string.Empty,
+                ServerName = probeInfo?.ServerName ?? string.Empty,
+                Version = probeInfo?.Version ?? string.Empty
+            };
             result.User = user;
-            result.UserId = _userId;
+            result.UserId = user?.Id ?? _userId;
             result.Token = _token;
-            result.ServerId = result.SystemInfo?.Id ?? user?.ServerId ?? login.ServerId;
+            result.ServerId = resolvedServerId;
             result.Success = true;
             _logger.Info("Auth", $"User '{username}' authenticated.");
         }
@@ -745,7 +759,8 @@ public sealed class EmbyApiClient : IDisposable
     {
         ct.ThrowIfCancellationRequested();
         var request = new RestRequest("/Sessions", Method.Get);
-        var response = await _client.RestClient.ExecuteAsync<List<SessionSessionInfo>>(request).ConfigureAwait(false);
+        var response = await WaitWithCancellationAsync(
+            _client.RestClient.ExecuteAsync<List<SessionSessionInfo>>(request), ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Unauthorized) throw RejectToken(true);
         if (!response.IsSuccessful)
             throw new HttpRequestException($"HTTP {(int?)response.StatusCode ?? 0} while listing sessions.",
@@ -1243,6 +1258,24 @@ public sealed class EmbyApiClient : IDisposable
             .Where(kv => kv.Value is not null)
             .Select(kv => Uri.EscapeDataString(kv.Key) + "=" + Uri.EscapeDataString(kv.Value!)));
 
+    /// <summary>
+    /// Awaits a RestSharp call while honouring the caller's cancellation token.
+    /// The generated API methods do not accept a token, so cancellation must
+    /// release the caller promptly even if the internal HTTP task keeps running.
+    /// </summary>
+    private static async Task<T> WaitWithCancellationAsync<T>(Task<T> task, CancellationToken ct)
+    {
+        try
+        {
+            return await task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            throw;
+        }
+    }
+
     private async Task<T?> ExecuteAsync<T>(Func<Task<RestResponse<T>>> call, CancellationToken ct,
         bool authenticated = true)
     {
@@ -1251,7 +1284,19 @@ public sealed class EmbyApiClient : IDisposable
         RestResponse<T> response;
         try
         {
-            response = await call().ConfigureAwait(false);
+            // The generated API methods do not accept CancellationToken.
+            // WaitAsync lets a cancelled remote client stop waiting immediately
+            // instead of keeping the auth request alive for the whole timeout.
+            var callTask = call();
+            try
+            {
+                response = await callTask.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                _ = callTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw;
+            }
         }
         catch (ApiException ex) when (ex.ErrorCode == 401)
         {

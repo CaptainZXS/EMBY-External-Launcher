@@ -49,9 +49,21 @@ class MainActivity : Activity() {
 
     private lateinit var webView: WebView
     private lateinit var embyStore: EmbySessionStore
+    private lateinit var embyAuthClient: EmbyAuthClient
+    private val authJobs = java.util.concurrent.ConcurrentHashMap<String, EmbyAuthJob>()
 
     @Volatile
     private var embySession: EmbySession? = null
+
+    private fun deviceDisplayName(): String {
+        val maker = Build.MANUFACTURER?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        return when {
+            model.isEmpty() -> "Android device"
+            maker.isEmpty() || model.startsWith(maker, ignoreCase = true) -> model
+            else -> "$maker $model"
+        }
+    }
 
     @Volatile
     private var overlayOpen: Boolean = false
@@ -135,16 +147,91 @@ class MainActivity : Activity() {
             }.start()
         }
 
+        /**
+         * Native Android Emby login (discovery/probe result -> native HTTP
+         * authentication against the selected server -> Keystore session).
+         * Result is delivered to window.__onEmbyAuthResult(jsonString) and the
+         * access token never enters JavaScript.
+         */
         @JavascriptInterface
-        fun getDeviceName(): String {
-            val maker = Build.MANUFACTURER?.trim().orEmpty()
-            val model = Build.MODEL?.trim().orEmpty()
-            return when {
-                model.isEmpty() -> "Android device"
-                maker.isEmpty() || model.startsWith(maker, ignoreCase = true) -> model
-                else -> "$maker $model"
+        fun authenticateEmby(serverUrl: String, username: String, password: String, callbackId: String) {
+            val id = callbackId.trim().take(80)
+            if (id.isEmpty() || authJobs.containsKey(id)) return
+            val job = EmbyAuthJob(id)
+            authJobs[id] = job
+            val safeServerUrl = serverUrl.take(400)
+            val safeUsername = username.take(200)
+            val safePassword = password.take(400)
+            Thread {
+                val outcome = embyAuthClient.authenticate(safeServerUrl, safeUsername, safePassword, job)
+                val payload = JSONObject()
+                    .put("id", id)
+                    .put("ok", outcome.ok)
+                    .put("status", outcome.status)
+                    .put("code", outcome.code)
+                    .put("message", outcome.message)
+                outcome.server?.let { payload.put("server", it) }
+                if (outcome.ok && outcome.session != null && !job.cancelled.get()) {
+                    val saved = saveEmbySessionInternal(
+                        outcome.session.serverUrl,
+                        outcome.session.accessToken,
+                        outcome.session.userId,
+                        outcome.session.userName,
+                        outcome.session.serverId
+                    )
+                    val savedObj = try { JSONObject(saved) } catch (_: Exception) {
+                        JSONObject().put("hasSession", false)
+                    }
+                    payload.put("session", savedObj)
+                }
+                authJobs.remove(id)
+                if (job.cancelled.get()) {
+                    payload.put("ok", false).put("code", "CANCELLED")
+                        .put("message", "Sign-in was cancelled.")
+                }
+                val quoted = JSONObject.quote(payload.toString())
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        webView.evaluateJavascript(
+                            "window.__onEmbyAuthResult && window.__onEmbyAuthResult($quoted);",
+                            null
+                        )
+                    }
+                }
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun cancelEmbyAuth(callbackId: String) {
+            authJobs[callbackId.trim().take(80)]?.cancel()
+        }
+
+        /**
+         * Launch the premium in-app Media3/ExoPlayer video player for a
+         * playable Emby item. The native player loads the secure Emby session
+         * from the Keystore store and streams directly from Emby.
+         */
+        @JavascriptInterface
+        fun openPlayer(itemId: String, queueItemIdsJson: String, title: String) {
+            val id = itemId.trim()
+            if (id.isEmpty() || id.length > 128 ||
+                !id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+            ) return
+            val queue = queueItemIdsJson.take(16 * 1024)
+            val safeTitle = title.take(200)
+            runOnUiThread {
+                try {
+                    val intent = Intent(this@MainActivity, PlayerActivity::class.java)
+                        .putExtra(PlayerActivity.EXTRA_ITEM_ID, id)
+                        .putExtra(PlayerActivity.EXTRA_QUEUE_IDS, queue)
+                        .putExtra(PlayerActivity.EXTRA_TITLE, safeTitle)
+                    startActivity(intent)
+                } catch (_: Exception) { }
             }
         }
+
+        @JavascriptInterface
+        fun getDeviceName(): String = deviceDisplayName()
 
         /** Persist the Emby session securely. Returns non-secret session info JSON. */
         @JavascriptInterface
@@ -278,8 +365,18 @@ class MainActivity : Activity() {
             Triple(status, text, "")
         } catch (_: SocketTimeoutException) {
             Triple(0, "", "TIMEOUT")
-        } catch (_: Exception) {
-            Triple(0, "", "NETWORK_ERROR")
+        } catch (_: java.net.ConnectException) {
+            Triple(0, "", "CONNECT_ERROR")
+        } catch (_: java.net.UnknownHostException) {
+            Triple(0, "", "DNS_ERROR")
+        } catch (_: javax.net.ssl.SSLException) {
+            Triple(0, "", "TLS_ERROR")
+        } catch (e: Exception) {
+            if (e.message.orEmpty().contains("cleartext", ignoreCase = true)) {
+                Triple(0, "", "CLEARTEXT_BLOCKED")
+            } else {
+                Triple(0, "", "NETWORK_ERROR")
+            }
         } finally {
             try { connection?.disconnect() } catch (_: Exception) { }
         }
@@ -420,41 +517,8 @@ class MainActivity : Activity() {
     }
 
     private fun probeEmbyServerInternal(rawUrl: String): EmbyProbeResult {
-        val baseUrl = normalizeEmbyServerUrl(rawUrl) ?: return EmbyProbeResult(false, null, 0, "INVALID_SERVER")
-        var connection: HttpURLConnection? = null
-        return try {
-            val url = URL("$baseUrl/System/Info/Public")
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5_000
-                readTimeout = 8_000
-                instanceFollowRedirects = false
-                setRequestProperty("Accept", "application/json")
-            }
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                return EmbyProbeResult(false, null, status, if (status == 404) "NOT_EMBY" else "HTTP_$status")
-            }
-            val bytes = connection.inputStream.use { readLimited(it, 128 * 1024) }
-                ?: return EmbyProbeResult(false, null, status, "NOT_EMBY")
-            val obj = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { null }
-                ?: return EmbyProbeResult(false, null, status, "NOT_EMBY")
-            val id = obj.optString("Id")
-            val name = obj.optString("ServerName").ifEmpty { obj.optString("Name") }
-            if (id.isBlank() || name.isBlank()) return EmbyProbeResult(false, null, status, "NOT_EMBY")
-            val server = JSONObject()
-                .put("id", id)
-                .put("name", name)
-                .put("version", obj.optString("Version"))
-                .put("url", baseUrl)
-            EmbyProbeResult(true, server, status, "")
-        } catch (_: SocketTimeoutException) {
-            EmbyProbeResult(false, null, 0, "TIMEOUT")
-        } catch (_: Exception) {
-            EmbyProbeResult(false, null, 0, "NETWORK_ERROR")
-        } finally {
-            try { connection?.disconnect() } catch (_: Exception) { }
-        }
+        val outcome = embyAuthClient.preflight(rawUrl, EmbyAuthJob("probe"))
+        return EmbyProbeResult(outcome.ok, outcome.server, outcome.status, outcome.code)
     }
 
     private fun discoverRemoteServers(): List<JSONObject> {
@@ -542,6 +606,7 @@ class MainActivity : Activity() {
 
         embyStore = EmbySessionStore(applicationContext)
         embySession = embyStore.load()
+        embyAuthClient = EmbyAuthClient(applicationContext, deviceDisplayName())
 
         webView = WebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -787,6 +852,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        for (job in authJobs.values) {
+            try { job.cancel() } catch (_: Exception) { }
+        }
+        authJobs.clear()
         webView.removeJavascriptInterface("AndroidRemote")
         webView.loadUrl("about:blank")
         webView.destroy()

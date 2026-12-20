@@ -16,22 +16,25 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
   external video player playback with next/previous swapping, Android "Select from Library"
   with secure Emby session/artwork proxy, PotPlayer default recommended external player, and
   built-in WPF player Picture-in-Picture with Always/Never/While Playing pin modes,
-  synchronized Android live video background with adjustable glass UI opacity, and
-  Glassomorphism theme foundation implemented (2026-12-21); remaining items below.
+  synchronized Android live video background with adjustable glass UI opacity,
+  Android native Emby direct authentication and Premium Media3/ExoPlayer in-app player,
+  and Glassomorphism theme foundation implemented (2026-12-21); remaining items below.
 - Last development update: 2026-12-21 (Android library browsing + secure session bridge +
   artwork proxy, PotPlayer integration/remote player settings/library playback endpoints,
   WPF PiP floating player with pin modes, synchronized live video background receiver preview
-  endpoints + Android live background/glass appearance settings, Shuffle and connection wizard,
+  endpoints + Android live background/glass appearance settings, native Android Emby direct
+  authentication fix + Premium Media3/ExoPlayer in-app video player, Shuffle and connection wizard,
   Glassomorphism player/PiP UI and glassomorphism.md; docs/tests updated).
 - Latest successful Debug build: `dotnet build EmbyExternalLauncher.slnx -c Debug` â€” 0 warnings,
   0 errors (2026-12-21); `dotnet publish src\EmbyLauncher.App\EmbyLauncher.App.csproj -c Debug`
   produced `artifacts\debug\EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` inspected and
   points to that Debug executable (not launched for this task per instruction).
-- Latest test status: default `289 passed, 0 failed` (2026-12-21; includes PotPlayer/remote
+- Latest test status: default `292 passed, 0 failed` (2026-12-21; includes auth error mapping/cancellation, PotPlayer/remote
   player settings/library play/PiP layout/selected-server auth/live-preview sync/server/encoder checks) + Android Node suites
   `20 passed, 0 failed` (`remote_library.test.js`, includes Shuffle tests), `5 passed, 0 failed`
-  (`connection_wizard.test.js`), `9 passed, 0 failed` (`live_background.test.js`) and
-  `3 passed, 0 failed` (`live_background_ui.test.js`); Android `gradle assembleDebug assembleRelease` both succeeded,
+  (`connection_wizard.test.js`), `9 passed, 0 failed` (`live_background.test.js`),
+  `3 passed, 0 failed` (`live_background_ui.test.js`) and `7 passed, 0 failed`
+  (`native_auth_player.test.js`); live saved-profile suite `310 passed, 0 failed`; Android `gradle assembleDebug assembleRelease` both succeeded,
   icons verified in both APKs. Earlier recorded live suites:
   `EMBY_TEST_SAVED_PROFILE=1` `193 passed, 0 failed`; with `EMBY_TEST_INTERNAL_PLAYBACK=1`
   `181 passed, 0 failed`. Live UI checks from earlier tasks were performed against local
@@ -487,6 +490,13 @@ playback and live UI controls); listed unverified items remain.
 - Legacy pairing PIN/manual connection remains for backward compatibility.
 
 **Final Status:** IMPLEMENTED / VERIFIED (code-level automated tests, XAML/WPF smoke, Windows Debug publish, Android Debug APK build); native live input/device gestures unverified by design/instruction.
+
+### Development Entry - 2026-12-21 - Android Emby Login Fix + Premium Media3 Video Player
+
+- **Login fix:** added native `EmbyAuthClient` (preflight `/System/Info/Public`, `POST /Users/AuthenticateByName` with correct JSON/Emby headers, token validation `/Users/{id}`, cancellable `HttpURLConnection`, distinct error classification, Keystore persistence via `EmbySessionStore`), MainActivity `authenticateEmby`/`cancelEmbyAuth` bridge, JS `signInDirect`/direct wizard flow with background receiver linking and restore-aware startup; hardened C# `RemoteAuthService` error mapping/selected-server handling and `EmbyApiClient` prompt cancellation + removed third sequential System/Info request. Verified against live Emby 4.11.0.3: preflight/login/validate 200, bad password 401, live suite 310 passed.
+- **Player:** added `PlayerActivity.kt` + `activity_player.xml` + glass drawables/icons with Media3/ExoPlayer 1.7.1 (incl. HLS), direct Emby PlaybackInfo/direct stream or transcoded HLS streaming with `X-Emby-Token`, subtitle side-loading and ±100ms cue-sync overlay, audio/subtitle/speed/chapters/prev-next/volume/mute/seek/fullscreen/buffering/retry, glass auto-hiding controls, manual rotate button restoring original orientation, and `/Sessions/Playing|Progress|Stopped` reporting with position resume/recovery. Library video tiles open native player via `AndroidRemote.openPlayer`; audio/remotes preserved.
+- **Builds/shortcut:** Windows Debug/Release rebuilt/published (0 warnings/0 errors, EXE icon verified); existing desktop shortcut updated and launch verified (debug `Start Emby Client DEV.bat` preserved, no duplicate shortcuts). Android clean Debug/Release built offline with signed release APK (4,052,406 bytes) and Debug APK (5,208,996 bytes), icons ALL MATCH, assets/DEX verified.
+- **Tests:** .NET 292 passed default / 310 passed live saved profile; Node suites 20 + 5 + 9 + 3 + 7 = 44 passed.
 
 ### Development Entry - 2026-12-21 - Signed Android Release APK (Author Credentials)
 

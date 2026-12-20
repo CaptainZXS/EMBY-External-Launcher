@@ -1984,6 +1984,71 @@ try
         livePreviewSyncDrift.SequenceEqual(new[] { RemotePreviewAction.Seek }) &&
         livePreviewSyncAligned.Count == 0, "sync policy mismatch");
 
+    var mapInvalid = RemoteAuthService.MapFailure(AuthIssue.InvalidCredential);
+    var mapTimeout = RemoteAuthService.MapFailure(AuthIssue.Timeout);
+    var mapUnreachable = RemoteAuthService.MapFailure(AuthIssue.ServerUnreachable);
+    var mapNetwork = RemoteAuthService.MapFailure(AuthIssue.NetworkError);
+    var mapTls = RemoteAuthService.MapFailure(AuthIssue.TlsError);
+    var mapServer = RemoteAuthService.MapFailure(AuthIssue.HttpError, "Emby returned HTTP 500.");
+    var mapInvalidResponse = RemoteAuthService.MapFailure(AuthIssue.InvalidResponse);
+    var mapNotEmby = RemoteAuthService.MapFailure(AuthIssue.NotEmbyServer, "Not Emby");
+    var mapForbidden = RemoteAuthService.MapFailure(AuthIssue.Forbidden);
+    Check("Remote Emby auth failure mapping distinguishes invalid credentials, timeout, network, TLS and server errors",
+        mapInvalid.Code == "AUTH_FAILED" && mapInvalid.Message.Contains("Invalid Emby username or password") &&
+        mapTimeout.Code == "EMBY_TIMEOUT" && mapTimeout.Message.Contains("did not respond in time") &&
+        mapUnreachable.Code == "EMBY_UNAVAILABLE" && mapNetwork.Code == "EMBY_UNAVAILABLE" &&
+        mapTls.Code == "EMBY_TLS_ERROR" &&
+        mapServer.Code == "EMBY_SERVER_ERROR" && mapServer.Message.Contains("HTTP 500") &&
+        mapInvalidResponse.Code == "EMBY_SERVER_ERROR" &&
+        mapNotEmby.Code == "NOT_EMBY" && mapNotEmby.Message == "Not Emby" &&
+        mapForbidden.Code == "FORBIDDEN_USER",
+        $"{mapInvalid.Code}|{mapTimeout.Code}|{mapUnreachable.Code}|{mapTls.Code}|{mapServer.Code}|{mapNotEmby.Code}");
+
+    // Prompt cancellation: a stalled HTTP response must not hold the caller for
+    // the full 15s HTTP timeout (this was the Android sign-in timeout chain).
+    var stallListener = new TcpListener(IPAddress.Loopback, 0);
+    stallListener.Start();
+    var stallPort = ((IPEndPoint)stallListener.LocalEndpoint).Port;
+    _ = Task.Run(async () =>
+    {
+        try
+        {
+            using var stalled = await stallListener.AcceptTcpClientAsync();
+            await Task.Delay(2500);
+        }
+        catch { /* best effort */ }
+    });
+    using (var cancelApi = new EmbyApiClient($"http://127.0.0.1:{stallPort}", "cancel-test", remoteLogger, 15))
+    using (var cancelCts = new CancellationTokenSource(250))
+    {
+        var cancelWatch = System.Diagnostics.Stopwatch.StartNew();
+        var canceledAuth = cancelApi.AuthenticatePasswordAsync("alice", "secret", null, cancelCts.Token)
+            .GetAwaiter().GetResult();
+        cancelWatch.Stop();
+        Check("Cancelled Emby login returns promptly instead of waiting for the HTTP timeout",
+            !canceledAuth.Success && cancelWatch.ElapsedMilliseconds < 2000 &&
+            canceledAuth.Issue == AuthIssue.Timeout,
+            $"elapsed={cancelWatch.ElapsedMilliseconds}ms issue={canceledAuth.Issue}");
+    }
+    try { stallListener.Stop(); } catch { /* ignore */ }
+
+    var loginNoExtraRoundTrip = true;
+    using (var stub = new StubEmbyServer())
+    using (var roundTripApi = new EmbyApiClient(stub.Url, "roundtrip-test", remoteLogger, 15))
+    {
+        var rt = roundTripApi.AuthenticatePasswordAsync(StubEmbyServer.Username, StubEmbyServer.Password)
+            .GetAwaiter().GetResult();
+        var authPaths = stub.Requests.Select(r => r.Path).ToList();
+        loginNoExtraRoundTrip = rt.Success && rt.ServerId == StubEmbyServer.ServerId &&
+            rt.UserId == StubEmbyServer.UserId && rt.Token == StubEmbyServer.ValidToken &&
+            rt.SystemInfo?.Id == StubEmbyServer.ServerId &&
+            authPaths.Count(p => p.Equals("/System/Info/Public", StringComparison.OrdinalIgnoreCase)) == 1 &&
+            authPaths.Count(p => p.Equals("/Users/AuthenticateByName", StringComparison.OrdinalIgnoreCase)) == 1 &&
+            !authPaths.Any(p => p.Equals("/System/Info", StringComparison.OrdinalIgnoreCase));
+    }
+    Check("Password login uses preflight + AuthenticateByName without a third sequential System/Info request",
+        loginNoExtraRoundTrip);
+
     var liveInfoNoAuth = RemoteHttp(remoteServer.Port, "GET", "/api/live/info");
     var liveInfo = RemoteHttp(remoteServer.Port, "GET", "/api/live/info", null, bearerHeaders);
     Check("Remote live preview info requires auth and advertises the low-resolution snapshot capability",

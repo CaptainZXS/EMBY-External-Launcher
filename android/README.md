@@ -22,6 +22,59 @@ Android WebView remote and library browser for Emby External Launcher.
    the Emby session without asking credentials; expired sessions open the login
    step with a clear error; offline sessions retry on reconnect.
 
+## Emby login (native Android authentication)
+
+- The login wizard authenticates **directly against the selected Emby server**
+  through the native `EmbyAuthClient` (Android bridge
+  `authenticateEmby(serverUrl, username, password, callbackId)`):
+  1. validates/normalizes the URL and probes `GET /System/Info/Public`
+     (reachability + Emby identification before any password is sent);
+  2. posts `POST /Users/AuthenticateByName` with JSON
+     `{"Username": "...", "Pw": "..."}` and the required
+     `X-Emby-Authorization` client/device headers;
+  3. validates the returned access token with `GET /Users/{userId}`;
+  4. stores the session in Android Keystore (`EmbySessionStore`, AES-GCM); the
+     token never enters JavaScript.
+- Login failures are mapped distinctly: `AUTH_FAILED` (invalid credentials),
+  `FORBIDDEN_USER`, `EMBY_TIMEOUT`, `EMBY_UNAVAILABLE` (network/DNS/refused),
+  `EMBY_TLS_ERROR`, `EMBY_SERVER_ERROR`, `NOT_EMBY`, `RATE_LIMITED`,
+  `EMBY_CLEARTEXT_BLOCKED`, `INVALID_SERVER`, `CANCELLED`.
+- Native requests use 8s connect / 12s read timeouts; JS cancels the native job
+  on timeout (`cancelEmbyAuth` disconnects the active connection) instead of
+  waiting on an unbounded request.
+- The Windows receiver link is established separately after Emby login succeeds
+  (`RemoteAuthService` / `EmbyApiClient` now omit a redundant third
+  `/System/Info` request, honor cancellation promptly and map timeout/TLS/server
+  errors accurately). A PC receiver timeout/auth error never clears a valid
+  direct Emby session or reopens the login wizard. Secure sessions restore on
+  app restart without asking credentials.
+
+## Premium in-app video player
+
+- Tapping a playable video item in **Select from Library** launches the native
+  Android **Media3/ExoPlayer 1.7.1** full-screen player (`PlayerActivity`).
+  Audio items keep the existing PC playback handoff; remote controls and the
+  library WebView state remain intact when the player closes.
+- **Streaming:** resolves the item via Emby
+  `GET /Users/{userId}/Items/{id}` and `POST /Items/{id}/PlaybackInfo`; uses
+  DirectPlay/DirectStream URLs or transcoded HLS (`master.m3u8`) with
+  `X-Emby-Token` headers, emitting playback start/progress/pause/seek/stop to
+  `/Sessions/Playing`, `/Sessions/Playing/Progress` and
+  `/Sessions/Playing/Stopped`. Resume position uses
+  `UserData.PlaybackPositionTicks`; network interruption shows a retry overlay
+  and resumes from the last known position.
+- **Controls:** play/pause, timeline with current/total time, ±10s seek, volume
+  slider + mute, audio track selection, subtitle selection/Off and ±100ms
+  subtitle sync offset, playback speed 0.5x–2x, previous/next episode, chapter
+  navigation, fullscreen/immersive toggle, buffering spinner and display aspect
+  modes (Fit default / Zoom / Stretch).
+- **Dedicated rotation button:** sets explicit portrait/landscape orientation
+  regardless of sensor/auto-rotate; activity handles configuration changes
+  without recreating playback and restores the original requested orientation
+  when exiting.
+- **Glass controls:** translucent dark glass buttons/panels with gradient
+  scrims, auto-hide after 3.5s during playback, tap to reveal.
+
 ## Launcher icon
 
 Debug and Release APKs use the root `Assets/Icon.png` artwork. `mipmap-*`
@@ -99,6 +152,7 @@ are generated from that source file (unmodified); adaptive XML uses
   - `node tests/RemoteLibraryTests/connection_wizard.test.js` (5 behavioural checks of the real WebView scripts)
   - `node tests/RemoteLibraryTests/live_background.test.js` (9 checks for sync, pause/resume/seek/media changes, failures, opacity persistence)
   - `node tests/RemoteLibraryTests/live_background_ui.test.js` (3 UI-level checks of the real WebView scripts)
+  - `node tests/RemoteLibraryTests/native_auth_player.test.js` (7 checks for native Emby sign-in, error classification, secure restore, and Media3 player wiring)
 - APK outputs: `android/app/build/outputs/apk/debug/app-debug.apk` and
   `android/app/build/outputs/apk/release/app-release.apk` (signed release when
   signing credentials are configured, otherwise `app-release-unsigned.apk`);

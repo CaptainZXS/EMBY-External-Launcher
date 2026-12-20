@@ -658,6 +658,96 @@
             return snapshot();
         }
 
+        /**
+         * Authenticate directly against the selected Emby server through the
+         * native bridge (POST /Users/AuthenticateByName), validate the returned
+         * session token and persist it in the Keystore store. The access token
+         * never reaches JavaScript; only non-secret session info is returned.
+         */
+        async function signInDirect(serverUrl, username, password) {
+            var normalizedServer = normalizeBaseUrl(serverUrl);
+            var trimmedUser = String(username == null ? '' : username).trim();
+            var rawPassword = String(password == null ? '' : password);
+            if (!normalizedServer) {
+                return { ok: false, code: 'INVALID_SERVER', message: 'Enter a valid Emby server address.' };
+            }
+            if (!trimmedUser || !rawPassword) {
+                return { ok: false, code: 'AUTH_FAILED', message: 'Enter your Emby username and password.' };
+            }
+            if (!native || typeof native.authenticate !== 'function') {
+                return {
+                    ok: false, code: 'UNSUPPORTED',
+                    message: 'Direct Emby sign-in is not available on this device.'
+                };
+            }
+            state.status = 'checking';
+            state.error = '';
+            state.code = '';
+            notify();
+            var result;
+            try {
+                result = await Promise.resolve(native.authenticate(normalizedServer, trimmedUser, rawPassword));
+            } catch (e) {
+                result = {
+                    ok: false, code: 'EMBY_UNAVAILABLE',
+                    message: 'Could not reach the Emby server. Check the server address and network connection.'
+                };
+            }
+            if (!result || result.ok !== true) {
+                var code = result && typeof result.code === 'string' && result.code ? result.code : 'AUTH_FAILED';
+                var message = result && typeof result.message === 'string' && result.message
+                    ? result.message : 'Emby sign-in failed.';
+                if (code === 'CANCELLED') {
+                    code = 'EMBY_UNAVAILABLE';
+                    message = 'Sign-in was cancelled.';
+                }
+                state.code = code;
+                state.error = message;
+                if (!state.session) {
+                    state.status = code === 'AUTH_FAILED' || code === 'FORBIDDEN_USER' ? 'signed-out' : 'offline';
+                }
+                notify();
+                return { ok: false, code: code, message: message };
+            }
+            var info = result.session && typeof result.session === 'object' ? result.session : null;
+            if (!info || info.hasSession !== true) {
+                try { info = await Promise.resolve(native.loadInfo()); }
+                catch (e) { info = null; }
+            }
+            var storedServer = normalizeBaseUrl(info && info.serverUrl ? info.serverUrl : normalizedServer);
+            var storedUser = info && info.userId ? String(info.userId).trim() : '';
+            if (!storedServer || !storedUser) {
+                state.status = 'signed-out';
+                state.code = 'SESSION_SAVE_FAILED';
+                state.error = 'The Emby session could not be stored securely on this device.';
+                notify();
+                return { ok: false, code: state.code, message: state.error };
+            }
+            state.session = {
+                serverUrl: storedServer,
+                userId: storedUser,
+                userName: String(info.userName || trimmedUser),
+                serverId: String(info.serverId || '')
+            };
+            state.saved = info.saved !== false;
+            state.status = 'active';
+            state.code = '';
+            state.error = state.saved ? '' : 'Secure storage is unavailable; the Emby session is active for this app session only.';
+            notify();
+            return {
+                ok: true,
+                status: 'active',
+                saved: state.saved,
+                session: {
+                    serverUrl: state.session.serverUrl,
+                    userId: state.session.userId,
+                    userName: state.session.userName,
+                    serverId: state.session.serverId
+                },
+                server: result.server && typeof result.server === 'object' ? result.server : null
+            };
+        }
+
         async function restore() {
             var info = null;
             try { info = await Promise.resolve(native.loadInfo()); }
@@ -816,6 +906,7 @@
 
         return {
             restore: restore,
+            signInDirect: signInDirect,
             signInFromReceiver: signInFromReceiver,
             retry: retry,
             retryRestore: retryRestore,

@@ -58,6 +58,10 @@
         AUTH_EXPIRED: 'Session expired - sign in with your Emby account again.',
         FORBIDDEN_USER: 'This Emby account is not authorized to control this PC.',
         EMBY_UNAVAILABLE: 'The PC cannot reach its Emby server right now.',
+        EMBY_TIMEOUT: 'The Emby server did not respond in time. Check the server address and network.',
+        EMBY_TLS_ERROR: 'The secure HTTPS connection to the Emby server failed.',
+        EMBY_SERVER_ERROR: 'The Emby server reported an error while signing in.',
+        NOT_EMBY: 'That address did not identify as an Emby server.',
         EMBY_NOT_CONFIGURED: 'Emby is not configured in the launcher on your PC yet.',
         NO_PLAYBACK: 'Nothing is playing on the PC.',
         NOT_SEEKABLE: 'This media cannot be seeked.',
@@ -135,6 +139,10 @@
         liveBg: null,
         liveBgLayer: 'A',
         liveBgStatus: null,
+        directEmbySignedIn: false,
+        embyAuthSeq: 0,
+        embyAuthWaiters: new Map(),
+        initRestorePromise: null,
         playerSheetOpen: false,
         playerConfig: null,
         playerDraft: null,
@@ -598,6 +606,7 @@
         state.wsState = 'offline';
         state.target = null;
         state.playback = null;
+        state.directEmbySignedIn = false;
         state.password = '';
         state.config.token = '';
         state.config.authMode = 'emby';
@@ -946,9 +955,28 @@
             }
 
             if (code === 'AUTH_FAILED' || code === 'FORBIDDEN_USER' ||
-                code === 'EMBY_UNAVAILABLE' || code === 'EMBY_NOT_CONFIGURED' ||
+                code === 'EMBY_UNAVAILABLE' || code === 'EMBY_TIMEOUT' ||
+                code === 'EMBY_TLS_ERROR' || code === 'EMBY_SERVER_ERROR' ||
+                code === 'NOT_EMBY' || code === 'EMBY_NOT_CONFIGURED' ||
                 code === 'INVALID_SERVER' || code === 'RATE_LIMITED') {
                 clearConnectTimeout();
+                if (state.directEmbySignedIn && state.pendingAuthMode === 'emby' &&
+                    code !== 'EMBY_NOT_CONFIGURED' && code !== 'INVALID_SERVER') {
+                    // Direct native Emby login already succeeded and the secure
+                    // session is stored; the PC receiver link failed separately.
+                    // Never drop the Emby session or reopen the login wizard.
+                    setFormBusy(false);
+                    state.pendingAuthMode = '';
+                    state.authenticated = false;
+                    state.wsState = 'offline';
+                    state.manualDisconnect = true;
+                    state.authFailed = false;
+                    state.authError = 'Emby signed in · PC remote unavailable — tap to reconnect';
+                    state.lastConnectError = text || 'PC remote unavailable';
+                    updateUI();
+                    showToast('Emby signed in, but PC remote is unavailable: ' + text, 'info', 2800);
+                    return;
+                }
                 if (code === 'AUTH_FAILED' || code === 'FORBIDDEN_USER') {
                     if (state.emby) { try { state.emby.signOut(); } catch (e) { /* ignore */ } }
                 }
@@ -1302,9 +1330,22 @@
             case 'INVALID_SERVER':
                 return 'Enter a valid server address, for example http://192.168.0.104:8096.';
             case 'TIMEOUT':
+            case 'EMBY_TIMEOUT':
+                return 'The Emby server did not respond in time. Check the address and your network connection.';
             case 'NETWORK_ERROR':
+            case 'NETWORK':
             case 'EMBY_UNAVAILABLE':
+            case 'CONNECT_ERROR':
+            case 'DNS_ERROR':
                 return 'Could not reach the Emby server. Check the address and your network connection.';
+            case 'TLS_ERROR':
+            case 'EMBY_TLS_ERROR':
+                return 'The secure HTTPS connection failed. Check the server certificate or address.';
+            case 'CLEARTEXT_BLOCKED':
+            case 'EMBY_CLEARTEXT_BLOCKED':
+                return 'Android blocked the unencrypted connection to this server.';
+            case 'EMBY_SERVER_ERROR':
+                return 'The Emby server reported a server error. Try again in a moment.';
             case 'NOT_EMBY':
                 return 'That address is not an Emby server.';
             default:
@@ -1313,6 +1354,75 @@
                 }
                 return 'Could not connect to the Emby server.';
         }
+    }
+
+    function normalizeEmbyBaseUrl(url) {
+        var text = String(url == null ? '' : url).trim();
+        if (!/^https?:\/\//i.test(text)) return '';
+        try {
+            var parsed = new URL(text);
+            if (!parsed.hostname) return '';
+            return (parsed.protocol + '//' + parsed.host + parsed.pathname).replace(/\/+$/, '');
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function embyNativeAuthAvailable() {
+        return !!(window.AndroidRemote &&
+            typeof window.AndroidRemote.authenticateEmby === 'function');
+    }
+
+    window.__onEmbyAuthResult = function (payload) {
+        var data = payload;
+        if (typeof payload === 'string') {
+            try { data = JSON.parse(payload); } catch (e) { return; }
+        }
+        if (!data || !data.id) return;
+        var waiter = state.embyAuthWaiters.get(data.id);
+        if (!waiter) return;
+        state.embyAuthWaiters.delete(data.id);
+        window.clearTimeout(waiter.timer);
+        if (waiter.controller) {
+            try { waiter.controller.abort(); } catch (e) { /* ignore */ }
+        }
+        waiter.resolve(data);
+    };
+
+    function nativeAuthenticateEmby(serverUrl, username, password, timeoutMs) {
+        return new Promise(function (resolve) {
+            if (!embyNativeAuthAvailable()) {
+                resolve({ ok: false, code: 'UNSUPPORTED', message: 'Native Emby sign-in is unavailable.' });
+                return;
+            }
+            var id = 'auth' + (++state.embyAuthSeq) + '_' + Date.now().toString(36);
+            var controller = null;
+            try { if (typeof AbortController === 'function') controller = new AbortController(); } catch (e) { controller = null; }
+            var timer = window.setTimeout(function () {
+                if (!state.embyAuthWaiters.has(id)) return;
+                state.embyAuthWaiters.delete(id);
+                try {
+                    if (typeof window.AndroidRemote.cancelEmbyAuth === 'function') {
+                        window.AndroidRemote.cancelEmbyAuth(id);
+                    }
+                } catch (e) { /* ignore */ }
+                resolve({
+                    ok: false, code: 'EMBY_TIMEOUT',
+                    message: 'The Emby server did not respond in time. Check the server address and network.'
+                });
+            }, timeoutMs || 30000);
+            state.embyAuthWaiters.set(id, { resolve: resolve, timer: timer, controller: controller });
+            try {
+                window.AndroidRemote.authenticateEmby(serverUrl, username, password, id);
+            } catch (e) {
+                window.clearTimeout(timer);
+                state.embyAuthWaiters.delete(id);
+                resolve({
+                    ok: false, code: 'EMBY_UNAVAILABLE',
+                    message: 'Could not start native Emby sign-in on this device.'
+                });
+            }
+        });
     }
 
     // ------------------------------------------------------- receiver auto-discovery
@@ -1699,6 +1809,150 @@
         });
     }
 
+    function directAuthErrorText(code) {
+        switch (String(code || '')) {
+            case 'AUTH_FAILED': return 'Invalid Emby username or password.';
+            case 'FORBIDDEN_USER': return 'This Emby account is not allowed to sign in on this server.';
+            case 'EMBY_TIMEOUT': return 'The Emby server did not respond in time. Check the server address and network.';
+            case 'EMBY_TLS_ERROR': return 'The secure HTTPS connection to the Emby server failed.';
+            case 'EMBY_SERVER_ERROR': return 'The Emby server reported an error while signing in.';
+            case 'EMBY_UNAVAILABLE': return 'Could not reach the Emby server. Check the server address and network.';
+            case 'RATE_LIMITED': return 'Too many sign-in attempts. Wait a moment and try again.';
+            case 'NOT_EMBY': return 'That address is not an Emby server.';
+            case 'INVALID_SERVER': return 'Enter a valid Emby server address.';
+            default: return ERROR_TEXT[code] || 'Emby sign-in failed. Please try again.';
+        }
+    }
+
+    function probeReceiverHealth(receiver, timeoutMs) {
+        if (!window.fetch || !receiver || !receiver.host) return Promise.resolve(false);
+        return new Promise(function (resolve) {
+            var settled = false;
+            var controller = null;
+            try { if (typeof AbortController === 'function') controller = new AbortController(); } catch (e) { controller = null; }
+            var timer = window.setTimeout(function () {
+                if (settled) return;
+                settled = true;
+                try { if (controller) controller.abort(); } catch (e) { /* ignore */ }
+                resolve(false);
+            }, timeoutMs || 1400);
+            var options = { method: 'GET', cache: 'no-store', credentials: 'omit' };
+            if (controller) options.signal = controller.signal;
+            try {
+                fetch('http://' + formatHostForUrl(receiver.host) + ':' +
+                    (Number(receiver.port) || DEFAULT_PORT) + '/api/health', options)
+                    .then(function (response) {
+                        if (settled) return;
+                        settled = true;
+                        window.clearTimeout(timer);
+                        resolve(!!(response && response.ok));
+                    }, function () {
+                        if (settled) return;
+                        settled = true;
+                        window.clearTimeout(timer);
+                        resolve(false);
+                    });
+            } catch (e) {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timer);
+                resolve(false);
+            }
+        });
+    }
+
+    async function resolveReceiverForDirectAuth(server) {
+        var pick = window.MediaRemoteLibrary ? window.MediaRemoteLibrary.pickReceiverForServer : null;
+        if (!pick) return null;
+        var candidate = pick(state.discoveredReceivers, server, state.config);
+        if (candidate && candidate.host && await probeReceiverHealth(candidate, 1200)) return candidate;
+        requestReceiverDiscovery();
+        var deadline = Date.now() + 2400;
+        while (Date.now() < deadline) {
+            await new Promise(function (resolve) { window.setTimeout(resolve, 150); });
+            var next = pick(state.discoveredReceivers, server, state.config);
+            if (!next || !next.host) continue;
+            var discovered = state.discoveredReceivers.some(function (r) {
+                return r && r.host === next.host && Number(r.port) === Number(next.port);
+            });
+            var saved = state.config.host && state.config.host === next.host;
+            if ((discovered || saved) && await probeReceiverHealth(next, 900)) return next;
+        }
+        if (state.config.host) {
+            var savedReceiver = { host: state.config.host, port: Number(state.config.port) || DEFAULT_PORT };
+            if (await probeReceiverHealth(savedReceiver, 900)) return savedReceiver;
+        }
+        return null;
+    }
+
+    async function onSubmitDirectConnect(server, username, password) {
+        setFormBusy(true, 'Signing in…');
+        showTestResult('pending', 'Checking Emby server…');
+        var result = await state.emby.signInDirect(server.url, username, password);
+        if (!result.ok) {
+            setFormBusy(false);
+            var message = result.message || directAuthErrorText(result.code);
+            state.authError = result.code === 'AUTH_FAILED' ? message : '';
+            state.lastConnectError = message;
+            showTestResult('error', message);
+            updateUI();
+            return;
+        }
+        var savedHost = state.config.host || '';
+        var savedPort = Number(state.config.port) || DEFAULT_PORT;
+        state.config.username = username;
+        state.config.embyServerUrl = result.session.serverUrl || server.url;
+        state.config.embyServerName = (result.server && result.server.name) || server.name || state.config.embyServerName || '';
+        state.config.embyServerId = (result.server && result.server.id) || state.config.embyServerId || server.id || '';
+        state.config.host = savedHost;
+        state.config.port = savedPort;
+        state.config.authMode = 'emby';
+        state.config.token = '';
+        state.config.serverName = state.config.embyServerName;
+        state.password = password;
+        state.directEmbySignedIn = true;
+        state.manualDisconnect = false;
+        state.authFailed = false;
+        state.authError = '';
+        state.lastConnectError = '';
+        state.reconnectAttempt = 0;
+        state.pendingAuthMode = '';
+        persistConfig();
+        setFormBusy(false);
+        hideTestResult();
+        if (state.sheetOpen) closeSheet();
+        updateUI();
+        renderLibrary();
+        showToast('Signed in as ' + (result.session.userName || username), 'ok', 1700);
+        // The PC remote receiver link is separate from the Emby login. Link it
+        // in the background without delaying or failing the authenticated
+        // Emby session/library.
+        if (savedHost) {
+            connect({ reset: true, forceEmby: true, password: password });
+        }
+        resolveReceiverForDirectAuth(server).then(function (receiver) {
+            if (!state.directEmbySignedIn) return;
+            if (receiver && receiver.host) {
+                var changed = state.config.host !== receiver.host ||
+                    Number(state.config.port) !== Number(receiver.port);
+                state.config.host = receiver.host;
+                state.config.port = Number(receiver.port) || DEFAULT_PORT;
+                state.authError = '';
+                persistConfig();
+                if (changed || !isConnected()) {
+                    connect({ reset: true, forceEmby: true, password: state.password || password });
+                }
+            } else if (!isConnected()) {
+                state.wsState = 'offline';
+                state.authenticated = false;
+                state.authError = 'Emby signed in · PC remote receiver not found — tap to reconnect';
+                state.lastConnectError = 'PC remote receiver not found on this network';
+                updateUI();
+                showToast('Emby library connected. Open Emby External Launcher on your PC for remote control.', 'info', 3000);
+            }
+        });
+    }
+
     function onSubmitConnect(event) {
         if (event) event.preventDefault();
         hideTestResult();
@@ -1718,6 +1972,10 @@
         if (!password) {
             showTestResult('error', 'Enter your Emby password.');
             focusField('password');
+            return;
+        }
+        if (embyNativeAuthAvailable() && state.emby) {
+            onSubmitDirectConnect(server, username, password);
             return;
         }
         var receiver = window.MediaRemoteLibrary
@@ -1846,6 +2104,9 @@
             clear: function () {
                 try { bridge.clearEmbySession(); } catch (e) { /* ignore */ }
             },
+            authenticate: function (serverUrl, username, password) {
+                return nativeAuthenticateEmby(serverUrl, username, password, 30000);
+            },
             request: nativeEmbyRequest
         };
     }
@@ -1899,12 +2160,21 @@
             onChange: function () { renderLibrary(); }
         });
         renderLibrary();
-        state.emby.restore().then(function () { renderLibrary(); });
+        return state.emby.restore().then(function (snapshot) {
+            renderLibrary();
+            return snapshot;
+        });
     }
 
     function handleEmbyReadyPayload(message) {
         if (!state.emby) return;
         if (message.emby && typeof message.emby === 'object') {
+            var current = state.emby.getSnapshot();
+            var directMatches = state.directEmbySignedIn && current && current.status === 'active' &&
+                current.session &&
+                normalizeEmbyBaseUrl(current.session.serverUrl) === normalizeEmbyBaseUrl(message.emby.serverUrl) &&
+                String(current.session.userId) === String(message.emby.userId || '');
+            if (directMatches) return; // already securely stored and validated by native direct auth
             state.emby.signInFromReceiver(message.emby).then(function (result) {
                 if (state.libraryOpen) renderLibrary();
                 if (!result.ok && result.code === 'SESSION_SAVE_FAILED') {
@@ -2478,7 +2748,29 @@
         syncLiveBackground();
     }
 
+    function isNativePlayableVideo(item) {
+        if (!item || item.isFolder === true) return false;
+        var mediaType = String(item.mediaType || '').toLowerCase();
+        var type = String(item.type || '').toLowerCase();
+        if (mediaType === 'audio' || type === 'audio' || type === 'musicalbum' || type === 'musicartist') return false;
+        if (mediaType === 'video') return true;
+        return type === 'movie' || type === 'episode' || type === 'musicvideo' ||
+            type === 'video' || type === 'homevideo' || type === 'trailer';
+    }
+
     function playLibraryItem(item, queueItemIds) {
+        if (!item || !item.id) return;
+        var queue = Array.isArray(queueItemIds) && queueItemIds.length ? queueItemIds : [item.id];
+        if (isNativePlayableVideo(item) &&
+            window.AndroidRemote && typeof window.AndroidRemote.openPlayer === 'function') {
+            if (navigator.vibrate) {
+                try { navigator.vibrate(8); } catch (e) { /* ignore */ }
+            }
+            try {
+                window.AndroidRemote.openPlayer(item.id, JSON.stringify(queue), item.name || item.title || '');
+                return;
+            } catch (e) { /* fall back to Windows receiver playback */ }
+        }
         if (!isConnected()) {
             showToast('Connect to your PC to play media in the external player.', 'error', 2200);
             return;
@@ -3587,7 +3879,7 @@
         bindButtons();
         bindUi();
         initializeLiveBackground();
-        initializeLibrary();
+        state.initRestorePromise = initializeLibrary();
         updateUI();
         updateTouchpadStatus();
 
@@ -3597,7 +3889,20 @@
         } else if (state.config.host && state.config.authMode === 'pin') {
             connect();
         } else if (state.config.embyServerUrl) {
-            openConnectionWizard({ step: 3 });
+            // A securely stored Emby session can be restored without asking for
+            // credentials even when the PC receiver is not currently linked.
+            var restorePromise = state.initRestorePromise || Promise.resolve(null);
+            restorePromise.then(function (snapshot) {
+                var snap = snapshot || (state.emby ? state.emby.getSnapshot() : null);
+                if (snap && snap.status === 'active') {
+                    state.directEmbySignedIn = true;
+                    state.authError = 'Emby signed in · PC remote unavailable — tap to reconnect';
+                    updateUI();
+                    renderLibrary();
+                } else if (!state.sheetOpen && !state.formConnecting) {
+                    openConnectionWizard({ step: 3 });
+                }
+            });
         } else {
             openConnectionWizard({ step: 1 });
         }
