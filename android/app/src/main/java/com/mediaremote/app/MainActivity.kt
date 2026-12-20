@@ -250,6 +250,12 @@ class MainActivity : Activity() {
             embyImageCache.evictAll()
         }
 
+        /** Clear the native authenticated artwork LRU after a server library refresh. */
+        @JavascriptInterface
+        fun clearEmbyImageCache() {
+            embyImageCache.evictAll()
+        }
+
         /** Non-secret session info only; the access token is never returned to JS. */
         @JavascriptInterface
         fun getEmbySessionInfo(): String = embySessionInfoJson()

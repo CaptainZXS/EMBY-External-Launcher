@@ -151,6 +151,15 @@ selected server (`/System/Info/Public` reachability probe,
 `/Users/AuthenticateByName`, token validation) with distinct timeout/network/
 credential/server error reporting and Keystore-secured session persistence.
 
+Android **Settings → Emby Library → Refresh Emby Library** triggers the real
+Emby Server library scan (`POST /Library/Refresh`), monitors the server's
+`Scan media library` scheduled task with live progress percentage (only when
+reported by the server), estimated remaining time derived from actual progress
+and elapsed time, stage tracking (scanning, metadata, artwork, app
+synchronization), duplicate-scan prevention, network retry handling, and
+automatically clears/refreshes the app's library, artwork and cached data when
+the scan completes.
+
 Playback is split into `MediaSourceResolver` (verified Emby URLs and track
 metadata), `PlaybackSessionManager` (start/progress/stop reporting) and
 `IPlaybackEngine`/`PlaybackEngineRouter` (one active in-app engine). See

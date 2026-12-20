@@ -49,6 +49,37 @@ Android WebView remote and library browser for Emby External Launcher.
   direct Emby session or reopens the login wizard. Secure sessions restore on
   app restart without asking credentials.
 
+## Refresh Emby Library (Settings)
+
+- **Settings → Emby Library → Refresh Emby Library** triggers the official
+  server library scan (`POST /Library/Refresh`, same action as Emby Dashboard →
+  Library → Scan Libraries) through the existing authenticated native Emby
+  bridge.
+- Before triggering, the app checks `GET /ScheduledTasks`; if the
+  `RefreshLibrary` / "Scan media library" task is already running it attaches
+  to that task instead of sending a duplicate scan. Rapid duplicate clicks are
+  also rejected and the button is disabled while active.
+- **Live progress:** the app polls `GET /ScheduledTasks` and reads the real
+  task state and `CurrentProgressPercentage`. The progress bar is determinate
+  only when the server supplies a percentage; otherwise it is indeterminate and
+  percentage/ETA remain unavailable. Estimated remaining time is derived only
+  from the server-reported percentage and measured elapsed time and is labelled
+  as an estimate. Stages shown: Scanning library, Refreshing metadata,
+  Updating artwork & caches, and Synchronizing app library (only when app sync
+  actually runs after server completion).
+- **Completion sync:** clears the native 24 MB artwork LRU cache
+  (`AndroidRemote.clearEmbyImageCache()`), increments the artwork cache-busting
+  revision, reloads the current library view/metadata via `forceRefresh()`,
+  rerenders the grid, and displays a clear success or failure message.
+- **Failures:** distinguishes Emby administrator permission required (403),
+  expired session (401), server task failure/cancel with server error message,
+  and network interruptions (retries poll with backoff without re-POSTing the
+  scan; persistent loss reports a clear failure and stops).
+- **Tests:** `node tests/RemoteLibraryTests/library_refresh.test.js` (9 checks)
+  and UI integration in `native_auth_player.test.js`; verified live against
+  Emby 4.11.0.3 `POST /Library/Refresh` (204) with real scheduled task progress
+  percentages observed during a running scan.
+
 ## Premium in-app video player
 
 - Tapping a playable video item in **Select from Library** launches the native
@@ -152,7 +183,8 @@ are generated from that source file (unmodified); adaptive XML uses
   - `node tests/RemoteLibraryTests/connection_wizard.test.js` (5 behavioural checks of the real WebView scripts)
   - `node tests/RemoteLibraryTests/live_background.test.js` (9 checks for sync, pause/resume/seek/media changes, failures, opacity persistence)
   - `node tests/RemoteLibraryTests/live_background_ui.test.js` (3 UI-level checks of the real WebView scripts)
-  - `node tests/RemoteLibraryTests/native_auth_player.test.js` (7 checks for native Emby sign-in, error classification, secure restore, and Media3 player wiring)
+  - `node tests/RemoteLibraryTests/native_auth_player.test.js` (8 checks for native Emby sign-in, error classification, secure restore, settings refresh UI, and Media3 player wiring)
+  - `node tests/RemoteLibraryTests/library_refresh.test.js` (9 checks for Emby library scan trigger, real task progress, no invented ETA/percentage, duplicate prevention, network failure handling and app sync)
 - APK outputs: `android/app/build/outputs/apk/debug/app-debug.apk` and
   `android/app/build/outputs/apk/release/app-release.apk` (signed release when
   signing credentials are configured, otherwise `app-release-unsigned.apk`);

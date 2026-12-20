@@ -143,6 +143,9 @@
         embyAuthSeq: 0,
         embyAuthWaiters: new Map(),
         initRestorePromise: null,
+        libraryRefresh: null,
+        libraryRefreshSnapshot: null,
+        libraryArtworkRevision: 0,
         playerSheetOpen: false,
         playerConfig: null,
         playerDraft: null,
@@ -769,6 +772,142 @@
         renderLiveBackgroundStatus(state.liveBg.getStatus());
     }
 
+    function renderEmbyRefreshUi(snapshot) {
+        state.libraryRefreshSnapshot = snapshot || null;
+        var snap = snapshot || { phase: 'idle', running: false, stageStates: [] };
+        if (el.refreshEmbyLibraryBtn) {
+            el.refreshEmbyLibraryBtn.disabled = snap.running === true;
+            el.refreshEmbyLibraryBtn.classList.toggle('is-loading', snap.running === true);
+            el.refreshEmbyLibraryBtn.setAttribute('aria-busy', snap.running === true ? 'true' : 'false');
+        }
+        if (!el.embyRefreshPanel) return;
+        var showPanel = snap.phase && snap.phase !== 'idle';
+        el.embyRefreshPanel.hidden = !showPanel;
+        if (!showPanel) return;
+        el.embyRefreshPanel.setAttribute('data-phase', snap.phase || 'idle');
+        if (el.embyRefreshStatusText) el.embyRefreshStatusText.textContent = snap.statusText || '';
+        var pct = typeof snap.percentage === 'number' && isFinite(snap.percentage) ? snap.percentage : null;
+        if (el.embyRefreshPercent) {
+            if (pct !== null) {
+                el.embyRefreshPercent.hidden = false;
+                el.embyRefreshPercent.textContent = Math.round(pct) + '%';
+            } else {
+                el.embyRefreshPercent.hidden = true;
+                el.embyRefreshPercent.textContent = '';
+            }
+        }
+        if (el.embyRefreshProgressTrack) {
+            el.embyRefreshProgressTrack.classList.toggle('is-indeterminate', snap.indeterminate === true);
+            el.embyRefreshProgressTrack.classList.toggle('is-complete', snap.phase === 'syncing' || snap.phase === 'success');
+            el.embyRefreshProgressTrack.classList.toggle('is-error', snap.phase === 'failed');
+            if (pct !== null) {
+                el.embyRefreshProgressTrack.setAttribute('aria-valuenow', String(pct));
+                el.embyRefreshProgressTrack.setAttribute('aria-valuetext', Math.round(pct) + '%');
+            } else {
+                el.embyRefreshProgressTrack.removeAttribute('aria-valuenow');
+                el.embyRefreshProgressTrack.setAttribute('aria-valuetext',
+                    snap.indeterminate ? 'Indeterminate — waiting for server-reported progress' : (snap.statusText || ''));
+            }
+        }
+        if (el.embyRefreshProgressBar) {
+            if (snap.indeterminate === true) el.embyRefreshProgressBar.style.width = '';
+            else if (snap.phase === 'syncing' || snap.phase === 'success') el.embyRefreshProgressBar.style.width = '100%';
+            else el.embyRefreshProgressBar.style.width = (pct !== null ? Math.max(0, Math.min(100, pct)) : 0) + '%';
+        }
+        if (el.embyRefreshElapsed) el.embyRefreshElapsed.textContent = snap.elapsedText || '';
+        if (el.embyRefreshEta) el.embyRefreshEta.textContent = snap.etaText || '';
+        if (el.embyRefreshStages) {
+            var stages = snap.stageStates || [];
+            var stageElements = {
+                scanning: el.embyRefreshStageScanning,
+                metadata: el.embyRefreshStageMetadata,
+                artwork: el.embyRefreshStageArtwork,
+                synchronizing: el.embyRefreshStageSynchronizing
+            };
+            for (var i = 0; i < stages.length; i++) {
+                var li = stageElements[stages[i].id] ||
+                    el.embyRefreshStages.querySelector('[data-stage="' + stages[i].id + '"]');
+                if (!li) continue;
+                li.setAttribute('data-state', stages[i].state || 'pending');
+                li.classList.toggle('is-active', stages[i].state === 'active');
+                li.classList.toggle('is-done', stages[i].state === 'done');
+                li.classList.toggle('is-error', stages[i].state === 'error');
+                li.classList.toggle('is-pending', stages[i].state === 'pending');
+            }
+        }
+        if (el.embyRefreshMessage) {
+            var message = snap.message || '';
+            if (snap.phase === 'success') {
+                el.embyRefreshMessage.hidden = !message;
+                el.embyRefreshMessage.setAttribute('data-state', 'success');
+                el.embyRefreshMessage.textContent = message;
+            } else if (snap.phase === 'failed') {
+                el.embyRefreshMessage.hidden = !(message || snap.statusText);
+                el.embyRefreshMessage.setAttribute('data-state', 'error');
+                el.embyRefreshMessage.textContent = message || snap.statusText || 'Emby library refresh failed.';
+            } else if (snap.phase === 'running' || snap.phase === 'requesting' || snap.phase === 'waiting' ||
+                snap.phase === 'syncing') {
+                el.embyRefreshMessage.hidden = true;
+                el.embyRefreshMessage.removeAttribute('data-state');
+                el.embyRefreshMessage.textContent = '';
+            } else {
+                el.embyRefreshMessage.hidden = true;
+            }
+        }
+    }
+
+    async function syncAppAfterEmbyScan() {
+        state.libraryArtworkRevision++;
+        if (window.AndroidRemote && typeof window.AndroidRemote.clearEmbyImageCache === 'function') {
+            try { window.AndroidRemote.clearEmbyImageCache(); } catch (e) { /* ignore */ }
+        }
+        if (state.emby) {
+            var session = state.emby.getSnapshot();
+            if (!session || session.status !== 'active') {
+                await state.emby.retry();
+                session = state.emby.getSnapshot();
+            }
+            if (!session || session.status !== 'active') {
+                throw new Error('Your Emby session is not active. Sign in again to reload the library.');
+            }
+        }
+        if (!state.library) throw new Error('The library browser is not ready.');
+        await state.library.forceRefresh();
+        var librarySnap = state.library.getState();
+        if (librarySnap && librarySnap.error) {
+            throw new Error(librarySnap.error.message || 'The library reload failed.');
+        }
+        renderLibrary();
+        showToast('Emby library refreshed and synchronized', 'ok', 1900);
+    }
+
+    function initializeEmbyLibraryRefresh() {
+        var api = window.MediaRemoteLibraryRefresh;
+        if (!api || typeof api.createLibraryRefreshController !== 'function') return;
+        state.libraryRefresh = api.createLibraryRefreshController({
+            request: function (method, path, body) {
+                if (!state.emby) {
+                    return Promise.reject({ code: 'AUTH_REQUIRED', message: 'Sign in to Emby first.' });
+                }
+                return state.emby.requestJson(method, path, body);
+            },
+            canStart: function () {
+                if (!state.emby) return false;
+                var snap = state.emby.getSnapshot();
+                return !!snap && snap.status === 'active';
+            },
+            clearCaches: function () {
+                if (window.AndroidRemote && typeof window.AndroidRemote.clearEmbyImageCache === 'function') {
+                    try { window.AndroidRemote.clearEmbyImageCache(); } catch (e) { /* ignore */ }
+                }
+            },
+            onSyncApp: syncAppAfterEmbyScan,
+            onStateChange: function (snapshot) {
+                renderEmbyRefreshUi(snapshot);
+            }
+        });
+    }
+
     function initializeLiveBackground() {
         var api = liveBackgroundApi();
         if (!api || typeof api.createLiveBackgroundController !== 'function') return;
@@ -799,6 +938,7 @@
             el.settingsBackdrop.classList.remove('is-open');
         }
         renderAppearanceSettings();
+        renderEmbyRefreshUi(state.libraryRefresh ? state.libraryRefresh.getState() : state.libraryRefreshSnapshot);
         el.settingsBackdrop.hidden = false;
         state.settingsSheetOpen = true;
         document.body.classList.add('sheet-open');
@@ -2598,7 +2738,8 @@
         var lib = window.MediaRemoteLibrary;
         var kind = lib.libraryKind(snap.selectedLibrary);
         var pathKey = (snap.path || []).map(function (p) { return p.id; }).join('/');
-        var key = pathKey + '|' + snap.size + '|' + (snap.sortMode || 'name') + '|' + (snap.orderVersion || 0);
+        var key = pathKey + '|' + snap.size + '|' + (snap.sortMode || 'name') + '|' +
+            (snap.orderVersion || 0) + '|' + (state.libraryArtworkRevision || 0);
         if (state.libraryGridKey !== key) {
             el.libraryGrid.innerHTML = '';
             el.libraryGrid.scrollTop = 0;
@@ -2638,7 +2779,11 @@
             var maxWidth = size === 'extra-large' ? 560 : (size === 'medium' ? 280 : 380);
             var candidateIndex = 0;
             var applySource = function () {
-                img.src = lib.buildImageProxyUrl(item.id, candidates[candidateIndex], maxWidth);
+                var artworkUrl = lib.buildImageProxyUrl(item.id, candidates[candidateIndex], maxWidth);
+                if (state.libraryArtworkRevision > 0) {
+                    artworkUrl += (artworkUrl.indexOf('?') >= 0 ? '&' : '?') + 'rev=' + state.libraryArtworkRevision;
+                }
+                img.src = artworkUrl;
             };
             img.addEventListener('error', function () {
                 candidateIndex++;
@@ -3501,6 +3646,17 @@
             openSettingsSheet();
         });
         if (el.closeSettingsBtn) el.closeSettingsBtn.addEventListener('click', closeSettingsSheet);
+        if (el.refreshEmbyLibraryBtn) {
+            el.refreshEmbyLibraryBtn.addEventListener('click', function () {
+                if (!state.libraryRefresh) {
+                    showToast('Emby library refresh is not available on this device.', 'error', 2200);
+                    return;
+                }
+                var current = state.libraryRefresh.getState();
+                if (current && current.running) return;
+                state.libraryRefresh.start();
+            });
+        }
         if (el.settingsBackdrop) {
             el.settingsBackdrop.addEventListener('click', function (event) {
                 if (event.target === el.settingsBackdrop) closeSettingsSheet();
@@ -3797,7 +3953,7 @@
         el.touchpadRipple = document.getElementById('touchpadRipple');
         el.touchpadDragBadge = document.getElementById('touchpadDragBadge');
         el.sheetBackdrop = document.getElementById('sheetBackdrop');
-        el.settingsSheet = document.getElementById('settingsSheet');
+        el.connectionSheet = document.getElementById('connectionSheet');
         el.closeSheetBtn = document.getElementById('closeSheetBtn');
         el.connectForm = document.getElementById('connectForm');
         el.usernameInput = document.getElementById('usernameInput');
@@ -3835,6 +3991,20 @@
         el.glassOpacitySlider = document.getElementById('glassOpacitySlider');
         el.glassOpacityValue = document.getElementById('glassOpacityValue');
         el.liveBgStatus = document.getElementById('liveBgStatus');
+        el.refreshEmbyLibraryBtn = document.getElementById('refreshEmbyLibraryBtn');
+        el.embyRefreshPanel = document.getElementById('embyRefreshPanel');
+        el.embyRefreshStatusText = document.getElementById('embyRefreshStatusText');
+        el.embyRefreshPercent = document.getElementById('embyRefreshPercent');
+        el.embyRefreshProgressTrack = document.getElementById('embyRefreshProgressTrack');
+        el.embyRefreshProgressBar = document.getElementById('embyRefreshProgressBar');
+        el.embyRefreshElapsed = document.getElementById('embyRefreshElapsed');
+        el.embyRefreshEta = document.getElementById('embyRefreshEta');
+        el.embyRefreshStages = document.getElementById('embyRefreshStages');
+        el.embyRefreshStageScanning = document.getElementById('embyRefreshStageScanning');
+        el.embyRefreshStageMetadata = document.getElementById('embyRefreshStageMetadata');
+        el.embyRefreshStageArtwork = document.getElementById('embyRefreshStageArtwork');
+        el.embyRefreshStageSynchronizing = document.getElementById('embyRefreshStageSynchronizing');
+        el.embyRefreshMessage = document.getElementById('embyRefreshMessage');
         el.playerSettingsBtn = document.getElementById('playerSettingsBtn');
         el.openLibraryBtn = document.getElementById('openLibraryBtn');
         el.libraryView = document.getElementById('libraryView');
@@ -3880,6 +4050,7 @@
         bindUi();
         initializeLiveBackground();
         state.initRestorePromise = initializeLibrary();
+        initializeEmbyLibraryRefresh();
         updateUI();
         updateTouchpadStatus();
 

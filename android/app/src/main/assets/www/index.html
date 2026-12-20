@@ -147,7 +147,7 @@
         <header class="sheet-head">
             <div>
                 <span class="eyebrow">Settings</span>
-                <h2 id="settingsSheetTitle">Appearance</h2>
+                <h2 id="settingsSheetTitle">Settings</h2>
             </div>
             <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="Close settings">
                 <svg class="icon"><use href="#i-close"></use></svg>
@@ -175,6 +175,34 @@
                 <span class="settings-slider-hint">Adjusts remote controls, touchpad, navigation and panels immediately. Lower values are more transparent; labels stay readable.</span>
             </label>
             <div id="liveBgStatus" class="settings-status" data-state="idle" role="status">Live video background is off.</div>
+        </section>
+        <section class="settings-section" id="embyLibraryRefreshSection" aria-labelledby="embyLibraryRefreshTitle">
+            <div class="settings-section-head">
+                <h3 id="embyLibraryRefreshTitle">Emby Library</h3>
+                <p>Trigger a real Emby Server library scan for new or changed media, metadata and artwork, then refresh this app's library, artwork and cached data.</p>
+            </div>
+            <button id="refreshEmbyLibraryBtn" class="btn btn-secondary settings-connection-btn" type="button">Refresh Emby Library</button>
+            <div id="embyRefreshPanel" class="refresh-panel" data-phase="idle" hidden>
+                <div class="refresh-status-row">
+                    <span id="embyRefreshStatusText" class="refresh-status-text"></span>
+                    <span id="embyRefreshPercent" class="refresh-percent" hidden></span>
+                </div>
+                <div id="embyRefreshProgressTrack" class="refresh-progress-track" role="progressbar"
+                     aria-label="Emby library refresh progress" aria-valuemin="0" aria-valuemax="100">
+                    <div id="embyRefreshProgressBar" class="refresh-progress-fill"></div>
+                </div>
+                <div class="refresh-time-row">
+                    <span id="embyRefreshElapsed"></span>
+                    <span id="embyRefreshEta"></span>
+                </div>
+                <ol id="embyRefreshStages" class="refresh-stages">
+                    <li id="embyRefreshStageScanning" data-stage="scanning" data-state="pending">Scanning library</li>
+                    <li id="embyRefreshStageMetadata" data-stage="metadata" data-state="pending">Refreshing metadata</li>
+                    <li id="embyRefreshStageArtwork" data-stage="artwork" data-state="pending">Updating artwork &amp; caches</li>
+                    <li id="embyRefreshStageSynchronizing" data-stage="synchronizing" data-state="pending">Synchronizing app library</li>
+                </ol>
+                <div id="embyRefreshMessage" class="settings-status refresh-message" data-state="idle" role="status" aria-live="polite"></div>
+            </div>
         </section>
         <section class="settings-section">
             <div class="settings-section-head">
@@ -473,7 +501,7 @@
 </div>
 
 <div id="sheetBackdrop" class="sheet-backdrop" hidden>
-    <section id="settingsSheet" class="sheet conn-sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <section id="connectionSheet" class="sheet conn-sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
         <div class="sheet-handle" aria-hidden="true"></div>
         <header class="sheet-head">
             <div>
@@ -569,6 +597,7 @@
 </noscript>
 
 <script src="library.js" defer></script>
+<script src="library-refresh.js" defer></script>
 <script src="live-background.js" defer></script>
 <script src="app.js" defer></script>
 </body>

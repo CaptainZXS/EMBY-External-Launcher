@@ -33,8 +33,9 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
   player settings/library play/PiP layout/selected-server auth/live-preview sync/server/encoder checks) + Android Node suites
   `20 passed, 0 failed` (`remote_library.test.js`, includes Shuffle tests), `5 passed, 0 failed`
   (`connection_wizard.test.js`), `9 passed, 0 failed` (`live_background.test.js`),
-  `3 passed, 0 failed` (`live_background_ui.test.js`) and `7 passed, 0 failed`
-  (`native_auth_player.test.js`); live saved-profile suite `310 passed, 0 failed`; Android `gradle assembleDebug assembleRelease` both succeeded,
+  `3 passed, 0 failed` (`live_background_ui.test.js`), `8 passed, 0 failed`
+  (`native_auth_player.test.js`) and `9 passed, 0 failed` (`library_refresh.test.js`) — 54 Node checks;
+  live saved-profile suite `310 passed, 0 failed`; Android `gradle assembleDebug assembleRelease` both succeeded,
   icons verified in both APKs. Earlier recorded live suites:
   `EMBY_TEST_SAVED_PROFILE=1` `193 passed, 0 failed`; with `EMBY_TEST_INTERNAL_PLAYBACK=1`
   `181 passed, 0 failed`. Live UI checks from earlier tasks were performed against local
@@ -490,6 +491,12 @@ playback and live UI controls); listed unverified items remain.
 - Legacy pairing PIN/manual connection remains for backward compatibility.
 
 **Final Status:** IMPLEMENTED / VERIFIED (code-level automated tests, XAML/WPF smoke, Windows Debug publish, Android Debug APK build); native live input/device gestures unverified by design/instruction.
+
+### Development Entry - 2026-12-21 - Android Settings: Refresh Emby Library
+
+- Added **Settings → Emby Library → Refresh Emby Library** with real official Emby server scan (`POST /Library/Refresh`) through the existing authenticated native bridge and scheduled task monitoring (`GET /ScheduledTasks`, task Key `RefreshLibrary` / "Scan media library"). Live progress bar/percentage only from server `CurrentProgressPercentage` (indeterminate when omitted), ETA estimated only from actual server percentage + elapsed time, four honest stages (Scanning library / Refreshing metadata / Updating artwork & caches / Synchronizing app library), elapsed/ETA row, success/failure messages. Duplicate prevention via local guard + attaching to already-running server task; network retry/backoff without duplicate POST; 403/401/server task failure clear messages. On completion clears native artwork LRU (`clearEmbyImageCache`), increments artwork revision (cache-busting), refreshes library via `forceRefresh()` and rerenders. Fixed duplicate `settingsSheet` id (`connectionSheet`).
+- **Live verification:** actual Emby 4.11.0.3 `V2408A` `POST /Library/Refresh` 204; observed Running `CurrentProgressPercentage` 0→40.8→…→89.9 then Idle/Completed in ~1.9s; live .NET suite 310 passed.
+- **Tests/builds:** Node `library_refresh.test.js` 9 passed; `native_auth_player.test.js` 8 passed (UI refresh test); total Node 54 passed, .NET default 292 passed. Android clean Debug/Release built offline; signed Release APK 4,061,149 bytes (author signature v2 verified, icons ALL MATCH), Debug APK 5,219,575 bytes.
 
 ### Development Entry - 2026-12-21 - Android Emby Login Fix + Premium Media3 Video Player
 

@@ -3163,3 +3163,181 @@ body.live-bg-active {
 .library-view .media-art-img {
     opacity: 1 !important;
 }
+
+/* ---------- Emby library refresh panel (Settings) ---------- */
+
+.refresh-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 11px 11px;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 15px;
+    background: linear-gradient(145deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
+}
+
+.refresh-status-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.refresh-status-text {
+    min-width: 0;
+    flex: 1;
+    color: #eef6f3;
+    font-size: 11.5px;
+    line-height: 1.4;
+}
+
+.refresh-percent {
+    flex: none;
+    color: var(--accent-bright);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 750;
+}
+
+.refresh-progress-track {
+    position: relative;
+    width: 100%;
+    height: 8px;
+    overflow: hidden;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(4, 8, 12, 0.65);
+}
+
+.refresh-progress-fill {
+    height: 100%;
+    width: 0;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #35a658, #8ce8a2);
+    box-shadow: 0 0 12px rgba(99, 214, 127, 0.45);
+    transition: width 0.25s ease;
+}
+
+.refresh-progress-track.is-indeterminate .refresh-progress-fill {
+    width: 38% !important;
+    animation: refresh-indeterminate 1.3s ease-in-out infinite;
+}
+
+.refresh-progress-track.is-complete .refresh-progress-fill {
+    width: 100% !important;
+    background: linear-gradient(90deg, #35a658, #8ce8a2);
+}
+
+.refresh-progress-track.is-error .refresh-progress-fill {
+    width: 100% !important;
+    background: linear-gradient(90deg, #a63a3a, #ff7373);
+    box-shadow: none;
+}
+
+.refresh-progress-track.is-error.is-indeterminate .refresh-progress-fill {
+    width: 100% !important;
+    animation: none;
+}
+
+@keyframes refresh-indeterminate {
+    0% { transform: translateX(-110%); }
+    50% { transform: translateX(120%); }
+    100% { transform: translateX(280%); }
+}
+
+.refresh-time-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 14px;
+    color: #8ea29b;
+    font-size: 10px;
+    line-height: 1.35;
+}
+
+.refresh-time-row span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.refresh-stages {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin: 1px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.refresh-stages li {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 18px;
+    color: #7f928c;
+    font-size: 11px;
+    line-height: 1.35;
+}
+
+.refresh-stages li::before {
+    content: '';
+    position: absolute;
+    left: 2px;
+    top: 50%;
+    width: 8px;
+    height: 8px;
+    margin-top: -4px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.refresh-stages li[data-state="active"] {
+    color: #eaffef;
+    font-weight: 650;
+}
+
+.refresh-stages li[data-state="active"]::before {
+    border-color: var(--accent-bright);
+    background: var(--accent);
+    box-shadow: 0 0 10px rgba(99, 214, 127, 0.65);
+    animation: pulse-dot 1s ease-in-out infinite;
+}
+
+.refresh-stages li[data-state="done"] {
+    color: #a9d8b5;
+}
+
+.refresh-stages li[data-state="done"]::before {
+    border-color: rgba(140, 232, 162, 0.75);
+    background: var(--accent);
+}
+
+.refresh-stages li[data-state="error"] {
+    color: #ffc2c2;
+}
+
+.refresh-stages li[data-state="error"]::before {
+    border-color: rgba(255, 115, 115, 0.8);
+    background: var(--red);
+    box-shadow: 0 0 10px rgba(255, 115, 115, 0.5);
+}
+
+.refresh-message {
+    margin-top: 1px;
+}
+
+.settings-status[data-state="success"] {
+    border-color: rgba(140, 232, 162, 0.42);
+    background: rgba(99, 214, 127, 0.12);
+    color: #d9ffe4;
+}
+
+.settings-connection-btn.is-loading,
+.settings-connection-btn:disabled {
+    opacity: 0.62;
+}

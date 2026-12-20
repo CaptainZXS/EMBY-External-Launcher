@@ -13,6 +13,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
 const HTML = read('android', 'app', 'src', 'main', 'assets', 'www', 'index.html');
 const LIBRARY_JS = read('android', 'app', 'src', 'main', 'assets', 'www', 'library.js');
+const LIBRARY_REFRESH_JS = read('android', 'app', 'src', 'main', 'assets', 'www', 'library-refresh.js');
 const LIVE_JS = read('android', 'app', 'src', 'main', 'assets', 'www', 'live-background.js');
 const APP_JS = read('android', 'app', 'src', 'main', 'assets', 'www', 'app.js');
 const MAIN_ACTIVITY = read('android', 'app', 'src', 'main', 'java', 'com', 'mediaremote', 'app', 'MainActivity.kt');
@@ -146,7 +147,7 @@ function boot(options) {
     const docListeners = {};
     const winListeners = {};
     const sockets = [];
-    const calls = { discover: 0, discoverEmby: 0, auth: [], embyRequests: [], probes: [], health: [], saveCalls: [] };
+    const calls = { discover: 0, discoverEmby: 0, auth: [], embyRequests: [], probes: [], health: [], saveCalls: [], clearCache: 0 };
     let authHandler = options.authHandler || function (request) {
         return {
             ok: true, status: 200, code: '', message: '',
@@ -247,6 +248,7 @@ function boot(options) {
             return JSON.stringify({ hasSession: true, saved: true, serverUrl, userId, userName, serverId });
         },
         clearEmbySession() { secure.hasSession = false; },
+        clearEmbyImageCache() { calls.clearCache++; },
         embyRequest(method, requestPath, body, callbackId) {
             calls.embyRequests.push({ method, path: requestPath, body });
             let response;
@@ -285,6 +287,7 @@ function boot(options) {
     sandbox.self = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(LIBRARY_JS, sandbox, { filename: 'library.js' });
+    vm.runInContext(LIBRARY_REFRESH_JS, sandbox, { filename: 'library-refresh.js' });
     vm.runInContext(LIVE_JS, sandbox, { filename: 'live-background.js' });
     vm.runInContext(APP_JS, sandbox, { filename: 'app.js' });
     return {
@@ -445,6 +448,102 @@ function selectServerInWizard(h, server) {
         await tick(30);
         assert.strictEqual(h.el.sheetBackdrop.hidden, true, 'wizard stays closed for restored secure session');
         assert.ok(h.calls.embyRequests.some(r => r.path === '/Users/u1'), 'persisted session revalidated natively');
+    });
+
+    await test('Settings Refresh Emby Library triggers real scan with live progress/stages, prevents duplicates and syncs app', async () => {
+        const serverUrl = 'http://192.168.0.104:8096';
+        const storage = {
+            'mediaRemote.connection.v2': JSON.stringify({
+                host: '', port: 8765, pin: '1234', token: '', username: 'alice', authMode: 'emby',
+                embyServerUrl: serverUrl, embyServerName: 'Home Emby', embyServerId: 'srv-1'
+            })
+        };
+        const secure = { hasSession: true, serverUrl, userId: 'u1', userName: 'alice', serverId: 'srv-1' };
+        let taskPolls = 0, postCount = 0, viewsCount = 0;
+        const h = boot({
+            storage, secure,
+            embyHandler: (method, requestPath, body) => {
+                if (method === 'GET' && requestPath === '/Users/u1') {
+                    return { status: 200, body: JSON.stringify({ Id: 'u1', Name: 'alice', ServerId: 'srv-1' }), error: '' };
+                }
+                if (method === 'GET' && requestPath.indexOf('/Views') >= 0) {
+                    viewsCount++;
+                    return {
+                        status: 200,
+                        body: JSON.stringify({
+                            Items: [{ Id: 'lib-movies', Name: 'Movies', Type: 'CollectionFolder', CollectionType: 'movies' }],
+                            TotalRecordCount: 1
+                        }), error: ''
+                    };
+                }
+                if (method === 'GET' && requestPath === '/ScheduledTasks') {
+                    taskPolls++;
+                    if (taskPolls === 1) {
+                        return {
+                            status: 200,
+                            body: JSON.stringify([{
+                                Key: 'RefreshLibrary', Name: 'Scan media library', State: 'Idle',
+                                LastExecutionResult: { Status: 'Completed', StartTimeUtc: '2026-12-20T10:00:00Z', EndTimeUtc: '2026-12-20T10:00:10Z' }
+                            }]), error: ''
+                        };
+                    }
+                    if (taskPolls === 2) {
+                        return {
+                            status: 200,
+                            body: JSON.stringify([{ Key: 'RefreshLibrary', Name: 'Scan media library', State: 'Running', CurrentProgressPercentage: 40 }]),
+                            error: ''
+                        };
+                    }
+                    if (taskPolls === 3) {
+                        return {
+                            status: 200,
+                            body: JSON.stringify([{ Key: 'RefreshLibrary', Name: 'Scan media library', State: 'Running', CurrentProgressPercentage: 80 }]),
+                            error: ''
+                        };
+                    }
+                    return {
+                        status: 200,
+                        body: JSON.stringify([{
+                            Key: 'RefreshLibrary', Name: 'Scan media library', State: 'Idle',
+                            LastExecutionResult: { Status: 'Completed', StartTimeUtc: '2026-12-20T11:00:00Z', EndTimeUtc: '2026-12-20T11:00:20Z' }
+                        }]), error: ''
+                    };
+                }
+                if (method === 'POST' && requestPath === '/Library/Refresh') {
+                    postCount++;
+                    return { status: 204, body: '', error: '' };
+                }
+                return { status: 404, body: '{}', error: '' };
+            }
+        });
+        await waitFor(() => h.calls.embyRequests.some(r => r.method === 'GET' && r.path === '/Users/u1'), 1500);
+        await tick(40);
+        h.fire('click', 'settingsBtn');
+        assert.strictEqual(h.el.settingsBackdrop.hidden, false);
+        assert.ok(h.el.refreshEmbyLibraryBtn, 'refresh button exists');
+        h.fire('click', 'refreshEmbyLibraryBtn');
+        await waitFor(() => postCount === 1 && h.el.refreshEmbyLibraryBtn.disabled === true, 1000);
+        assert.strictEqual(h.el.embyRefreshPanel.hidden, false);
+        // Duplicate clicks while running must not issue another scan request.
+        h.fire('click', 'refreshEmbyLibraryBtn');
+        await tick(30);
+        assert.strictEqual(postCount, 1);
+        await waitFor(() => h.el.embyRefreshPercent.textContent === '40%', 2000);
+        assert.strictEqual(h.el.embyRefreshPercent.hidden, false);
+        assert.strictEqual(h.el.embyRefreshProgressBar.style.width, '40%');
+        assert.strictEqual(h.el.embyRefreshStageScanning.getAttribute('data-state'), 'active');
+        assert.ok(h.el.embyRefreshStatusText.textContent.includes('Scan media library'));
+        assert.ok(h.el.embyRefreshEta.textContent.includes('Est. remaining'));
+        await waitFor(() => !h.el.refreshEmbyLibraryBtn.disabled &&
+            h.el.embyRefreshMessage.getAttribute('data-state') === 'success', 4000);
+        assert.ok(h.el.embyRefreshMessage.textContent.includes('synchronized'));
+        assert.strictEqual(h.el.embyRefreshStageScanning.getAttribute('data-state'), 'done');
+        assert.strictEqual(h.el.embyRefreshStageSynchronizing.getAttribute('data-state'), 'done');
+        assert.ok(h.calls.clearCache >= 1, 'native artwork cache cleared');
+        assert.ok(viewsCount >= 1, 'library reloaded after scan');
+        const postReq = h.calls.embyRequests.find(r => r.method === 'POST' && r.path === '/Library/Refresh');
+        assert.ok(postReq && postReq.body === '{}', 'official POST /Library/Refresh sent once');
+        assert.strictEqual(postCount, 1);
     });
 
     await test('Native Emby auth client implements reachability, correct endpoint/headers/body, validation and classification', () => {
