@@ -36,6 +36,7 @@ public sealed class RemoteViewModel : ObservableObject
     private readonly MainViewModel _main;
     private readonly EmbyRemoteServer _server;
     private readonly EmbyRemotePlaybackController _playbackController;
+    private readonly LiveVideoPreviewService _livePreview;
     private readonly RemoteCommandRouter _commandRouter;
     private readonly RemoteKeyBindingStore _bindings;
     private readonly RemoteSessionStore _sessions;
@@ -65,6 +66,7 @@ public sealed class RemoteViewModel : ObservableObject
         var auth = new RemoteAuthService(main.Connection, main.Settings, main.Logger);
         _bindings = new RemoteKeyBindingStore(main.Settings.Current.Remote.KeyBindings);
         _playbackController = new EmbyRemotePlaybackController(main);
+        _livePreview = new LiveVideoPreviewService(main);
         _commandRouter = new RemoteCommandRouter(main, _bindings, new WindowsInputInjector());
         _server = new EmbyRemoteServer(new RemoteServerOptions
         {
@@ -75,7 +77,7 @@ public sealed class RemoteViewModel : ObservableObject
             DiscoveryEnabled = remote.DiscoveryEnabled,
             SessionStorePath = storePath
         }, auth, _playbackController, _sessions, main.Logger, _commandRouter, _bindings,
-            new EmbyRemoteLibraryController(main));
+            new EmbyRemoteLibraryController(main), _livePreview);
 
         _server.StatusChanged += (_, _) => OnUi(Refresh);
         _server.DevicesChanged += (_, _) => OnUi(Refresh);
@@ -167,6 +169,7 @@ public sealed class RemoteViewModel : ObservableObject
     public async Task ShutdownAsync()
     {
         try { await _server.StopAsync(); } catch { /* best effort */ }
+        try { _livePreview.Dispose(); } catch { /* best effort */ }
     }
 
     public async Task StartAsync()
@@ -203,6 +206,7 @@ public sealed class RemoteViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsEnabledSetting));
             }
             await _server.StopAsync();
+            _livePreview.Reset();
         }
         finally
         {

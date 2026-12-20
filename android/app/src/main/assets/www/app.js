@@ -128,6 +128,13 @@
         emby: null,
         library: null,
         browserEmby: null,
+        appVisible: true,
+        appForeground: true,
+        settingsSheetOpen: false,
+        settingsHideTimer: null,
+        liveBg: null,
+        liveBgLayer: 'A',
+        liveBgStatus: null,
         playerSheetOpen: false,
         playerConfig: null,
         playerDraft: null,
@@ -403,6 +410,7 @@
         state.statusRequested = false;
         state.lastErrorCode = '';
         updateUI();
+        syncLiveBackground();
 
         var ws;
         try {
@@ -503,6 +511,7 @@
         clearPending();
         stopStatusSpinner();
         handleTouchpadDisconnected();
+        syncLiveBackground();
 
         if (state.authFailed) {
             state.wsState = 'error';
@@ -607,6 +616,7 @@
         setFormBusy(false);
         stopStatusSpinner();
         updateUI();
+        syncLiveBackground();
 
         if (showFeedback) {
             showToast('Disconnected from PC', 'info', 1300);
@@ -627,6 +637,22 @@
         };
     }
 
+    function normalizeLivePreview(preview) {
+        if (!preview || typeof preview !== 'object') return null;
+        return {
+            supported: preview.supported !== false,
+            available: preview.available !== false,
+            code: typeof preview.code === 'string' ? preview.code : '',
+            message: typeof preview.message === 'string' ? preview.message : '',
+            mode: typeof preview.mode === 'string' ? preview.mode : '',
+            fps: Number(preview.fps) || 0,
+            maxWidth: Number(preview.maxWidth) || 0,
+            frameUrl: typeof preview.frameUrl === 'string' ? preview.frameUrl : '',
+            itemId: typeof preview.itemId === 'string' ? preview.itemId : '',
+            positionTicks: Number(preview.positionTicks) || 0
+        };
+    }
+
     function normalizePlayback(playback) {
         if (!playback || typeof playback !== 'object') return null;
         return {
@@ -639,11 +665,150 @@
             durationTicks: Number(playback.durationTicks) || 0,
             volume: Number(playback.volume) || 0,
             isMuted: playback.isMuted === true,
+            itemId: typeof playback.itemId === 'string' ? playback.itemId : '',
+            mediaType: typeof playback.mediaType === 'string' ? playback.mediaType : '',
             title: typeof playback.title === 'string' ? playback.title : '',
             subtitle: typeof playback.subtitle === 'string' ? playback.subtitle : '',
             chapterTitle: typeof playback.chapterTitle === 'string' ? playback.chapterTitle : '',
-            playbackState: typeof playback.playbackState === 'string' ? playback.playbackState : 'idle'
+            playbackState: typeof playback.playbackState === 'string' ? playback.playbackState : 'idle',
+            livePreview: normalizeLivePreview(playback.livePreview)
         };
+    }
+
+    // ---------------------------------------------------------------------
+    // Live video background + glass appearance
+    // ---------------------------------------------------------------------
+
+    function liveBackgroundApi() {
+        return window.MediaRemoteLiveBackground || null;
+    }
+
+    function appIsVisible() {
+        var visible = state.appForeground !== false && state.appVisible !== false;
+        try {
+            if (typeof document.visibilityState === 'string' && document.visibilityState === 'hidden') visible = false;
+        } catch (e) { /* ignore */ }
+        return visible;
+    }
+
+    function liveBackgroundContext() {
+        var connected = isConnected();
+        return {
+            connected: connected,
+            authenticated: state.authenticated === true,
+            connectionLost: !!(state.config.host && !connected && state.wsState !== 'connecting'),
+            libraryOpen: state.libraryOpen === true,
+            appVisible: appIsVisible(),
+            playback: state.playback,
+            host: state.config.host,
+            port: state.config.port,
+            token: state.config.token || '',
+            pin: state.config.pin || ''
+        };
+    }
+
+    function showLiveBackgroundFrame(url) {
+        if (!url || !el.liveBackground) return;
+        el.liveBackground.hidden = false;
+        if (document.body && document.body.classList) document.body.classList.add('live-bg-active');
+        var nextIsA = state.liveBgLayer !== 'A';
+        var next = nextIsA ? el.liveBgFrameA : el.liveBgFrameB;
+        var current = nextIsA ? el.liveBgFrameB : el.liveBgFrameA;
+        if (!next) return;
+        try { next.src = url; } catch (e) { /* ignore */ }
+        if (next.classList) next.classList.add('is-active');
+        if (current && current.classList) current.classList.remove('is-active');
+        state.liveBgLayer = nextIsA ? 'A' : 'B';
+    }
+
+    function clearLiveBackgroundFrame() {
+        state.liveBgLayer = 'A';
+        if (el.liveBackground) el.liveBackground.hidden = true;
+        if (document.body && document.body.classList) document.body.classList.remove('live-bg-active');
+        [el.liveBgFrameA, el.liveBgFrameB].forEach(function (img) {
+            if (!img) return;
+            if (img.classList) img.classList.remove('is-active');
+            try { img.removeAttribute('src'); } catch (e) { /* ignore */ }
+        });
+    }
+
+    function renderLiveBackgroundStatus(status) {
+        state.liveBgStatus = status || null;
+        if (!el.liveBgStatus) return;
+        var text = status && status.message ? status.message :
+            (status && status.reason === 'disabled' ? 'Live video background is off.' : 'Live video background is idle.');
+        el.liveBgStatus.textContent = text;
+        var kind = status ? (status.statusKind || status.reason || 'idle') : 'idle';
+        if (status && status.reason === 'disabled') kind = 'off';
+        else if (status && (status.reason === 'unsupported' || status.reason === 'unavailable' || status.statusKind === 'unsupported')) kind = 'unsupported';
+        else if (status && (status.statusKind === 'error' || status.statusKind === 'error-cleared' || status.reason === 'disconnected' || status.statusKind === 'unauthorized')) kind = 'error';
+        else if (status && status.mode === 'stream' && status.show) kind = 'active';
+        else if (status && status.mode === 'hold' && status.show) kind = 'paused';
+        el.liveBgStatus.setAttribute('data-state', kind);
+        if (document.body && document.body.classList && status) {
+            document.body.classList.toggle('live-bg-streaming', status.mode === 'stream' && status.show === true);
+        }
+    }
+
+    function renderAppearanceSettings() {
+        if (!state.liveBg) return;
+        var settings = state.liveBg.getSettings();
+        if (el.liveVideoEnabledToggle) el.liveVideoEnabledToggle.checked = settings.enabled;
+        var percent = Math.round(settings.opacity * 100);
+        if (el.glassOpacitySlider) el.glassOpacitySlider.value = String(percent);
+        if (el.glassOpacityValue) el.glassOpacityValue.textContent = percent + '%';
+        renderLiveBackgroundStatus(state.liveBg.getStatus());
+    }
+
+    function initializeLiveBackground() {
+        var api = liveBackgroundApi();
+        if (!api || typeof api.createLiveBackgroundController !== 'function') return;
+        state.liveBg = api.createLiveBackgroundController({
+            document: document,
+            window: window,
+            storage: (function () { try { return window.localStorage; } catch (e) { return null; } })(),
+            getContext: liveBackgroundContext,
+            onFrame: function (url) { showLiveBackgroundFrame(url); },
+            onClear: function () { clearLiveBackgroundFrame(); },
+            onStatus: function (status) { renderLiveBackgroundStatus(status); }
+        });
+        renderAppearanceSettings();
+        state.liveBg.syncNow();
+    }
+
+    function syncLiveBackground() {
+        if (state.liveBg) state.liveBg.syncNow();
+    }
+
+    function openSettingsSheet() {
+        if (state.touchpad.open) exitTouchpad();
+        if (state.sheetOpen) closeSheet();
+        if (state.playerSheetOpen) closePlayerSheet();
+        if (!el.settingsBackdrop) return;
+        if (state.settingsHideTimer) {
+            state.settingsHideTimer = clearTimer(state.settingsHideTimer);
+            el.settingsBackdrop.classList.remove('is-open');
+        }
+        renderAppearanceSettings();
+        el.settingsBackdrop.hidden = false;
+        state.settingsSheetOpen = true;
+        document.body.classList.add('sheet-open');
+        refreshOverlayBridge();
+        window.requestAnimationFrame(function () {
+            if (state.settingsSheetOpen) el.settingsBackdrop.classList.add('is-open');
+        });
+    }
+
+    function closeSettingsSheet() {
+        if (!state.settingsSheetOpen) return;
+        state.settingsSheetOpen = false;
+        if (el.settingsBackdrop) el.settingsBackdrop.classList.remove('is-open');
+        if (!state.sheetOpen && !state.playerSheetOpen) document.body.classList.remove('sheet-open');
+        refreshOverlayBridge();
+        state.settingsHideTimer = window.setTimeout(function () {
+            state.settingsHideTimer = null;
+            if (!state.settingsSheetOpen && el.settingsBackdrop) el.settingsBackdrop.hidden = true;
+        }, 230);
     }
 
     function handleMessage(message, ws) {
@@ -655,6 +820,7 @@
                 if (message.playback) state.playback = normalizePlayback(message.playback);
                 if (message.target) state.target = normalizeTarget(message.target);
                 if (message.playback || message.target) updateUI();
+                if (message.playback) syncLiveBackground();
                 pendingRequest.resolve(message);
                 return;
             }
@@ -714,6 +880,7 @@
             updateUI();
             showToast('Connected to PC', 'ok', 1000);
             handleEmbyReadyPayload(message);
+            syncLiveBackground();
             if (state.emby && state.config.embyServerUrl &&
                 state.emby.getSnapshot().status === 'offline') {
                 state.emby.retry().then(function () { renderLibrary(); });
@@ -727,6 +894,7 @@
             state.statusRequested = false;
             stopStatusSpinner();
             updateUI();
+            syncLiveBackground();
             return;
         }
 
@@ -766,6 +934,7 @@
                 state.pendingAuthMode = '';
                 setFormBusy(false);
                 stopStatusSpinner();
+                syncLiveBackground();
                 openConnectionWizard({
                     step: state.config.embyServerUrl ? 3 : 1,
                     message: state.authError
@@ -836,6 +1005,7 @@
         if (message.target) state.target = normalizeTarget(message.target);
         if (message.playback) state.playback = normalizePlayback(message.playback);
         if (message.target || message.playback) updateUI();
+        if (message.playback) syncLiveBackground();
 
         var pending = state.pending.get(message.id);
         if (!pending) return;
@@ -1365,6 +1535,7 @@
 
     function openConnectionWizard(options) {
         options = options || {};
+        if (state.settingsSheetOpen) closeSettingsSheet();
         if (state.touchpad.open) exitTouchpad();
         if (state.playerSheetOpen) closePlayerSheet();
         if (state.libraryOpen) {
@@ -2277,14 +2448,17 @@
 
     function refreshOverlayBridge() {
         setOverlayBridge(state.sheetOpen === true || state.touchpad.open === true ||
-            state.libraryOpen === true || state.playerSheetOpen === true);
+            state.libraryOpen === true || state.playerSheetOpen === true ||
+            state.settingsSheetOpen === true);
     }
 
     function openLibraryView() {
         if (state.sheetOpen) closeSheet();
+        if (state.settingsSheetOpen) closeSettingsSheet();
         state.libraryOpen = true;
         renderLibrary();
         refreshOverlayBridge();
+        syncLiveBackground();
         if (state.library) {
             var snap = state.library.getState();
             if (!snap.session || snap.session.status === 'signed-out') {
@@ -2301,6 +2475,7 @@
         state.libraryOpen = false;
         renderLibrary();
         refreshOverlayBridge();
+        syncLiveBackground();
     }
 
     function playLibraryItem(item, queueItemIds) {
@@ -3031,8 +3206,36 @@
 
     function bindUi() {
         el.settingsBtn.addEventListener('click', function () {
-            openConnectionWizard({ step: 1 });
+            openSettingsSheet();
         });
+        if (el.closeSettingsBtn) el.closeSettingsBtn.addEventListener('click', closeSettingsSheet);
+        if (el.settingsBackdrop) {
+            el.settingsBackdrop.addEventListener('click', function (event) {
+                if (event.target === el.settingsBackdrop) closeSettingsSheet();
+            });
+        }
+        if (el.openConnectionSettingsBtn) {
+            el.openConnectionSettingsBtn.addEventListener('click', function () {
+                closeSettingsSheet();
+                openConnectionWizard({ step: state.config.embyServerUrl ? 3 : 1 });
+            });
+        }
+        if (el.liveVideoEnabledToggle) {
+            el.liveVideoEnabledToggle.addEventListener('change', function () {
+                if (!state.liveBg) return;
+                if (typeof state.liveBg.setEnabled === 'function') state.liveBg.setEnabled(el.liveVideoEnabledToggle.checked === true);
+                renderAppearanceSettings();
+            });
+        }
+        if (el.glassOpacitySlider) {
+            var onOpacityInput = function () {
+                if (!state.liveBg) return;
+                var opacity = state.liveBg.setOpacity(el.glassOpacitySlider.value);
+                if (el.glassOpacityValue) el.glassOpacityValue.textContent = Math.round(opacity * 100) + '%';
+            };
+            el.glassOpacitySlider.addEventListener('input', onOpacityInput);
+            el.glassOpacitySlider.addEventListener('change', onOpacityInput);
+        }
         el.statusPill.addEventListener('click', function () {
             if (state.authFailed) {
                 openConnectionWizard({
@@ -3095,7 +3298,8 @@
 
         document.addEventListener('keydown', function (event) {
             if (event.key !== 'Escape') return;
-            if (state.playerSheetOpen) closePlayerSheet();
+            if (state.settingsSheetOpen) closeSettingsSheet();
+            else if (state.playerSheetOpen) closePlayerSheet();
             else if (state.sheetOpen) closeSheet();
         });
 
@@ -3108,10 +3312,12 @@
         });
 
         document.addEventListener('visibilitychange', function () {
+            state.appVisible = document.visibilityState !== 'hidden';
             if (document.visibilityState === 'hidden' && state.touchpad.open) {
                 releaseTouchpadDrag(true);
                 resetTouchpadState();
             }
+            syncLiveBackground();
             if (document.visibilityState === 'visible' && !state.manualDisconnect && !state.authFailed &&
                 state.config.host && !isConnected() && state.wsState !== 'connecting') {
                 state.reconnectAttempt = 0;
@@ -3121,6 +3327,9 @@
         });
 
         window.addEventListener('beforeunload', function () {
+            if (state.liveBg) {
+                try { state.liveBg.destroy(); } catch (e) { /* ignore */ }
+            }
             if (state.touchpad.open) {
                 releaseTouchpadDrag(true);
             }
@@ -3129,10 +3338,19 @@
             }
         });
 
+        // Android lifecycle bridge (MainActivity onPause/onResume): stop
+        // background preview requests while the app is not in the foreground.
+        window.__onRemoteLifecycle = function (foreground) {
+            state.appForeground = foreground !== false;
+            if (state.appForeground) state.appVisible = true;
+            syncLiveBackground();
+        };
+
         // Called by MainActivity when Android's back button is pressed while an
         // overlay (touchpad, sheets, or the library browser) is open.
         window.__remoteCloseOverlay = function () {
             if (state.touchpad.open) exitTouchpad();
+            else if (state.settingsSheetOpen) closeSettingsSheet();
             else if (state.playerSheetOpen) closePlayerSheet();
             else if (state.sheetOpen) closeSheet();
             else if (state.libraryOpen) handleLibraryBack();
@@ -3314,6 +3532,17 @@
         el.connServerUrl = document.getElementById('connServerUrl');
         el.connStep3PrevBtn = document.getElementById('connStep3PrevBtn');
         el.appShell = document.querySelector('.app-shell');
+        el.liveBackground = document.getElementById('liveBackground');
+        el.liveBgFrameA = document.getElementById('liveBgFrameA');
+        el.liveBgFrameB = document.getElementById('liveBgFrameB');
+        el.settingsBackdrop = document.getElementById('settingsBackdrop');
+        el.settingsSheet = document.getElementById('settingsSheet');
+        el.closeSettingsBtn = document.getElementById('closeSettingsBtn');
+        el.openConnectionSettingsBtn = document.getElementById('openConnectionSettingsBtn');
+        el.liveVideoEnabledToggle = document.getElementById('liveVideoEnabledToggle');
+        el.glassOpacitySlider = document.getElementById('glassOpacitySlider');
+        el.glassOpacityValue = document.getElementById('glassOpacityValue');
+        el.liveBgStatus = document.getElementById('liveBgStatus');
         el.playerSettingsBtn = document.getElementById('playerSettingsBtn');
         el.openLibraryBtn = document.getElementById('openLibraryBtn');
         el.libraryView = document.getElementById('libraryView');
@@ -3357,6 +3586,7 @@
         cacheElements();
         bindButtons();
         bindUi();
+        initializeLiveBackground();
         initializeLibrary();
         updateUI();
         updateTouchpadStatus();

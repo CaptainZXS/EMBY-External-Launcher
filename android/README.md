@@ -29,6 +29,44 @@ Debug and Release APKs use the root `Assets/Icon.png` artwork. `mipmap-*`
 are generated from that source file (unmodified); adaptive XML uses
 `@mipmap/ic_launcher_foreground` with a white background.
 
+## Live video background and glass appearance
+
+- The Android remote can show the video currently playing on the Windows PC
+  as a full-screen background behind translucent glass controls (remote
+  buttons, navigation, volume/media panels, touchpad/input surfaces and
+  actions). A dark scrim and text shadows keep labels/icons readable at every
+  supported opacity.
+- **Settings → Appearance → Background Appearance** provides a **Live video
+  background** enable/disable toggle and a **Glass opacity** slider (25%–95%).
+  Changes apply immediately via the `--glass-opacity` CSS variable and persist
+  in localStorage (`mediaRemote.background.enabled`,
+  `mediaRemote.glass.opacity`) across restarts. The legacy connection wizard
+  remains available from the Appearance sheet's Connection section and the
+  status pill.
+- The Windows receiver exposes authenticated low-resolution preview endpoints:
+  `GET /api/live/info` (capability metadata included as `playback.livePreview`
+  in status/ready/command payloads) and `GET /api/live/frame` (480px-wide JPEG
+  snapshot at 2 fps with `X-Preview-Item-Id`, `X-Preview-Position-Ticks`,
+  `X-Preview-Frame-Id`, `X-Preview-Width/Height`, `X-Preview-Source` headers and
+  CORS expose headers). Internal LibVLC playback snapshots the actual desktop
+  video renderer; external player playback uses a muted hidden LibVLC preview
+  renderer synchronized to the external player's reported media, position,
+  play/pause and seek state. Preview never reports Emby progress or creates a
+  second playback session, and releases external preview resources after 4
+  seconds without requests.
+- The Android app polls frames only while foregrounded (including the native
+  `MainActivity.onPause/onResume` lifecycle bridge), connected/authenticated,
+  feature enabled, outside the Library view, and video playback is active. It
+  follows play, pause (holds the paused frame and stops polling), seek, resume,
+  media changes (clears old frame, ignores late frames for previous media),
+  stop, and connection loss; network failures back off exponentially, clear
+  the stale frame after repeated failures and recover automatically. Unsupported
+  preview responses (audio-only, stopped, unavailable, unauthorized) are
+  handled gracefully.
+- **Library artwork, posters and thumbnails are unaffected:** opening the
+  library clears and stops the live background, and library tiles/artwork are
+  explicitly excluded from glass/transparency changes.
+
 ## Select from Library
 
 - The remote interface exposes **Select from Library** (kept separate from the
@@ -57,8 +95,10 @@ are generated from that source file (unmodified); adaptive XML uses
   show PotPlayer as recommended with the official https://potplayer.tv/ link,
   detection, manual path and enable toggle.
 - Logic tests (run from the repo root):
-  - `node tests/RemoteLibraryTests/remote_library.test.js` (15 checks)
+  - `node tests/RemoteLibraryTests/remote_library.test.js` (20 checks)
   - `node tests/RemoteLibraryTests/connection_wizard.test.js` (5 behavioural checks of the real WebView scripts)
+  - `node tests/RemoteLibraryTests/live_background.test.js` (9 checks for sync, pause/resume/seek/media changes, failures, opacity persistence)
+  - `node tests/RemoteLibraryTests/live_background_ui.test.js` (3 UI-level checks of the real WebView scripts)
 - APK outputs: `android/app/build/outputs/apk/debug/app-debug.apk` and
   `android/app/build/outputs/apk/release/app-release-unsigned.apk` (release is
   unsigned as configured); copies in `artifacts/apk/`.

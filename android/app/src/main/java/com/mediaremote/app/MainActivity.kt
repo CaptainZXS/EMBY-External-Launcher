@@ -755,11 +755,22 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        notifyRemoteLifecycle(true)
     }
 
     override fun onPause() {
+        notifyRemoteLifecycle(false)
         webView.onPause()
         super.onPause()
+    }
+
+    private fun notifyRemoteLifecycle(foreground: Boolean) {
+        try {
+            webView.evaluateJavascript(
+                "window.__onRemoteLifecycle && window.__onRemoteLifecycle($foreground);",
+                null
+            )
+        } catch (_: Exception) { }
     }
 
     @Deprecated("Deprecated in Android API 33; still used for API 24-32 and app back handling")

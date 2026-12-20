@@ -124,6 +124,18 @@ only for the built-in player and is hidden/closed when playback is handed off to
 an external player. The in-app player and PiP interface follow the
 Glassomorphism visual direction documented in `glassomorphism.md`.
 
+The Android Media Remote app can display the video currently playing on the PC
+as a full-screen live background behind translucent glass remote controls,
+navigation, volume/media panels and the touchpad. **Settings → Appearance →
+Background Appearance** lets you enable/disable the live video background and
+adjust glass opacity (25%–95%) immediately; both settings persist across
+restarts. The Windows receiver serves an authenticated 480px-wide, 2 fps JPEG
+preview (`/api/live/info`, `/api/live/frame`) captured from the real desktop
+playback timeline, synchronized for play/pause/seek/resume/media changes/stop
+without creating a second Emby playback session. Library artwork, posters and
+thumbnails remain completely unaffected (the background stops while the library
+is open).
+
 Playback is split into `MediaSourceResolver` (verified Emby URLs and track
 metadata), `PlaybackSessionManager` (start/progress/stop reporting) and
 `IPlaybackEngine`/`PlaybackEngineRouter` (one active in-app engine). See

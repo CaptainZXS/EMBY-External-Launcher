@@ -8,6 +8,9 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using EmbyLauncher.App.Services.Remote;
 using EmbyLauncher.App.Services;
 using EmbyLauncher.App.Services.Internal;
 using EmbyLauncher.Core.Models;
@@ -1819,6 +1822,7 @@ try
     var remoteSessionPath = Path.Combine(remoteDir, "remote_sessions.json");
     var remoteSessions = new RemoteSessionStore(remoteSessionPath, remoteLogger);
     var remotePlayback = new TestRemotePlaybackController();
+    var remotePreview = new TestRemoteLivePreview();
     var remoteLibrary = new TestRemoteLibraryController();
     var remoteInjector = new FakeRemoteInputInjector();
     var remoteBindingStore = new RemoteKeyBindingStore(remoteSettings.Current.Remote.KeyBindings);
@@ -1832,7 +1836,8 @@ try
         DiscoveryEnabled = true,
         SessionStorePath = remoteSessionPath
     }, new RemoteAuthService(remoteConnection, remoteSettings, remoteLogger),
-        remotePlayback, remoteSessions, remoteLogger, remoteCommandExecutor, remoteBindingStore, remoteLibrary);
+        remotePlayback, remoteSessions, remoteLogger, remoteCommandExecutor, remoteBindingStore, remoteLibrary,
+        remotePreview);
 
     var remoteStarted = remoteServer.StartAsync().GetAwaiter().GetResult();
     Check("Remote server starts in-process and exposes a LAN port",
@@ -1915,6 +1920,149 @@ try
         remoteStatus.Status == 200 && remoteStatus.Body.Contains("play.toggle") &&
         remoteStatus.Body.Contains("\"playback\"") &&
         pinStatus.Status == 200 && pinStatus.Body.Contains("\"ok\":true"));
+
+    var previewPngSource = BitmapSource.Create(640, 360, 96, 96, PixelFormats.Bgr32, null,
+        new byte[640 * 360 * 4], 640 * 4);
+    var previewPngEncoder = new PngBitmapEncoder();
+    previewPngEncoder.Frames.Add(BitmapFrame.Create(previewPngSource));
+    byte[] previewPng;
+    using (var previewPngStream = new MemoryStream())
+    {
+        previewPngEncoder.Save(previewPngStream);
+        previewPng = previewPngStream.ToArray();
+    }
+    byte[] previewJpeg = Array.Empty<byte>();
+    Exception? previewEncodeError = null;
+    var previewWidth = 0;
+    var previewHeight = 0;
+    var previewEncodeThread = new Thread(() =>
+    {
+        try
+        {
+            previewJpeg = LiveVideoPreviewService.EncodeJpeg(previewPng, 480, out previewWidth, out previewHeight);
+        }
+        catch (Exception ex) { previewEncodeError = ex; }
+    });
+    previewEncodeThread.SetApartmentState(ApartmentState.MTA);
+    previewEncodeThread.Start();
+    previewEncodeThread.Join();
+    Check("Live preview snapshot encoder resizes PNG to a low-resolution JPEG on a background thread",
+        previewEncodeError is null && previewWidth == 480 && previewHeight == 270 &&
+        previewJpeg.Length > 4 && previewJpeg[0] == 0xFF && previewJpeg[1] == 0xD8 && previewJpeg[2] == 0xFF,
+        previewEncodeError?.Message ?? $"{previewWidth}x{previewHeight} bytes={previewJpeg.Length}");
+
+    var livePreviewSyncReload = RemoteLivePreviewSync.Decide(new RemoteLivePreviewSyncInput
+    {
+        SourceChanged = true, TargetPlaying = true, PreviewPlaying = true,
+        PreviewPositionMs = 5000, TargetPositionMs = 5000
+    });
+    var livePreviewSyncPause = RemoteLivePreviewSync.Decide(new RemoteLivePreviewSyncInput
+    {
+        TargetPaused = true, PreviewPlaying = true, PreviewPositionMs = 5000, TargetPositionMs = 5000
+    });
+    var livePreviewSyncPausedSeek = RemoteLivePreviewSync.Decide(new RemoteLivePreviewSyncInput
+    {
+        TargetPaused = true, PreviewPlaying = true, PreviewPositionMs = 5000, TargetPositionMs = 45000
+    });
+    var livePreviewSyncResume = RemoteLivePreviewSync.Decide(new RemoteLivePreviewSyncInput
+    {
+        TargetPlaying = true, PreviewPaused = true, PreviewPositionMs = 5000, TargetPositionMs = 5000
+    });
+    var livePreviewSyncDrift = RemoteLivePreviewSync.Decide(new RemoteLivePreviewSyncInput
+    {
+        TargetPlaying = true, PreviewPlaying = true, PreviewPositionMs = 5000, TargetPositionMs = 12000
+    });
+    var livePreviewSyncAligned = RemoteLivePreviewSync.Decide(new RemoteLivePreviewSyncInput
+    {
+        TargetPlaying = true, PreviewPlaying = true, PreviewPositionMs = 5000, TargetPositionMs = 5400
+    });
+    Check("Live preview sync policy reloads media changes and mirrors pause, seek, resume without drift",
+        livePreviewSyncReload.SequenceEqual(new[] { RemotePreviewAction.Reload }) &&
+        livePreviewSyncPause.SequenceEqual(new[] { RemotePreviewAction.Pause }) &&
+        livePreviewSyncPausedSeek.SequenceEqual(new[] { RemotePreviewAction.Pause, RemotePreviewAction.Seek }) &&
+        livePreviewSyncResume.SequenceEqual(new[] { RemotePreviewAction.Play }) &&
+        livePreviewSyncDrift.SequenceEqual(new[] { RemotePreviewAction.Seek }) &&
+        livePreviewSyncAligned.Count == 0, "sync policy mismatch");
+
+    var liveInfoNoAuth = RemoteHttp(remoteServer.Port, "GET", "/api/live/info");
+    var liveInfo = RemoteHttp(remoteServer.Port, "GET", "/api/live/info", null, bearerHeaders);
+    Check("Remote live preview info requires auth and advertises the low-resolution snapshot capability",
+        liveInfoNoAuth.Status == 401 && liveInfo.Status == 200 &&
+        liveInfo.Body.Contains("\"supported\":true") && liveInfo.Body.Contains("\"available\":true") &&
+        liveInfo.Body.Contains("\"mode\":\"snapshot\"") && liveInfo.Body.Contains("\"fps\":2") &&
+        liveInfo.Body.Contains("\"maxWidth\":480") && liveInfo.Body.Contains("/api/live/frame") &&
+        liveInfo.Body.Contains("remote-item-1") && remoteStatus.Body.Contains("\"livePreview\""),
+        liveInfoNoAuth.Status + " | " + liveInfo.Body);
+
+    var liveFrameNoAuth = RemoteHttp(remoteServer.Port, "GET", "/api/live/frame");
+    var liveFrame = RemoteHttp(remoteServer.Port, "GET", "/api/live/frame", null,
+        new Dictionary<string, string>(bearerHeaders) { ["Origin"] = "http://appassets.local" });
+    string previewItemHeader = string.Empty, previewSourceHeader = string.Empty, previewFrameId = string.Empty,
+        previewExposed = string.Empty, previewContentType = string.Empty;
+    var previewPositionHeader = -1L;
+    try
+    {
+        previewContentType = liveFrame.Headers["Content-Type"];
+        previewItemHeader = liveFrame.Headers["X-Preview-Item-Id"];
+        previewSourceHeader = liveFrame.Headers["X-Preview-Source"];
+        previewFrameId = liveFrame.Headers["X-Preview-Frame-Id"];
+        previewExposed = liveFrame.Headers["Access-Control-Expose-Headers"];
+        previewPositionHeader = long.Parse(liveFrame.Headers["X-Preview-Position-Ticks"]);
+    }
+    catch { /* checked below */ }
+    Check("Remote live preview frame requires auth and streams a tagged low-res frame with CORS headers",
+        liveFrameNoAuth.Status == 401 && liveFrame.Status == 200 &&
+        previewContentType.StartsWith("image/jpeg", StringComparison.OrdinalIgnoreCase) &&
+        liveFrame.Body.Length >= 4 &&
+        previewItemHeader == "remote-item-1" &&
+        previewPositionHeader == TimeSpan.FromSeconds(20).Ticks &&
+        previewSourceHeader == "internal" && previewFrameId != "0" &&
+        previewExposed.Contains("X-Preview-Item-Id") &&
+        liveFrame.Headers.TryGetValue("Access-Control-Allow-Origin", out var previewCors) &&
+        previewCors == "http://appassets.local" &&
+        remotePreview.CaptureCalls >= 1 && remotePreview.LastState is { IsPlaying: true, HasMedia: true },
+        $"{liveFrameNoAuth.Status} | {liveFrame.Status} | {previewContentType} | {previewItemHeader} | {previewPositionHeader}");
+
+    remotePlayback.SetPaused(true);
+    var pausedCaptureBefore = remotePreview.CaptureCalls;
+    var pausedFrame = RemoteHttp(remoteServer.Port, "GET", "/api/live/frame", null, bearerHeaders);
+    Check("Remote live preview reflects desktop pause state and position",
+        pausedFrame.Status == 200 && remotePreview.CaptureCalls == pausedCaptureBefore + 1 &&
+        remotePreview.LastState is { IsPaused: true, IsPlaying: false },
+        $"status={pausedFrame.Status}, calls={remotePreview.CaptureCalls}");
+
+    remotePlayback.SetItem("remote-item-2", TimeSpan.FromSeconds(75).Ticks, paused: false);
+    var changedFrame = RemoteHttp(remoteServer.Port, "GET", "/api/live/frame", null, bearerHeaders);
+    Check("Remote live preview updates automatically on media changes",
+        changedFrame.Status == 200 && changedFrame.Headers["X-Preview-Item-Id"] == "remote-item-2" &&
+        changedFrame.Headers["X-Preview-Position-Ticks"] == TimeSpan.FromSeconds(75).Ticks.ToString() &&
+        remotePreview.LastState is { ItemId: "remote-item-2", IsPlaying: true },
+        changedFrame.Headers.GetValueOrDefault("X-Preview-Item-Id", ""));
+
+    remotePlayback.SetAudio(true);
+    var audioCaptureBefore = remotePreview.CaptureCalls;
+    var audioFrame = RemoteHttp(remoteServer.Port, "GET", "/api/live/frame", null, bearerHeaders);
+    remotePlayback.SetNoMedia();
+    var noMediaFrame = RemoteHttp(remoteServer.Port, "GET", "/api/live/frame", null, bearerHeaders);
+    Check("Remote live preview rejects audio-only and stopped playback cleanly",
+        audioFrame.Status == 409 && audioFrame.Body.Contains("AUDIO_ONLY") &&
+        noMediaFrame.Status == 409 && noMediaFrame.Body.Contains("NO_PLAYBACK") &&
+        remotePreview.CaptureCalls == audioCaptureBefore,
+        audioFrame.Body + " | " + noMediaFrame.Body);
+
+    remotePlayback.SetItem("remote-item-3", TimeSpan.FromSeconds(10).Ticks, paused: false);
+    remotePreview.FailNextCode = "PREVIEW_UNAVAILABLE";
+    remotePreview.FailNextMessage = "The preview renderer could not open the source.";
+    var failedFrame = RemoteHttp(remoteServer.Port, "GET", "/api/live/frame", null, bearerHeaders);
+    remotePreview.FailNextCode = null;
+    var recoveredFrame = RemoteHttp(remoteServer.Port, "GET", "/api/live/frame", null, bearerHeaders);
+    Check("Remote live preview reports unsupported/unavailable renderer failures and recovers",
+        failedFrame.Status == 503 && failedFrame.Body.Contains("PREVIEW_UNAVAILABLE") &&
+        recoveredFrame.Status == 200 && recoveredFrame.Headers["X-Preview-Item-Id"] == "remote-item-3",
+        failedFrame.Status + " | " + recoveredFrame.Status);
+
+    // Restore the original stub state for the remaining protocol checks.
+    remotePlayback.SetItem("remote-item-1", TimeSpan.FromSeconds(20).Ticks, paused: false);
 
     var httpCommand = RemoteHttp(remoteServer.Port, "POST", "/api/command",
         "{\"command\":\"play.toggle\"}", bearerHeaders);
@@ -2016,7 +2164,8 @@ try
     var wsStatus = WsReceiveMatching(remoteWs, "status");
     Check("Remote WebSocket supports ping and playback status",
         wsPong.Contains("\"type\":\"pong\"") && wsStatus.Contains("\"type\":\"status\"") &&
-        wsStatus.Contains("\"playback\""), wsPong + " | " + wsStatus);
+        wsStatus.Contains("\"playback\"") && wsStatus.Contains("\"livePreview\"") &&
+        wsStatus.Contains("/api/live/frame"), wsPong + " | " + wsStatus);
 
     WsSendJson(remoteWs, "{\"type\":\"playerSettings\",\"id\":\"ps1\"}");
     var wsPlayer = WsReceiveMatching(remoteWs, "playerSettings", "ps1");
@@ -3164,6 +3313,60 @@ internal sealed class TestRemotePlaybackController : EmbyLauncher.Core.Remote.IR
     public string? LastCommand { get; private set; }
     public List<string> Commands { get; } = new();
 
+    public void SetPaused(bool paused)
+    {
+        lock (_sync)
+        {
+            _state.HasMedia = true;
+            _state.IsPaused = paused;
+            _state.IsPlaying = !paused;
+            _state.IsAudio = false;
+            _state.State = paused ? "paused" : "playing";
+        }
+    }
+
+    public void SetAudio(bool audio)
+    {
+        lock (_sync)
+        {
+            _state.HasMedia = true;
+            _state.IsAudio = audio;
+            _state.MediaType = audio ? "Audio" : "Video";
+            _state.IsPaused = false;
+            _state.IsPlaying = true;
+            _state.State = "playing";
+        }
+    }
+
+    public void SetItem(string itemId, long positionTicks, bool paused)
+    {
+        lock (_sync)
+        {
+            _state.HasMedia = true;
+            _state.IsAudio = false;
+            _state.MediaType = "Video";
+            _state.ItemId = itemId;
+            _state.Title = "Item " + itemId;
+            _state.PositionTicks = positionTicks;
+            _state.IsPaused = paused;
+            _state.IsPlaying = !paused;
+            _state.State = paused ? "paused" : "playing";
+        }
+    }
+
+    public void SetNoMedia()
+    {
+        lock (_sync)
+        {
+            _state.HasMedia = false;
+            _state.IsPlaying = false;
+            _state.IsPaused = false;
+            _state.IsAudio = false;
+            _state.State = "idle";
+            _state.PositionTicks = 0;
+        }
+    }
+
     public Task<EmbyLauncher.Core.Remote.RemotePlaybackState> GetStateAsync(CancellationToken ct = default)
     {
         lock (_sync) return Task.FromResult(Clone());
@@ -3236,6 +3439,70 @@ internal sealed class TestRemotePlaybackController : EmbyLauncher.Core.Remote.IR
         ChapterTitle = _state.ChapterTitle,
         State = _state.State
     };
+}
+
+/// <summary>Test stub implementing the live preview contract with controllable failures.</summary>
+internal sealed class TestRemoteLivePreview : EmbyLauncher.Core.Remote.IRemoteLivePreview
+{
+    public int CaptureCalls { get; private set; }
+    public EmbyLauncher.Core.Remote.RemotePlaybackState? LastState { get; private set; }
+    public string? FailNextCode { get; set; }
+    public string? FailNextMessage { get; set; }
+
+    public EmbyLauncher.Core.Remote.RemoteLivePreviewCapability GetCapability(
+        EmbyLauncher.Core.Remote.RemotePlaybackState state)
+    {
+        if (!state.HasMedia) return new()
+        {
+            Supported = true, Available = false, Code = "NO_PLAYBACK",
+            Message = "Nothing is playing on the PC.", Mode = "snapshot",
+            FramesPerSecond = 2, MaxWidth = 480, ItemId = state.ItemId,
+            PositionTicks = state.PositionTicks
+        };
+        if (state.IsAudio) return new()
+        {
+            Supported = true, Available = false, Code = "AUDIO_ONLY",
+            Message = "Live video background is only available for video playback.", Mode = "snapshot",
+            FramesPerSecond = 2, MaxWidth = 480, ItemId = state.ItemId,
+            PositionTicks = state.PositionTicks
+        };
+        return new()
+        {
+            Supported = true, Available = true, Mode = "snapshot",
+            FramesPerSecond = 2, MaxWidth = 480, ItemId = state.ItemId,
+            PositionTicks = state.PositionTicks
+        };
+    }
+
+    public Task<EmbyLauncher.Core.Remote.RemoteLivePreviewFrame> CaptureFrameAsync(
+        EmbyLauncher.Core.Remote.RemotePlaybackState state, CancellationToken ct = default)
+    {
+        CaptureCalls++;
+        LastState = new EmbyLauncher.Core.Remote.RemotePlaybackState
+        {
+            HasMedia = state.HasMedia, IsPlaying = state.IsPlaying, IsPaused = state.IsPaused,
+            IsAudio = state.IsAudio, ItemId = state.ItemId, PositionTicks = state.PositionTicks,
+            MediaType = state.MediaType, State = state.State
+        };
+        if (!string.IsNullOrEmpty(FailNextCode))
+        {
+            var code = FailNextCode;
+            var message = FailNextMessage ?? "Preview failed.";
+            FailNextCode = null;
+            return Task.FromResult(EmbyLauncher.Core.Remote.RemoteLivePreviewFrame.Fail(code, message));
+        }
+        return Task.FromResult(new EmbyLauncher.Core.Remote.RemoteLivePreviewFrame
+        {
+            Ok = true,
+            Data = new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 },
+            ContentType = "image/jpeg",
+            Width = 480,
+            Height = 270,
+            PositionTicks = state.PositionTicks,
+            ItemId = state.ItemId,
+            Source = "internal"
+        });
+    }
 }
 
 /// <summary>Reachable HTTP server that is deliberately not an Emby Server.</summary>

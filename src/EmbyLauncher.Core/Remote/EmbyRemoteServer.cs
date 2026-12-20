@@ -33,8 +33,10 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     private readonly RemoteSessionStore _sessions;
     private readonly AppLogger _logger;
     private readonly IRemoteLibraryController? _library;
+    private readonly IRemoteLivePreview? _preview;
 
     private readonly ConcurrentDictionary<string, WsClient> _wsClients = new();
+    private long _previewFrameId;
     private readonly ConcurrentDictionary<string, TcpClient> _openTcp = new();
     private readonly ConcurrentDictionary<string, List<DateTime>> _authFailures = new();
     private readonly ConcurrentDictionary<string, RateBucket> _httpRates = new();
@@ -74,7 +76,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     public EmbyRemoteServer(RemoteServerOptions options, RemoteAuthService auth,
         IRemotePlaybackController playback, RemoteSessionStore sessions, AppLogger logger,
         IRemoteCommandExecutor? commandExecutor = null, RemoteKeyBindingStore? bindings = null,
-        IRemoteLibraryController? library = null)
+        IRemoteLibraryController? library = null, IRemoteLivePreview? preview = null)
     {
         _options = options;
         _auth = auth;
@@ -84,6 +86,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         _sessions = sessions;
         _logger = logger;
         _library = library;
+        _preview = preview;
         _bindings.Changed += OnBindingsChanged;
         Port = Math.Clamp(options.Port, 0, 65535);
     }
@@ -368,6 +371,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                     launcher = "Emby External Launcher",
                     dryRun = false,
                     targetDetected = state.HasMedia,
+                    livePreviewSupported = _preview is not null,
                     authModes = new[] { "emby", "token", "pin" }
                 }, cors, ct).ConfigureAwait(false);
                 return;
@@ -527,6 +531,129 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                 }
                 var statusCode = result.Ok ? 200 : HttpStatusForCode(result.Code);
                 await WriteJsonAsyncObject(stream, statusCode, payload, cors, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/live/info", StringComparison.OrdinalIgnoreCase))
+            {
+                if (request.Method != "GET")
+                {
+                    await WriteJsonAsync(stream, 400, new { ok = false, code = "BAD_REQUEST", message = "Use GET for live preview information." }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (!TryAuthenticateHttp(request, out _, out _))
+                {
+                    await WriteJsonAsync(stream, 401, new
+                    {
+                        ok = false,
+                        code = "AUTH_REQUIRED",
+                        message = "A remote session token or valid pairing PIN is required."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                var liveState = await SafeStateAsync(ct).ConfigureAwait(false);
+                await WriteJsonAsync(stream, 200, new
+                {
+                    ok = true,
+                    preview = BuildLivePreview(liveState)
+                }, cors, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/live/frame", StringComparison.OrdinalIgnoreCase))
+            {
+                if (request.Method != "GET")
+                {
+                    await WriteJsonAsync(stream, 400, new { ok = false, code = "BAD_REQUEST", message = "Use GET for live preview frames." }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (!TryAuthenticateHttp(request, out _, out _))
+                {
+                    await WriteJsonAsync(stream, 401, new
+                    {
+                        ok = false,
+                        code = "AUTH_REQUIRED",
+                        message = "A remote session token or valid pairing PIN is required."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (!TryConsumeHttpRate(remote))
+                {
+                    await WriteJsonAsync(stream, 429, new
+                    {
+                        ok = false,
+                        code = "RATE_LIMITED",
+                        message = "Too many requests. Slow down and try again."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (_preview is null)
+                {
+                    await WriteJsonAsync(stream, 422, new
+                    {
+                        ok = false,
+                        code = "UNSUPPORTED",
+                        message = "Live video background is not available in this launcher build."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var liveState = await SafeStateAsync(ct).ConfigureAwait(false);
+                var capability = _preview.GetCapability(liveState);
+                if (!liveState.HasMedia)
+                {
+                    await WriteJsonAsync(stream, 409, new
+                    {
+                        ok = false,
+                        code = "NO_PLAYBACK",
+                        message = "Nothing is playing on the PC."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (liveState.IsAudio)
+                {
+                    await WriteJsonAsync(stream, 409, new
+                    {
+                        ok = false,
+                        code = "AUDIO_ONLY",
+                        message = "Live video background is only available for video playback."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+                if (!capability.Supported || !capability.Available)
+                {
+                    await WriteJsonAsync(stream, HttpStatusForCode(capability.Code ?? "PREVIEW_UNAVAILABLE"), new
+                    {
+                        ok = false,
+                        code = capability.Code ?? "PREVIEW_UNAVAILABLE",
+                        message = capability.Message ?? "Live video preview is unavailable for the current playback."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var frame = await _preview.CaptureFrameAsync(liveState, ct).ConfigureAwait(false);
+                if (!frame.Ok || frame.Data.Length == 0)
+                {
+                    await WriteJsonAsync(stream, HttpStatusForCode(frame.Code ?? "PREVIEW_UNAVAILABLE"), new
+                    {
+                        ok = false,
+                        code = frame.Code ?? "PREVIEW_UNAVAILABLE",
+                        message = frame.Message ?? "The live video preview frame could not be captured."
+                    }, cors, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var frameHeaders = new Dictionary<string, string>(cors, StringComparer.OrdinalIgnoreCase)
+                {
+                    ["X-Preview-Frame-Id"] = Interlocked.Increment(ref _previewFrameId).ToString(),
+                    ["X-Preview-Item-Id"] = Uri.EscapeDataString(frame.ItemId ?? liveState.ItemId ?? string.Empty),
+                    ["X-Preview-Position-Ticks"] = (frame.PositionTicks > 0 ? frame.PositionTicks : liveState.PositionTicks).ToString(),
+                    ["X-Preview-Width"] = frame.Width.ToString(),
+                    ["X-Preview-Height"] = frame.Height.ToString(),
+                    ["X-Preview-Source"] = frame.Source
+                };
+                await WriteRawResponseAsync(stream, 200, frame.Data, frame.ContentType, frameHeaders, ct)
+                    .ConfigureAwait(false);
                 return;
             }
 
@@ -1314,7 +1441,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         return result.Count > 0 ? result : null;
     }
 
-    private static Dictionary<string, object?> BuildPlayItemPayload(RemoteCommandResult result,
+    private Dictionary<string, object?> BuildPlayItemPayload(RemoteCommandResult result,
         RemotePlaybackState state, string itemId)
     {
         var payload = new Dictionary<string, object?>
@@ -1460,7 +1587,49 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         focused = true
     };
 
-    private static object BuildPlayback(RemotePlaybackState state) => new
+    private static object BuildLivePreviewPayload(RemoteLivePreviewCapability capability, RemotePlaybackState state) => new
+    {
+        supported = capability.Supported,
+        available = capability.Available,
+        code = capability.Code,
+        message = capability.Message,
+        mode = capability.Mode,
+        fps = capability.FramesPerSecond,
+        maxWidth = capability.MaxWidth,
+        frameUrl = capability.Supported ? "/api/live/frame" : null,
+        itemId = capability.ItemId ?? state.ItemId,
+        positionTicks = capability.PositionTicks > 0 ? capability.PositionTicks : state.PositionTicks
+    };
+
+    private object BuildLivePreview(RemotePlaybackState state)
+    {
+        if (_preview is null)
+        {
+            return BuildLivePreviewPayload(
+                RemoteLivePreviewCapability.Unsupported("Live video background is not available in this launcher build."),
+                state);
+        }
+        try
+        {
+            return BuildLivePreviewPayload(_preview.GetCapability(state), state);
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("Remote", $"Live preview capability unavailable: {ex.Message}");
+            return BuildLivePreviewPayload(new RemoteLivePreviewCapability
+            {
+                Supported = false,
+                Available = false,
+                Code = "PREVIEW_UNAVAILABLE",
+                Message = "Live video preview is unavailable for the current playback.",
+                Mode = "none",
+                FramesPerSecond = 0,
+                MaxWidth = 0
+            }, state);
+        }
+    }
+
+    private object BuildPlayback(RemotePlaybackState state) => new
     {
         hasMedia = state.HasMedia,
         isPlaying = state.IsPlaying,
@@ -1480,10 +1649,11 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         audioStreamIndex = state.AudioStreamIndex,
         subtitleStreamIndex = state.SubtitleStreamIndex,
         chapterTitle = state.ChapterTitle,
-        playbackState = state.State
+        playbackState = state.State,
+        livePreview = BuildLivePreview(state)
     };
 
-    private static string BuildStatusPayload(RemotePlaybackState state) =>
+    private string BuildStatusPayload(RemotePlaybackState state) =>
         JsonSerializer.Serialize(new { target = BuildTarget(state), playback = BuildPlayback(state) });
 
     // ------------------------------------------------------------- auth guards
@@ -1737,6 +1907,8 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         }
         headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
         headers["Access-Control-Allow-Headers"] = "Content-Type, X-Pairing-Pin, Authorization";
+        headers["Access-Control-Expose-Headers"] =
+            "X-Preview-Frame-Id, X-Preview-Item-Id, X-Preview-Position-Ticks, X-Preview-Width, X-Preview-Height, X-Preview-Source";
         headers["Access-Control-Max-Age"] = "600";
         headers["Access-Control-Allow-Private-Network"] = "true";
         return headers;
@@ -1750,8 +1922,9 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         "FORBIDDEN" or "FORBIDDEN_USER" => 403,
         "ITEM_NOT_FOUND" => 404,
         "NO_PLAYBACK" or "NOT_SEEKABLE" or "NO_CHAPTERS" or "NO_ADJACENT_MEDIA" or "NO_SELECTION" or "NO_BINDING"
-            or "PLAYER_NOT_INSTALLED" or "PLAYER_PATH_INVALID" or "PLAYER_ERROR" or "PLAYBACK_FAILED" => 409,
-        "UNSUPPORTED" => 422,
+            or "PLAYER_NOT_INSTALLED" or "PLAYER_PATH_INVALID" or "PLAYER_ERROR" or "PLAYBACK_FAILED" or "AUDIO_ONLY" => 409,
+        "UNSUPPORTED" or "PREVIEW_UNSUPPORTED" => 422,
+        "PREVIEW_UNAVAILABLE" => 503,
         _ => 500
     };
 

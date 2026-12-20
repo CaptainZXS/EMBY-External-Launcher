@@ -135,6 +135,56 @@
         <path d="M17 4.5l3 4.5-3 3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
 
+<div id="liveBackground" class="live-background" aria-hidden="true" hidden>
+    <img id="liveBgFrameA" class="live-bg-frame" alt="" decoding="async">
+    <img id="liveBgFrameB" class="live-bg-frame" alt="" decoding="async">
+    <div class="live-bg-scrim"></div>
+</div>
+
+<div id="settingsBackdrop" class="sheet-backdrop settings-backdrop" hidden>
+    <section id="settingsSheet" class="sheet settings-sheet" role="dialog" aria-modal="true" aria-labelledby="settingsSheetTitle">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <header class="sheet-head">
+            <div>
+                <span class="eyebrow">Settings</span>
+                <h2 id="settingsSheetTitle">Appearance</h2>
+            </div>
+            <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="Close settings">
+                <svg class="icon"><use href="#i-close"></use></svg>
+            </button>
+        </header>
+        <section class="settings-section" aria-labelledby="backgroundAppearanceTitle">
+            <div class="settings-section-head">
+                <h3 id="backgroundAppearanceTitle">Background Appearance</h3>
+                <p>Show live video from your PC behind translucent glass controls. Library artwork and posters stay unchanged.</p>
+            </div>
+            <label class="settings-toggle-row" for="liveVideoEnabledToggle">
+                <span class="settings-toggle-copy">
+                    <strong>Live video background</strong>
+                    <span>Synchronized low-resolution preview of desktop playback</span>
+                </span>
+                <input id="liveVideoEnabledToggle" class="player-toggle-input" type="checkbox" checked>
+            </label>
+            <label class="settings-slider-row" for="glassOpacitySlider">
+                <span class="settings-slider-head">
+                    <strong>Glass opacity</strong>
+                    <span id="glassOpacityValue">55%</span>
+                </span>
+                <input id="glassOpacitySlider" class="settings-slider" type="range"
+                       min="25" max="95" step="1" value="55" aria-label="Glass control opacity">
+                <span class="settings-slider-hint">Adjusts remote controls, touchpad, navigation and panels immediately. Lower values are more transparent; labels stay readable.</span>
+            </label>
+            <div id="liveBgStatus" class="settings-status" data-state="idle" role="status">Live video background is off.</div>
+        </section>
+        <section class="settings-section">
+            <div class="settings-section-head">
+                <h3>Connection</h3>
+            </div>
+            <button id="openConnectionSettingsBtn" class="btn btn-secondary settings-connection-btn" type="button">Connection &amp; Emby account</button>
+        </section>
+    </section>
+</div>
+
 <div class="app-shell">
     <header class="topbar">
         <div class="brand">
@@ -519,6 +569,7 @@
 </noscript>
 
 <script src="library.js" defer></script>
+<script src="live-background.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>

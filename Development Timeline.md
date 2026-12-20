@@ -15,20 +15,23 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
   editor with Windows SendInput key/mouse injection, full-screen Android touchpad mode,
   external video player playback with next/previous swapping, Android "Select from Library"
   with secure Emby session/artwork proxy, PotPlayer default recommended external player, and
-  built-in WPF player Picture-in-Picture with Always/Never/While Playing pin modes plus
+  built-in WPF player Picture-in-Picture with Always/Never/While Playing pin modes,
+  synchronized Android live video background with adjustable glass UI opacity, and
   Glassomorphism theme foundation implemented (2026-12-21); remaining items below.
 - Last development update: 2026-12-21 (Android library browsing + secure session bridge +
   artwork proxy, PotPlayer integration/remote player settings/library playback endpoints,
-  WPF PiP floating player with pin modes, Glassomorphism player/PiP UI and glassomorphism.md;
-  docs/tests updated).
+  WPF PiP floating player with pin modes, synchronized live video background receiver preview
+  endpoints + Android live background/glass appearance settings, Shuffle and connection wizard,
+  Glassomorphism player/PiP UI and glassomorphism.md; docs/tests updated).
 - Latest successful Debug build: `dotnet build EmbyExternalLauncher.slnx -c Debug` â€” 0 warnings,
   0 errors (2026-12-21); `dotnet publish src\EmbyLauncher.App\EmbyLauncher.App.csproj -c Debug`
   produced `artifacts\debug\EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` inspected and
   points to that Debug executable (not launched for this task per instruction).
-- Latest test status: default `281 passed, 0 failed` (2026-12-21; includes PotPlayer/remote
-  player settings/library play/PiP layout/selected-server auth checks) + Android Node suites
-  `20 passed, 0 failed` (`remote_library.test.js`, includes Shuffle tests) and `5 passed, 0 failed`
-  (`connection_wizard.test.js`); Android `gradle assembleDebug assembleRelease` both succeeded,
+- Latest test status: default `289 passed, 0 failed` (2026-12-21; includes PotPlayer/remote
+  player settings/library play/PiP layout/selected-server auth/live-preview sync/server/encoder checks) + Android Node suites
+  `20 passed, 0 failed` (`remote_library.test.js`, includes Shuffle tests), `5 passed, 0 failed`
+  (`connection_wizard.test.js`), `9 passed, 0 failed` (`live_background.test.js`) and
+  `3 passed, 0 failed` (`live_background_ui.test.js`); Android `gradle assembleDebug assembleRelease` both succeeded,
   icons verified in both APKs. Earlier recorded live suites:
   `EMBY_TEST_SAVED_PROFILE=1` `193 passed, 0 failed`; with `EMBY_TEST_INTERNAL_PLAYBACK=1`
   `181 passed, 0 failed`. Live UI checks from earlier tasks were performed against local
@@ -484,6 +487,13 @@ playback and live UI controls); listed unverified items remain.
 - Legacy pairing PIN/manual connection remains for backward compatibility.
 
 **Final Status:** IMPLEMENTED / VERIFIED (code-level automated tests, XAML/WPF smoke, Windows Debug publish, Android Debug APK build); native live input/device gestures unverified by design/instruction.
+
+### Development Entry - 2026-12-21 - Synchronized Live Video Background + Glass UI
+
+- Added Windows receiver low-resolution preview endpoints (`GET /api/live/info`, `GET /api/live/frame`) backed by `IRemoteLivePreview` / `LiveVideoPreviewService`: actual internal LibVLC player snapshots and a muted synchronized external-player preview renderer driven by `RemoteLivePreviewSync` (reload on media change, pause/resume, seek on drift, idle release, no duplicate Emby playback session). Frames are 480px JPEG at 2 fps with item/position/frame headers, auth, rate limiting and CORS expose headers.
+- Added Android `live-background.js` controller: foreground/connected/enabled/video-only gating, bearer/PIN authenticated frame fetch, double-buffered background layer, play/pause/resume/seek/media-change synchronization, stale-frame rejection, stop/connection-loss clearing, exponential backoff failure handling and recovery. `MainActivity` lifecycle bridge suspends polling on `onPause`; library view and hidden state stop streaming.
+- Added glass UI styling for remote controls, panels, navigation, touchpad/input surfaces and actions with adjustable `--glass-opacity`; added **Settings → Background Appearance** enable/disable toggle and opacity slider (25%–95%) persisted in localStorage and applied immediately. Library artwork/posters/thumbnails explicitly stay unaffected.
+- **Verification:** .NET tests `289 passed, 0 failed`; Node `live_background.test.js` `9 passed, 0 failed`, `live_background_ui.test.js` `3 passed, 0 failed`, `remote_library.test.js` `20 passed, 0 failed`, `connection_wizard.test.js` `5 passed, 0 failed`; Windows Debug/Release builds + publishes 0 warnings/0 errors and icons verified; Android Debug/Release APKs built and icons/assets verified ALL MATCH.
 
 ### Development Entry - 2026-12-21 - Media Remote Library Shuffle
 
