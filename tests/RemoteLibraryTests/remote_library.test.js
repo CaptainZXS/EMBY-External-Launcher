@@ -108,6 +108,117 @@ queue('Artwork candidates use real Emby tags and proxy URLs hide the token', () 
     assert.deepStrictEqual(lib.getArtworkCandidates(lib.normalizeItem({ Id: 'x', Name: 'No Art', Type: 'Folder', IsFolder: true })), []);
 });
 
+queue('Artwork fallbacks cover episodes, seasons, series, music and parent item IDs', () => {
+    // Query requests the real Emby image fallback fields.
+    const query = decodeURIComponent(lib.buildItemsPath({
+        userId: 'u1', parentId: 'lib-tv',
+        container: { type: 'CollectionFolder', collectionType: 'tvshows' },
+        isLibraryRoot: true, startIndex: 0, limit: 60
+    }));
+    for (const field of ['SeriesId', 'SeasonId', 'SeriesPrimaryImageTag', 'AlbumId',
+        'AlbumPrimaryImageTag', 'PrimaryImageItemId', 'PrimaryImageTag',
+        'ParentThumbItemId', 'ParentThumbImageTag', 'ParentBackdropItemId',
+        'ParentBackdropImageTags']) {
+        assert.ok(query.includes(field), 'missing artwork field ' + field);
+    }
+
+    // Episode without its own Primary uses its own Thumb, inherited primary,
+    // parent thumb, own/parent backdrops, then the series poster.
+    const episode = lib.normalizeItem({
+        Id: 'ep-1', Name: 'Episode 1', Type: 'Episode', MediaType: 'Video',
+        SeriesId: 'series-1', SeasonId: 'season-1',
+        ImageTags: { Thumb: 'thumb-own' },
+        PrimaryImageItemId: 'series-1', PrimaryImageTag: 'series-inherited',
+        ParentThumbItemId: 'season-1', ParentThumbImageTag: 'season-thumb',
+        SeriesPrimaryImageTag: 'series-primary',
+        ParentBackdropItemId: 'series-1', ParentBackdropImageTags: ['series-backdrop'],
+        BackdropImageTags: ['ep-backdrop']
+    });
+    let candidates = lib.getArtworkCandidates(episode);
+    assert.deepStrictEqual(candidates.map(c => c.type + ':' + c.itemId + ':' + c.tag), [
+        'Thumb:ep-1:thumb-own',
+        'Primary:series-1:series-inherited',
+        'Thumb:season-1:season-thumb',
+        'Backdrop:ep-1:ep-backdrop',
+        'Backdrop:series-1:series-backdrop'
+    ]);
+    // SeriesPrimaryImageTag still supplies the poster when no inherited
+    // PrimaryImageTag is present.
+    const seriesPosterOnly = lib.normalizeItem({
+        Id: 'ep-3', Name: 'Episode 3', Type: 'Episode', MediaType: 'Video',
+        SeriesId: 'series-3', SeriesPrimaryImageTag: 'series-3-poster'
+    });
+    assert.deepStrictEqual(lib.getArtworkCandidates(seriesPosterOnly).map(c => c.type + ':' + c.itemId + ':' + c.tag), [
+        'Primary:series-3:series-3-poster'
+    ]);
+    // Parent/fallback candidates must address the parent item id in the proxy URL.
+    const parentUrl = lib.buildImageProxyUrl('ep-1', candidates[4], 640);
+    assert.ok(parentUrl.includes('itemId=series-1'), parentUrl);
+    assert.ok(parentUrl.includes('type=Backdrop'));
+    assert.ok(parentUrl.includes('tag=series-backdrop'));
+    const ownFallbackUrl = lib.buildImageProxyUrl('ep-1', candidates[0], 320);
+    assert.ok(ownFallbackUrl.includes('itemId=ep-1'));
+
+    // Episode with only parent backdrop and series primary still has artwork.
+    const sparseEpisode = lib.normalizeItem({
+        Id: 'ep-2', Name: 'Episode 2', Type: 'Episode', MediaType: 'Video',
+        SeriesId: 'series-2', SeriesPrimaryImageTag: 'series-2-poster',
+        ParentBackdropItemId: 'series-2', ParentBackdropImageTags: ['series-2-backdrop']
+    });
+    candidates = lib.getArtworkCandidates(sparseEpisode);
+    assert.deepStrictEqual(candidates.map(c => c.type + ':' + c.itemId + ':' + c.tag), [
+        'Backdrop:series-2:series-2-backdrop',
+        'Primary:series-2:series-2-poster'
+    ]);
+
+    // Season without its own image falls back to the series primary/backdrop.
+    const season = lib.normalizeItem({
+        Id: 'season-1', Name: 'Season 1', Type: 'Season', IsFolder: true,
+        SeriesId: 'series-1', SeriesPrimaryImageTag: 'series-primary',
+        ParentBackdropItemId: 'series-1', ParentBackdropImageTags: ['series-backdrop']
+    });
+    candidates = lib.getArtworkCandidates(season);
+    assert.deepStrictEqual(candidates.map(c => c.type + ':' + c.itemId), [
+        'Backdrop:series-1', 'Primary:series-1'
+    ]);
+
+    // Music track without its own image uses the album cover.
+    const track = lib.normalizeItem({
+        Id: 'track-1', Name: 'Track 1', Type: 'Audio', MediaType: 'Audio',
+        AlbumId: 'album-1', AlbumPrimaryImageTag: 'album-cover', Album: 'Album'
+    });
+    candidates = lib.getArtworkCandidates(track);
+    assert.deepStrictEqual(candidates.map(c => c.type + ':' + c.itemId + ':' + c.tag), [
+        'Primary:album-1:album-cover'
+    ]);
+    const trackUrl = lib.buildImageProxyUrl('track-1', candidates[0], 320);
+    assert.ok(trackUrl.includes('itemId=album-1') && trackUrl.includes('tag=album-cover'));
+
+    // Album itself prefers its own primary tag.
+    const album = lib.normalizeItem({
+        Id: 'album-1', Name: 'Album', Type: 'MusicAlbum', IsFolder: true,
+        ImageTags: { Primary: 'album-own' }, AlbumPrimaryImageTag: 'album-cover'
+    });
+    assert.deepStrictEqual(lib.getArtworkCandidates(album).map(c => c.itemId + ':' + c.tag),
+        ['album-1:album-own']);
+
+    // Legacy/singular parent backdrop field remains supported.
+    const legacy = lib.normalizeItem({
+        Id: 'movie-2', Name: 'Movie', Type: 'Movie', MediaType: 'Video',
+        ParentBackdropItemId: 'parent-2', ParentBackdropImageTag: 'legacy-tag'
+    });
+    const legacyCandidates = lib.getArtworkCandidates(legacy);
+    assert.strictEqual(legacyCandidates.length, 1);
+    assert.strictEqual(legacyCandidates[0].itemId, 'parent-2');
+    assert.strictEqual(legacyCandidates[0].type, 'Backdrop');
+    assert.strictEqual(legacyCandidates[0].tag, 'legacy-tag');
+
+    // Genuinely unavailable artwork yields no candidates -> clean placeholder.
+    assert.deepStrictEqual(lib.getArtworkCandidates(lib.normalizeItem({
+        Id: 'empty-1', Name: 'No images', Type: 'Episode', MediaType: 'Video'
+    })), []);
+});
+
 queue('Artwork aspect ratios follow Emby metadata and media type', () => {
     assert.strictEqual(lib.getAspectRatio(item('ep', { Type: 'Episode', MediaType: 'Video', ImageTags: {} }), 'tvshows'), 16 / 9);
     approx(lib.getAspectRatio(item('mv', { ImageTags: {} }), 'movies'), 2 / 3, 0.001);

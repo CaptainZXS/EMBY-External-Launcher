@@ -407,7 +407,7 @@ function previousCompletedTask() {
         assert.ok(HTML.includes('id="connectionSheet"'));
         for (const token of [
             'initializeEmbyLibraryRefresh', 'renderEmbyRefreshUi', 'syncAppAfterEmbyScan',
-            'clearEmbyImageCache', 'libraryArtworkRevision', 'forceRefresh',
+            'clearEmbyImageCache', 'libraryArtworkRevision', 'invalidateArtworkCaches', 'forceRefresh',
             'state.libraryRefresh.start()',
             'refreshEmbyLibraryBtn', 'embyRefreshProgressBar', 'embyRefreshStages'
         ]) {

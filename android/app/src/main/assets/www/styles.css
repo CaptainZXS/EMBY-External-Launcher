@@ -2123,9 +2123,26 @@ body.touchpad-open {
 }
 
 .media-fallback-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
     color: rgba(255, 255, 255, 0.55);
-    font-size: clamp(20px, 7vw, 34px);
     line-height: 1;
+}
+
+.media-fallback-icon {
+    width: 24px;
+    height: 24px;
+    color: rgba(255, 255, 255, 0.65);
+}
+
+.media-art-img[src=""] {
+    display: none;
 }
 
 .media-badge,

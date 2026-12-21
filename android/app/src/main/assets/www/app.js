@@ -856,11 +856,15 @@
         }
     }
 
-    async function syncAppAfterEmbyScan() {
+    function invalidateArtworkCaches() {
         state.libraryArtworkRevision++;
         if (window.AndroidRemote && typeof window.AndroidRemote.clearEmbyImageCache === 'function') {
             try { window.AndroidRemote.clearEmbyImageCache(); } catch (e) { /* ignore */ }
         }
+    }
+
+    async function syncAppAfterEmbyScan() {
+        invalidateArtworkCaches();
         if (state.emby) {
             var session = state.emby.getSnapshot();
             if (!session || session.status !== 'active') {
@@ -2769,37 +2773,49 @@
 
         var art = createEl('div', 'media-art');
         art.style.aspectRatio = String(lib.getAspectRatio(item, containerKind));
+        var baseWidth = size === 'extra-large' ? 560 : (size === 'medium' ? 280 : 380);
         var candidates = lib.getArtworkCandidates(item);
+        function showArtworkPlaceholder() {
+            art.classList.add('is-fallback');
+            var placeholder = createEl('span', 'media-fallback-glyph');
+            var iconId = item.isAudio ? 'i-audio' : (item.isFolder ? 'i-library' : 'i-playpause');
+            placeholder.appendChild(svgUse(iconId, 'icon media-fallback-icon'));
+            art.appendChild(placeholder);
+        }
         if (candidates.length) {
             var img = document.createElement('img');
             img.className = 'media-art-img';
             img.setAttribute('loading', 'lazy');
             img.setAttribute('decoding', 'async');
             img.alt = '';
-            var maxWidth = size === 'extra-large' ? 560 : (size === 'medium' ? 280 : 380);
             var candidateIndex = 0;
             var applySource = function () {
-                var artworkUrl = lib.buildImageProxyUrl(item.id, candidates[candidateIndex], maxWidth);
+                var candidate = candidates[candidateIndex];
+                var width = candidate.type === 'Backdrop'
+                    ? Math.min(960, Math.round(baseWidth * 1.6))
+                    : baseWidth;
+                var artworkUrl = lib.buildImageProxyUrl(item.id, candidate, width);
                 if (state.libraryArtworkRevision > 0) {
                     artworkUrl += (artworkUrl.indexOf('?') >= 0 ? '&' : '?') + 'rev=' + state.libraryArtworkRevision;
                 }
+                img.classList.remove('is-loaded');
                 img.src = artworkUrl;
             };
+            img.addEventListener('load', function () {
+                if (img.naturalWidth > 0) img.classList.add('is-loaded');
+            });
             img.addEventListener('error', function () {
                 candidateIndex++;
                 if (candidateIndex < candidates.length) applySource();
                 else {
                     if (img.parentNode) img.parentNode.removeChild(img);
-                    art.classList.add('is-fallback');
-                    var glyph = createEl('span', 'media-fallback-glyph', item.isFolder ? '▸' : '▶');
-                    art.appendChild(glyph);
+                    showArtworkPlaceholder();
                 }
-            }, { once: false });
+            });
             applySource();
             art.appendChild(img);
         } else {
-            art.classList.add('is-fallback');
-            art.appendChild(createEl('span', 'media-fallback-glyph', item.isFolder ? '▸' : '▶'));
+            showArtworkPlaceholder();
         }
 
         if (item.isFolder) {
@@ -3812,6 +3828,7 @@
             el.libraryRefreshBtn.addEventListener('click', function () {
                 if (!state.library) return;
                 if (state.emby && state.emby.status() === 'active') {
+                    invalidateArtworkCaches();
                     state.library.forceRefresh();
                     showToast('Refreshing library…', 'info', 900);
                 } else if (state.emby) {

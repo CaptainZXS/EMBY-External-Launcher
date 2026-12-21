@@ -72,6 +72,13 @@ class MainActivity : Activity() {
         override fun sizeOf(key: String, value: CachedImage): Int = value.bytes.size
     }
 
+    private val imageFetchLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    private fun clearArtworkCache() {
+        embyImageCache.evictAll()
+        imageFetchLocks.clear()
+    }
+
     private data class CachedImage(val bytes: ByteArray, val mime: String)
 
     private inner class BackBridge {
@@ -247,13 +254,13 @@ class MainActivity : Activity() {
         fun clearEmbySession() {
             embySession = null
             try { embyStore.clear() } catch (_: Exception) { }
-            embyImageCache.evictAll()
+            clearArtworkCache()
         }
 
         /** Clear the native authenticated artwork LRU after a server library refresh. */
         @JavascriptInterface
         fun clearEmbyImageCache() {
-            embyImageCache.evictAll()
+            clearArtworkCache()
         }
 
         /** Non-secret session info only; the access token is never returned to JS. */
@@ -325,7 +332,7 @@ class MainActivity : Activity() {
         )
         embySession = session
         val saved = try { embyStore.save(session) } catch (_: Exception) { false }
-        embyImageCache.evictAll()
+        clearArtworkCache()
         return session.infoJson().put("saved", saved).toString()
     }
 
@@ -688,62 +695,186 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Authenticated Emby artwork proxy. JS <img> tags point at
+     * Authenticated Emby artwork proxy. JS [img] tags point at
      * http://appassets.local/emby-image?itemId=...&type=...&tag=...&maxWidth=...
-     * so the access token never appears in URLs or DOM.
+     * so the access token never appears in URLs or DOM. Supports primary
+     * artwork, episode thumbs, backdrops (with index) and parent/fallback item
+     * IDs, validates real image bytes, follows same-host redirects while
+     * preserving the token, retries transient network/5xx failures once and
+     * deduplicates concurrent requests for the same cache key.
      */
     private fun proxyEmbyImage(uri: Uri): WebResourceResponse {
         val session = embySession ?: return imageError(401)
         val itemId = uri.getQueryParameter("itemId")?.trim().orEmpty()
-        if (itemId.isEmpty() || itemId.length > 128 ||
-            !itemId.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+        if (itemId.isEmpty() || itemId.length > 128 || itemId.contains("..") ||
+            !itemId.all { it.code in 33..126 && it != '/' && it != '\\' && it != '?' && it != '#' && it != '%' }
         ) return imageError(404)
 
         val rawType = uri.getQueryParameter("type") ?: "Primary"
         val type = IMAGE_TYPES.firstOrNull { it.equals(rawType, ignoreCase = true) } ?: "Primary"
+        val index = (uri.getQueryParameter("index")?.toIntOrNull() ?: 0).coerceIn(0, 50)
         val tag = (uri.getQueryParameter("tag") ?: "")
-            .trim().take(128).filter { it.code in 32..126 }
+            .trim().take(200).filter { it.code in 32..126 }
         val maxWidth = (uri.getQueryParameter("maxWidth")?.toIntOrNull() ?: 320).coerceIn(64, 1600)
-        val cacheKey = "${session.serverUrl}|$itemId|$type|$tag|$maxWidth"
+        val cacheKey = "${session.serverUrl}|$itemId|$type|$index|$tag|$maxWidth"
         embyImageCache.get(cacheKey)?.let { cached -> return imageResponse(cached, 200) }
 
-        var connection: HttpURLConnection? = null
-        return try {
-            val builder = StringBuilder(session.serverUrl.trimEnd('/'))
-                .append("/Items/").append(Uri.encode(itemId))
-                .append("/Images/").append(type)
-                .append("?maxWidth=").append(maxWidth)
-                .append("&quality=90")
-            if (tag.isNotEmpty()) {
-                builder.append("&tag=").append(URLEncoder.encode(tag, "UTF-8"))
+        val lock = imageFetchLocks.computeIfAbsent(cacheKey) { Any() }
+        synchronized(lock) {
+            embyImageCache.get(cacheKey)?.let { cached -> return imageResponse(cached, 200) }
+            val outcome = downloadEmbyImage(session, itemId, type, index, tag, maxWidth)
+            if (!outcome.ok || outcome.image == null) {
+                return imageError(outcome.status)
             }
-            val url = URL(builder.toString())
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                instanceFollowRedirects = true
-                setRequestProperty("X-Emby-Token", session.accessToken)
-                setRequestProperty("Accept", "image/*")
-            }
-            val status = connection.responseCode
-            if (status !in 200..299) return imageError(status)
-            val bytes = connection.inputStream.use { readLimited(it, MAX_IMAGE_BYTES) } ?: return imageError(502)
-            if (bytes.isEmpty()) return imageError(404)
-            val mime = connection.contentType?.substringBefore(';')?.trim()
-                ?.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/jpeg"
-            val cached = CachedImage(bytes, mime)
-            embyImageCache.put(cacheKey, cached)
-            imageResponse(cached, 200)
-        } catch (_: Exception) {
-            imageError(502)
-        } finally {
-            try { connection?.disconnect() } catch (_: Exception) { }
+            embyImageCache.put(cacheKey, outcome.image)
+            return imageResponse(outcome.image, 200)
         }
+    }
+
+    private data class ImageFetchOutcome(val status: Int, val image: CachedImage? = null) {
+        val ok: Boolean get() = status == 200 && image != null
+    }
+
+    private fun buildEmbyImageUrl(
+        session: EmbySession,
+        itemId: String,
+        type: String,
+        index: Int,
+        tag: String,
+        maxWidth: Int
+    ): URL {
+        val base = session.serverUrl.trimEnd('/')
+        val encodedItem = URLEncoder.encode(itemId, "UTF-8").replace("+", "%20")
+        val path = if (type.equals("Backdrop", ignoreCase = true)) {
+            "$base/Items/$encodedItem/Images/${Uri.encode(type)}/$index"
+        } else if (index > 0) {
+            "$base/Items/$encodedItem/Images/${Uri.encode(type)}/$index"
+        } else {
+            "$base/Items/$encodedItem/Images/${Uri.encode(type)}"
+        }
+        val query = StringBuilder("?maxWidth=").append(maxWidth).append("&quality=90")
+        if (tag.isNotEmpty()) {
+            query.append("&tag=").append(URLEncoder.encode(tag, "UTF-8"))
+        }
+        return URL(path + query.toString())
+    }
+
+    private fun downloadEmbyImage(
+        session: EmbySession,
+        itemId: String,
+        type: String,
+        index: Int,
+        tag: String,
+        maxWidth: Int
+    ): ImageFetchOutcome {
+        var url = buildEmbyImageUrl(session, itemId, type, index, tag, maxWidth)
+        var lastStatus = 502
+        for (attempt in 0 until 2) {
+            var redirects = 0
+            while (redirects <= 3) {
+                var connection: HttpURLConnection? = null
+                try {
+                    connection = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 10_000
+                        readTimeout = 15_000
+                        instanceFollowRedirects = false
+                        useCaches = false
+                        defaultUseCaches = false
+                        setRequestProperty("X-Emby-Token", session.accessToken)
+                        setRequestProperty("Accept", "image/*,*/*;q=0.8")
+                        setRequestProperty("Accept-Encoding", "identity")
+                        setRequestProperty("Cache-Control", "no-cache")
+                        setRequestProperty("Connection", "close")
+                    }
+                    val status = connection.responseCode
+                    if (status in 300..399 && redirects < 3) {
+                        val location = connection.getHeaderField("Location")
+                        if (location.isNullOrBlank()) {
+                            lastStatus = 502
+                            break
+                        }
+                        val next = URL(url, location)
+                        // Preserve the auth token only for the same host; never
+                        // downgrade an HTTPS image URL to cleartext HTTP.
+                        if (!next.host.equals(url.host, ignoreCase = true) ||
+                            (url.protocol.equals("https", ignoreCase = true) &&
+                                !next.protocol.equals("https", ignoreCase = true))
+                        ) {
+                            return ImageFetchOutcome(502)
+                        }
+                        url = next
+                        redirects++
+                        try { connection.disconnect() } catch (_: Exception) { }
+                        connection = null
+                        continue
+                    }
+                    if (status !in 200..299) {
+                        lastStatus = if (status in 400..599) status else 502
+                        if (status >= 500 || status == 429) break
+                        return ImageFetchOutcome(lastStatus)
+                    }
+                    val bytes = connection.inputStream.use { readLimited(it, MAX_IMAGE_BYTES) }
+                    if (bytes == null || bytes.isEmpty()) {
+                        lastStatus = 502
+                        break
+                    }
+                    val mime = sniffImageMime(bytes)
+                    if (mime == null) {
+                        // A 200 HTML/JSON/error page must never be cached as artwork.
+                        lastStatus = 502
+                        return ImageFetchOutcome(lastStatus)
+                    }
+                    return ImageFetchOutcome(200, CachedImage(bytes, mime))
+                } catch (_: SocketTimeoutException) {
+                    lastStatus = 504
+                    break
+                } catch (_: javax.net.ssl.SSLException) {
+                    lastStatus = 502
+                    return ImageFetchOutcome(lastStatus)
+                } catch (_: Exception) {
+                    lastStatus = 502
+                    break
+                } finally {
+                    try { connection?.disconnect() } catch (_: Exception) { }
+                }
+            }
+            if (attempt == 0 && (lastStatus >= 500 || lastStatus == 429)) {
+                try { Thread.sleep(120) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                continue
+            }
+            break
+        }
+        return ImageFetchOutcome(lastStatus)
+    }
+
+    private fun sniffImageMime(bytes: ByteArray): String? {
+        fun byteAt(i: Int): Int = bytes[i].toInt() and 0xFF
+        if (bytes.size >= 3 && byteAt(0) == 0xFF && byteAt(1) == 0xD8 && byteAt(2) == 0xFF) {
+            return "image/jpeg"
+        }
+        if (bytes.size >= 8 && byteAt(0) == 0x89 && byteAt(1) == 0x50 && byteAt(2) == 0x4E &&
+            byteAt(3) == 0x47 && byteAt(4) == 0x0D && byteAt(5) == 0x0A && byteAt(6) == 0x1A &&
+            byteAt(7) == 0x0A
+        ) return "image/png"
+        if (bytes.size >= 6 && byteAt(0) == 0x47 && byteAt(1) == 0x49 && byteAt(2) == 0x46 &&
+            byteAt(3) == 0x38 && (byteAt(4) == 0x37 || byteAt(4) == 0x39) && byteAt(5) == 0x61
+        ) return "image/gif"
+        if (bytes.size >= 12 && byteAt(0) == 0x52 && byteAt(1) == 0x49 && byteAt(2) == 0x46 &&
+            byteAt(3) == 0x46 && byteAt(8) == 0x57 && byteAt(9) == 0x45 && byteAt(10) == 0x42 &&
+            byteAt(11) == 0x50
+        ) return "image/webp"
+        if (bytes.size >= 2 && byteAt(0) == 0x42 && byteAt(1) == 0x4D) return "image/bmp"
+        return null
     }
 
     private fun imageResponse(image: CachedImage, status: Int): WebResourceResponse {
         val headers = if (status == 200) {
-            mapOf("Cache-Control" to "private, max-age=86400")
+            mapOf(
+                "Cache-Control" to "private, max-age=86400",
+                "Content-Length" to image.bytes.size.toString(),
+                "X-Content-Type-Options" to "nosniff"
+            )
         } else noStoreHeaders()
         return WebResourceResponse(
             image.mime, null, status, if (status == 200) "OK" else "Unavailable",

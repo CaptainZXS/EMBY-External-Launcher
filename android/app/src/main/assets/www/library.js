@@ -19,8 +19,13 @@
     var FIELDS = [
         'PrimaryImageAspectRatio', 'Overview', 'ProductionYear', 'RunTimeTicks',
         'MediaSources', 'Path', 'ParentIndexNumber', 'IndexNumber', 'SeriesName',
-        'Album', 'AlbumArtist', 'Artists', 'ChildCount', 'CollectionType',
-        'ImageTags', 'BackdropImageTags', 'ParentBackdropItemId', 'ParentBackdropImageTag'
+        'SeriesId', 'SeasonId', 'SeriesPrimaryImageTag',
+        'AlbumId', 'AlbumPrimaryImageTag', 'Album', 'AlbumArtist', 'Artists',
+        'ChildCount', 'CollectionType',
+        'ImageTags', 'BackdropImageTags',
+        'PrimaryImageItemId', 'PrimaryImageTag',
+        'ParentThumbItemId', 'ParentThumbImageTag',
+        'ParentBackdropItemId', 'ParentBackdropImageTags', 'ParentBackdropImageTag'
     ].join(',');
 
     var ARTWORK_SIZES = {
@@ -223,6 +228,13 @@
         }[typeLower] === true;
         var backdropTags = Array.isArray(raw.BackdropImageTags) ? raw.BackdropImageTags.slice() :
             (Array.isArray(raw.backdropImageTags) ? raw.backdropImageTags.slice() : []);
+        var parentBackdropTags = Array.isArray(raw.ParentBackdropImageTags)
+            ? raw.ParentBackdropImageTags.filter(function (t) { return typeof t === 'string' && t; })
+            : (Array.isArray(raw.parentBackdropImageTags) ? raw.parentBackdropImageTags.filter(function (t) {
+                return typeof t === 'string' && t;
+            }) : []);
+        var singleParentBackdropTag = String(raw.ParentBackdropImageTag || raw.parentBackdropImageTag || '');
+        if (!parentBackdropTags.length && singleParentBackdropTag) parentBackdropTags.push(singleParentBackdropTag);
         return {
             id: id,
             name: String(raw.Name || raw.name || 'Untitled'),
@@ -232,7 +244,15 @@
             collectionType: String(raw.CollectionType || raw.collectionType || '').toLowerCase(),
             isFolder: isFolder,
             seriesId: String(raw.SeriesId || raw.seriesId || ''),
+            seasonId: String(raw.SeasonId || raw.seasonId || ''),
             seriesName: String(raw.SeriesName || raw.seriesName || ''),
+            albumId: String(raw.AlbumId || raw.albumId || ''),
+            seriesPrimaryImageTag: String(raw.SeriesPrimaryImageTag || raw.seriesPrimaryImageTag || ''),
+            albumPrimaryImageTag: String(raw.AlbumPrimaryImageTag || raw.albumPrimaryImageTag || ''),
+            primaryImageItemId: String(raw.PrimaryImageItemId || raw.primaryImageItemId || ''),
+            primaryImageTag: String(raw.PrimaryImageTag || raw.primaryImageTag || ''),
+            parentThumbItemId: String(raw.ParentThumbItemId || raw.parentThumbItemId || ''),
+            parentThumbImageTag: String(raw.ParentThumbImageTag || raw.parentThumbImageTag || ''),
             parentIndexNumber: raw.ParentIndexNumber != null ? Number(raw.ParentIndexNumber) : null,
             indexNumber: raw.IndexNumber != null ? Number(raw.IndexNumber) : null,
             productionYear: Number(raw.ProductionYear || raw.productionYear) || 0,
@@ -242,7 +262,8 @@
             imageTags: normalizeImageTags(raw.ImageTags || raw.imageTags),
             backdropImageTags: backdropTags,
             parentBackdropItemId: String(raw.ParentBackdropItemId || raw.parentBackdropItemId || ''),
-            parentBackdropImageTag: String(raw.ParentBackdropImageTag || raw.parentBackdropImageTag || ''),
+            parentBackdropImageTags: parentBackdropTags,
+            parentBackdropImageTag: parentBackdropTags.length ? parentBackdropTags[0] : singleParentBackdropTag,
             primaryImageAspectRatio: Number(raw.PrimaryImageAspectRatio != null
                 ? raw.PrimaryImageAspectRatio : raw.primaryImageAspectRatio) || 0,
             playable: !isFolder && (isAudio || isVideoType || mediaType.length > 0),
@@ -286,33 +307,94 @@
     // Artwork URLs + aspect ratios (real Emby tags only)
     // ---------------------------------------------------------------------
 
+    /**
+     * Build the ordered artwork fallback chain using real Emby image tags only.
+     * Movies/TV use Primary -> Thumb -> inherited/Series Primary -> own Backdrop
+     * -> parent Backdrop; episodes prefer their own thumbnail/backdrop before a
+     * portrait series poster; music tracks fall back to their album primary
+     * cover. Items with no genuine artwork return [] (clean placeholder).
+     */
     function getArtworkCandidates(item) {
         if (!item) return [];
         var candidates = [];
         var id = item.id || '';
-        function push(itemId, type, tag) {
-            if (!itemId || !tag) return;
-            candidates.push({ itemId: itemId, type: type, tag: tag });
-        }
         var tags = item.imageTags || {};
-        push(id, 'Primary', tags.Primary);
-        push(id, 'Thumb', tags.Thumb);
-        if (Array.isArray(item.backdropImageTags) && item.backdropImageTags.length) {
-            push(id, 'Backdrop', item.backdropImageTags[0]);
+        var seen = {};
+        function push(itemId, type, tag, index) {
+            itemId = String(itemId || '');
+            type = String(type || 'Primary');
+            tag = tag == null ? '' : String(tag);
+            if (!itemId || !tag) return;
+            var imgIndex = Number(index);
+            if (!isFinite(imgIndex) || imgIndex < 0) imgIndex = 0;
+            var key = itemId + '|' + type + '|' + imgIndex;
+            if (seen[key]) return;
+            seen[key] = true;
+            var candidate = { itemId: itemId, type: type, tag: tag };
+            if (imgIndex > 0) candidate.index = Math.floor(imgIndex);
+            candidates.push(candidate);
         }
-        if (item.parentBackdropImageTag) {
-            push(item.parentBackdropItemId || id, 'Backdrop', item.parentBackdropImageTag);
+        var typeLower = String(item.typeLower || '').toLowerCase();
+        var isEpisode = typeLower === 'episode' || typeLower === 'video' || typeLower === 'musicvideo' || typeLower === 'trailer';
+        var isAudio = item.isAudio === true || typeLower === 'audio';
+        var parentBackdropTag = '';
+        if (Array.isArray(item.parentBackdropImageTags) && item.parentBackdropImageTags.length) {
+            parentBackdropTag = item.parentBackdropImageTags[0];
+        } else if (item.parentBackdropImageTag) {
+            parentBackdropTag = item.parentBackdropImageTag;
+        }
+        var parentBackdropItemId = item.parentBackdropItemId || item.seriesId || item.seasonId || '';
+        var parentThumbItemId = item.parentThumbItemId || item.seasonId || item.seriesId || '';
+        var primaryImageId = item.primaryImageItemId ||
+            (item.primaryImageTag ? (item.seriesId || item.seasonId || id) : id);
+
+        push(id, 'Primary', tags.Primary);
+        if (isEpisode) {
+            push(id, 'Thumb', tags.Thumb);
+            push(primaryImageId, 'Primary', item.primaryImageTag);
+            push(parentThumbItemId, 'Thumb', item.parentThumbImageTag);
+            if (Array.isArray(item.backdropImageTags) && item.backdropImageTags.length) {
+                push(id, 'Backdrop', item.backdropImageTags[0], 0);
+            }
+            if (parentBackdropTag) push(parentBackdropItemId, 'Backdrop', parentBackdropTag, 0);
+            push(item.seriesId, 'Primary', item.seriesPrimaryImageTag);
+        } else if (isAudio) {
+            push(primaryImageId, 'Primary', item.primaryImageTag);
+            push(item.seriesId, 'Primary', item.seriesPrimaryImageTag);
+            push(item.albumId, 'Primary', item.albumPrimaryImageTag);
+            push(id, 'Thumb', tags.Thumb);
+            push(parentThumbItemId, 'Thumb', item.parentThumbImageTag);
+            if (Array.isArray(item.backdropImageTags) && item.backdropImageTags.length) {
+                push(id, 'Backdrop', item.backdropImageTags[0], 0);
+            }
+            if (parentBackdropTag) push(parentBackdropItemId, 'Backdrop', parentBackdropTag, 0);
+        } else {
+            push(id, 'Thumb', tags.Thumb);
+            push(primaryImageId, 'Primary', item.primaryImageTag);
+            if (Array.isArray(item.backdropImageTags) && item.backdropImageTags.length) {
+                push(id, 'Backdrop', item.backdropImageTags[0], 0);
+            }
+            if (parentBackdropTag) push(parentBackdropItemId, 'Backdrop', parentBackdropTag, 0);
+            push(item.seriesId, 'Primary', item.seriesPrimaryImageTag);
+            push(item.albumId, 'Primary', item.albumPrimaryImageTag);
+            push(parentThumbItemId, 'Thumb', item.parentThumbImageTag);
         }
         return candidates;
     }
 
     function buildImageProxyUrl(itemId, candidate, maxWidth) {
         var width = Math.round(clamp(Number(maxWidth) || 320, 64, 1600));
+        // Candidate fallbacks may point at a parent item (series poster, album
+        // cover, parent backdrop); use that item id rather than the child id.
+        var targetItemId = (candidate && candidate.itemId) ? candidate.itemId : itemId;
         var parts = [
-            'itemId=' + encodeURIComponent(String(itemId || (candidate && candidate.itemId) || '')),
+            'itemId=' + encodeURIComponent(String(targetItemId || '')),
             'type=' + encodeURIComponent(String((candidate && candidate.type) || 'Primary')),
             'maxWidth=' + width
         ];
+        if (candidate && candidate.index !== undefined && Number(candidate.index) > 0) {
+            parts.push('index=' + Math.floor(Number(candidate.index)));
+        }
         if (candidate && candidate.tag) parts.push('tag=' + encodeURIComponent(String(candidate.tag)));
         return '/emby-image?' + parts.join('&');
     }

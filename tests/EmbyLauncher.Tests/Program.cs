@@ -362,6 +362,16 @@ if (serverReachable)
                             Check($"Live metadata loads for '{movie.Name}'",
                                 detail is not null && (detail.MediaSources?.Count > 0 || detail.RunTimeTicks is not null),
                                 $"{detail?.Genres?.Count ?? 0} genres, {detail?.MediaSources?.Count ?? 0} sources");
+                            var posterTag = movie.ImageTags is not null &&
+                                movie.ImageTags.TryGetValue("Primary", out var primaryTag) ? primaryTag : null;
+                            var posterBytes = !string.IsNullOrWhiteSpace(posterTag)
+                                ? live.GetImageBytesAsync(movie.Id, "Primary", posterTag, 320, null)
+                                    .GetAwaiter().GetResult()
+                                : null;
+                            Check("Live artwork retrieval returns real poster bytes",
+                                posterBytes is { Length: > 1000 } &&
+                                posterBytes[0] == 0xFF && posterBytes[1] == 0xD8,
+                                posterBytes is null ? "no image bytes" : $"{posterBytes.Length} bytes");
                         }
                     }
                 }
