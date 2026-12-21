@@ -2164,6 +2164,8 @@
 
     var embyRequestSeq = 0;
     var embyRequestWaiters = new Map();
+    var embyImageSeq = 0;
+    var embyImageWaiters = new Map();
 
     window.__onEmbyResponse = function (payload) {
         var data = payload;
@@ -2181,6 +2183,49 @@
             error: typeof data.error === 'string' ? data.error : ''
         });
     };
+
+    window.__onEmbyImageResult = function (payload) {
+        var data = payload;
+        if (typeof payload === 'string') {
+            try { data = JSON.parse(payload); } catch (e) { return; }
+        }
+        if (!data || !data.id) return;
+        var waiter = embyImageWaiters.get(data.id);
+        if (!waiter) return;
+        embyImageWaiters.delete(data.id);
+        window.clearTimeout(waiter.timer);
+        waiter.resolve({
+            ok: data.ok === true,
+            status: Number(data.status) || 0,
+            mime: typeof data.mime === 'string' ? data.mime : '',
+            dataUrl: typeof data.dataUrl === 'string' ? data.dataUrl : ''
+        });
+    };
+
+    function nativeEmbyImage(itemId, type, tag, index, maxWidth) {
+        return new Promise(function (resolve) {
+            if (!window.AndroidRemote || typeof window.AndroidRemote.getEmbyImage !== 'function') {
+                resolve({ ok: false, status: 0, mime: '', dataUrl: '' });
+                return;
+            }
+            var id = 'img' + (++embyImageSeq) + '_' + Date.now().toString(36);
+            var timer = window.setTimeout(function () {
+                if (!embyImageWaiters.has(id)) return;
+                embyImageWaiters.delete(id);
+                resolve({ ok: false, status: 0, mime: '', dataUrl: '' });
+            }, 20000);
+            embyImageWaiters.set(id, { resolve: resolve, timer: timer });
+            try {
+                window.AndroidRemote.getEmbyImage(
+                    String(itemId || ''), String(type || 'Primary'), String(tag || ''),
+                    Math.floor(Number(index) || 0), Math.round(Number(maxWidth) || 320), id);
+            } catch (e) {
+                window.clearTimeout(timer);
+                embyImageWaiters.delete(id);
+                resolve({ ok: false, status: 0, mime: '', dataUrl: '' });
+            }
+        });
+    }
 
     function embyNativeBridgeAvailable() {
         return !!(window.AndroidRemote &&
@@ -2785,34 +2830,71 @@
         if (candidates.length) {
             var img = document.createElement('img');
             img.className = 'media-art-img';
-            img.setAttribute('loading', 'lazy');
             img.setAttribute('decoding', 'async');
             img.alt = '';
+            var usingNativeArtwork = !!(window.AndroidRemote &&
+                typeof window.AndroidRemote.getEmbyImage === 'function');
             var candidateIndex = 0;
-            var applySource = function () {
+            var activeSeq = 0;
+            var proxyTriedForCandidate = false;
+            var finishWithPlaceholder = function () {
+                activeSeq++;
+                if (img.parentNode) img.parentNode.removeChild(img);
+                showArtworkPlaceholder();
+            };
+            var failCandidate = function (seq, allowProxy) {
+                if (seq !== activeSeq) return;
+                activeSeq++;
+                if (allowProxy && usingNativeArtwork && !proxyTriedForCandidate) {
+                    proxyTriedForCandidate = true;
+                    tryCandidate();
+                    return;
+                }
+                proxyTriedForCandidate = false;
+                candidateIndex++;
+                if (candidateIndex >= candidates.length) {
+                    finishWithPlaceholder();
+                } else {
+                    tryCandidate();
+                }
+            };
+            var tryCandidate = function () {
+                if (candidateIndex >= candidates.length) {
+                    finishWithPlaceholder();
+                    return;
+                }
                 var candidate = candidates[candidateIndex];
                 var width = candidate.type === 'Backdrop'
                     ? Math.min(960, Math.round(baseWidth * 1.6))
                     : baseWidth;
+                var seq = ++activeSeq;
+                img.classList.remove('is-loaded');
+                img.onerror = function () { failCandidate(seq, true); };
+                if (usingNativeArtwork && !proxyTriedForCandidate) {
+                    // Primary path: fetch through the native authenticated bridge
+                    // and display as a data URL. The token never enters JS/DOM.
+                    nativeEmbyImage(candidate.itemId || item.id, candidate.type,
+                        candidate.tag, candidate.index || 0, width).then(function (result) {
+                        if (seq !== activeSeq) return;
+                        if (result && result.ok && result.dataUrl) {
+                            img.src = result.dataUrl;
+                            return;
+                        }
+                        var transient = !result || result.status <= 0 || result.status >= 500;
+                        failCandidate(seq, transient);
+                    });
+                    return;
+                }
                 var artworkUrl = lib.buildImageProxyUrl(item.id, candidate, width);
                 if (state.libraryArtworkRevision > 0) {
                     artworkUrl += (artworkUrl.indexOf('?') >= 0 ? '&' : '?') + 'rev=' + state.libraryArtworkRevision;
                 }
-                img.classList.remove('is-loaded');
                 img.src = artworkUrl;
             };
             img.addEventListener('load', function () {
                 if (img.naturalWidth > 0) img.classList.add('is-loaded');
             });
-            img.addEventListener('error', function () {
-                candidateIndex++;
-                if (candidateIndex < candidates.length) applySource();
-                else {
-                    if (img.parentNode) img.parentNode.removeChild(img);
-                    showArtworkPlaceholder();
-                }
-            });
-            applySource();
+            tryCandidate();
             art.appendChild(img);
         } else {
             showArtworkPlaceholder();
@@ -2857,6 +2939,15 @@
         el.libraryGrid.setAttribute('data-columns', String(metrics.columns));
         el.libraryGrid.setAttribute('data-visible-rows', String(metrics.visibleRows));
         el.libraryGrid.setAttribute('data-tile-width', String(metrics.tileWidth));
+        // Older WebViews without CSS aspect-ratio support still need a real
+        // artwork box height so loaded posters are visible.
+        if (typeof window.CSS === 'undefined' || typeof window.CSS.supports !== 'function' ||
+            !window.CSS.supports('aspect-ratio', '1 / 1')) {
+            var arts = el.libraryGrid.querySelectorAll('.media-art');
+            for (var a = 0; a < arts.length; a++) {
+                arts[a].style.height = metrics.artworkHeight + 'px';
+            }
+        }
     }
 
     function scheduleLibraryLayout() {

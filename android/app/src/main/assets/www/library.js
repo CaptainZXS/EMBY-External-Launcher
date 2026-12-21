@@ -390,7 +390,8 @@
         var parts = [
             'itemId=' + encodeURIComponent(String(targetItemId || '')),
             'type=' + encodeURIComponent(String((candidate && candidate.type) || 'Primary')),
-            'maxWidth=' + width
+            'maxWidth=' + width,
+            'v=2'
         ];
         if (candidate && candidate.index !== undefined && Number(candidate.index) > 0) {
             parts.push('index=' + Math.floor(Number(candidate.index)));

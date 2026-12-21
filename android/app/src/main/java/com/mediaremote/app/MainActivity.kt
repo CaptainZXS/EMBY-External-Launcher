@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Base64
+import android.util.Log
 import android.util.LruCache
 import android.view.View
 import android.view.ViewGroup
@@ -35,6 +37,8 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Collections
+import java.util.concurrent.Executors
+import java.util.zip.GZIPInputStream
 
 /**
  * Single-activity Android WebView shell.
@@ -73,6 +77,7 @@ class MainActivity : Activity() {
     }
 
     private val imageFetchLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val imageExecutor = Executors.newFixedThreadPool(4)
 
     private fun clearArtworkCache() {
         embyImageCache.evictAll()
@@ -80,6 +85,35 @@ class MainActivity : Activity() {
     }
 
     private data class CachedImage(val bytes: ByteArray, val mime: String)
+
+    /** Session state is @Volatile; fall back to the secure store if it is not loaded yet. */
+    private fun currentEmbySession(): EmbySession? {
+        embySession?.let { return it }
+        return try {
+            val stored = embyStore.load()
+            if (stored != null) embySession = stored
+            stored
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sanitizeImageItemId(raw: String?): String {
+        val itemId = raw?.trim().orEmpty()
+        if (itemId.isEmpty() || itemId.length > 128 || itemId.contains("..")) return ""
+        if (!itemId.all { it.code in 33..126 && it != '/' && it != '\\' && it != '?' && it != '#' && it != '%' }) {
+            return ""
+        }
+        return itemId
+    }
+
+    private fun sanitizeImageType(raw: String?): String {
+        return IMAGE_TYPES.firstOrNull { it.equals(raw?.trim(), ignoreCase = true) } ?: "Primary"
+    }
+
+    private fun sanitizeImageTag(raw: String?): String {
+        return (raw ?: "").trim().take(200).filter { it.code in 32..126 }
+    }
 
     private inner class BackBridge {
         @JavascriptInterface
@@ -263,6 +297,63 @@ class MainActivity : Activity() {
             clearArtworkCache()
         }
 
+        /**
+         * Native artwork fallback for WebView environments where intercepted
+         * image responses are unavailable. Returns a real server image as a
+         * data: URL through window.__onEmbyImageResult; the access token never
+         * leaves the native side.
+         */
+        @JavascriptInterface
+        fun getEmbyImage(
+            itemId: String,
+            type: String,
+            tag: String,
+            index: Int,
+            maxWidth: Int,
+            callbackId: String
+        ) {
+            val id = callbackId.trim().take(80)
+            if (id.isEmpty()) return
+            val safeItemId = sanitizeImageItemId(itemId)
+            val safeType = sanitizeImageType(type)
+            val safeTag = sanitizeImageTag(tag)
+            val safeIndex = index.coerceIn(0, 50)
+            val safeWidth = maxWidth.coerceIn(64, 1600)
+            try {
+                imageExecutor.execute {
+                    val outcome = if (safeItemId.isEmpty()) {
+                        ImageFetchOutcome(404)
+                    } else {
+                        val session = currentEmbySession()
+                        if (session == null) ImageFetchOutcome(401)
+                        else fetchEmbyImage(session, safeItemId, safeType, safeIndex, safeTag, safeWidth)
+                    }
+                    val payload = JSONObject()
+                        .put("id", id)
+                        .put("ok", outcome.ok)
+                        .put("status", outcome.status)
+                    val image = outcome.image
+                    if (outcome.ok && image != null) {
+                        payload.put("mime", image.mime)
+                        payload.put(
+                            "dataUrl",
+                            "data:" + image.mime + ";base64," +
+                                Base64.encodeToString(image.bytes, Base64.NO_WRAP)
+                        )
+                    }
+                    val quoted = JSONObject.quote(payload.toString())
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            webView.evaluateJavascript(
+                                "window.__onEmbyImageResult && window.__onEmbyImageResult($quoted);",
+                                null
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+
         /** Non-secret session info only; the access token is never returned to JS. */
         @JavascriptInterface
         fun getEmbySessionInfo(): String = embySessionInfoJson()
@@ -342,7 +433,7 @@ class MainActivity : Activity() {
     }
 
     private fun performEmbyRequest(method: String, path: String, body: String): Triple<Int, String, String> {
-        val session = embySession ?: return Triple(401, "", "NO_SESSION")
+        val session = currentEmbySession() ?: return Triple(401, "", "NO_SESSION")
         val upper = method.uppercase()
         if (upper != "GET" && upper != "POST") return Triple(400, "", "BAD_METHOD")
         if (!path.startsWith("/") || path.startsWith("//") || path.contains("..") ||
@@ -704,35 +795,45 @@ class MainActivity : Activity() {
      * deduplicates concurrent requests for the same cache key.
      */
     private fun proxyEmbyImage(uri: Uri): WebResourceResponse {
-        val session = embySession ?: return imageError(401)
-        val itemId = uri.getQueryParameter("itemId")?.trim().orEmpty()
-        if (itemId.isEmpty() || itemId.length > 128 || itemId.contains("..") ||
-            !itemId.all { it.code in 33..126 && it != '/' && it != '\\' && it != '?' && it != '#' && it != '%' }
-        ) return imageError(404)
-
-        val rawType = uri.getQueryParameter("type") ?: "Primary"
-        val type = IMAGE_TYPES.firstOrNull { it.equals(rawType, ignoreCase = true) } ?: "Primary"
+        val itemId = sanitizeImageItemId(uri.getQueryParameter("itemId"))
+        if (itemId.isEmpty()) return imageError(404)
+        val type = sanitizeImageType(uri.getQueryParameter("type"))
         val index = (uri.getQueryParameter("index")?.toIntOrNull() ?: 0).coerceIn(0, 50)
-        val tag = (uri.getQueryParameter("tag") ?: "")
-            .trim().take(200).filter { it.code in 32..126 }
+        val tag = sanitizeImageTag(uri.getQueryParameter("tag"))
         val maxWidth = (uri.getQueryParameter("maxWidth")?.toIntOrNull() ?: 320).coerceIn(64, 1600)
-        val cacheKey = "${session.serverUrl}|$itemId|$type|$index|$tag|$maxWidth"
-        embyImageCache.get(cacheKey)?.let { cached -> return imageResponse(cached, 200) }
-
-        val lock = imageFetchLocks.computeIfAbsent(cacheKey) { Any() }
-        synchronized(lock) {
-            embyImageCache.get(cacheKey)?.let { cached -> return imageResponse(cached, 200) }
-            val outcome = downloadEmbyImage(session, itemId, type, index, tag, maxWidth)
-            if (!outcome.ok || outcome.image == null) {
-                return imageError(outcome.status)
-            }
-            embyImageCache.put(cacheKey, outcome.image)
-            return imageResponse(outcome.image, 200)
+        val session = currentEmbySession() ?: return imageError(401)
+        val outcome = fetchEmbyImage(session, itemId, type, index, tag, maxWidth)
+        if (!outcome.ok || outcome.image == null) {
+            Log.w(TAG, "Artwork proxy failed item=$itemId type=$type status=${outcome.status}")
+            return imageError(outcome.status)
         }
+        return imageResponse(outcome.image, 200)
     }
 
     private data class ImageFetchOutcome(val status: Int, val image: CachedImage? = null) {
         val ok: Boolean get() = status == 200 && image != null
+    }
+
+    /** Shared cache + in-flight dedupe used by both the WebView proxy and JS bridge. */
+    private fun fetchEmbyImage(
+        session: EmbySession,
+        itemId: String,
+        type: String,
+        index: Int,
+        tag: String,
+        maxWidth: Int
+    ): ImageFetchOutcome {
+        val cacheKey = "${session.serverUrl}|$itemId|$type|$index|$tag|$maxWidth"
+        embyImageCache.get(cacheKey)?.let { cached -> return ImageFetchOutcome(200, cached) }
+        val lock = imageFetchLocks.computeIfAbsent(cacheKey) { Any() }
+        synchronized(lock) {
+            embyImageCache.get(cacheKey)?.let { cached -> return ImageFetchOutcome(200, cached) }
+            val outcome = downloadEmbyImage(session, itemId, type, index, tag, maxWidth)
+            if (outcome.ok && outcome.image != null) {
+                embyImageCache.put(cacheKey, outcome.image)
+            }
+            return outcome
+        }
     }
 
     private fun buildEmbyImageUrl(
@@ -814,12 +915,19 @@ class MainActivity : Activity() {
                         if (status >= 500 || status == 429) break
                         return ImageFetchOutcome(lastStatus)
                     }
-                    val bytes = connection.inputStream.use { readLimited(it, MAX_IMAGE_BYTES) }
+                    val contentEncoding = connection.contentEncoding?.lowercase().orEmpty()
+                    val headerMime = connection.contentType?.substringBefore(';')?.trim()?.lowercase()
+                    val bytes = if (contentEncoding.contains("gzip")) {
+                        GZIPInputStream(connection.inputStream).use { readLimited(it, MAX_IMAGE_BYTES) }
+                    } else {
+                        connection.inputStream.use { readLimited(it, MAX_IMAGE_BYTES) }
+                    }
                     if (bytes == null || bytes.isEmpty()) {
                         lastStatus = 502
                         break
                     }
                     val mime = sniffImageMime(bytes)
+                        ?: headerMime?.takeIf { it.startsWith("image/") }
                     if (mime == null) {
                         // A 200 HTML/JSON/error page must never be cached as artwork.
                         lastStatus = 502
@@ -871,7 +979,9 @@ class MainActivity : Activity() {
     private fun imageResponse(image: CachedImage, status: Int): WebResourceResponse {
         val headers = if (status == 200) {
             mapOf(
-                "Cache-Control" to "private, max-age=86400",
+                "Cache-Control" to "no-cache, no-store, must-revalidate",
+                "Pragma" to "no-cache",
+                "Expires" to "0",
                 "Content-Length" to image.bytes.size.toString(),
                 "X-Content-Type-Options" to "nosniff"
             )
@@ -993,6 +1103,7 @@ class MainActivity : Activity() {
             try { job.cancel() } catch (_: Exception) { }
         }
         authJobs.clear()
+        try { imageExecutor.shutdownNow() } catch (_: Exception) { }
         webView.removeJavascriptInterface("AndroidRemote")
         webView.loadUrl("about:blank")
         webView.destroy()
@@ -1001,6 +1112,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val VIRTUAL_HOST = "appassets.local"
+        const val TAG = "EmbyArtwork"
         const val IMAGE_CACHE_BYTES = 24 * 1024 * 1024
         const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
         const val MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024

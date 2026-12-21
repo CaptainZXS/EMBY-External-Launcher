@@ -100,6 +100,7 @@ queue('Artwork candidates use real Emby tags and proxy URLs hide the token', () 
     assert.ok(url.includes('type=Primary'));
     assert.ok(url.includes('tag=primary-tag'));
     assert.ok(url.includes('maxWidth=380'));
+    assert.ok(url.includes('v=2'));
     assert.ok(!url.includes('api_key') && !url.includes('token') && !url.includes('http'), 'proxy URL must not expose token/server');
     const clamped = lib.buildImageProxyUrl('a b/c', { type: 'Thumb', tag: 't&x' }, 99999);
     assert.ok(clamped.includes('itemId=a%20b%2Fc'));
@@ -1017,6 +1018,9 @@ queue('Android WebView assets expose Select from Library, grid sizing, artwork p
         appJs.includes('function handleEmbyReadyPayload'));
     assert.ok(appJs.includes('embyRequest') && appJs.includes('getEmbySessionInfo') &&
         appJs.includes('saveEmbySession') && appJs.includes('openExternalUrl'));
+    assert.ok(appJs.includes('__onEmbyImageResult') && appJs.includes('nativeEmbyImage') &&
+        appJs.includes('getEmbyImage') && appJs.includes('usingNativeArtwork'),
+        'artwork must load through the native bridge with proxy fallback');
     assert.ok(!appJs.includes('accessToken') || !/localStorage\.setItem\([^)]*accessToken/.test(appJs), 'access token must not be written to localStorage');
     assert.ok(css.includes('.library-grid') && css.includes('.media-art') && css.includes('.size-btn') &&
         css.includes('.library-entry') && css.includes('.library-state') && css.includes('backdrop-filter'));
@@ -1024,6 +1028,10 @@ queue('Android WebView assets expose Select from Library, grid sizing, artwork p
         mainActivity.includes('fun embyRequest') && mainActivity.includes('fun clearEmbySession') &&
         mainActivity.includes('fun openExternalUrl') && mainActivity.includes('/emby-image') &&
         mainActivity.includes('X-Emby-Token') && mainActivity.includes('proxyEmbyImage'));
+    assert.ok(mainActivity.includes('fun getEmbyImage') && mainActivity.includes('__onEmbyImageResult') &&
+        mainActivity.includes('dataUrl') && mainActivity.includes('Base64.encodeToString') &&
+        mainActivity.includes('currentEmbySession') && mainActivity.includes('GZIPInputStream'),
+        'native artwork data-URL fallback and session recovery must exist');
     assert.ok(sessionStore.includes('AndroidKeyStore') && sessionStore.includes('AES/GCM/NoPadding') &&
         sessionStore.includes('SharedPreferences') && sessionStore.includes('KEY_BLOB'));
     assert.ok(!/println\(.*(token|accessToken|password)/i.test(mainActivity + sessionStore), 'no token/password logging');
