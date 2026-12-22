@@ -2479,36 +2479,7 @@ Check("Settings exposes Remote Controls key-binding editor with record/clear/res
     settingsEditorXaml.Contains("CancelRemoteBindingsCommand") &&
     settingsEditorXaml.Contains("RestoreDefaultRemoteBindingsCommand"));
 
-var androidHtml = Read("android", "app", "src", "main", "assets", "www", "index.html");
-var androidJs = Read("android", "app", "src", "main", "assets", "www", "app.js");
-var androidCss = Read("android", "app", "src", "main", "assets", "www", "styles.css");
-var androidActivity = Read("android", "app", "src", "main", "java", "com", "mediaremote", "app", "MainActivity.kt");
-Check("Android remote has a dedicated Mouse entry and full-screen touchpad overlay",
-    androidHtml.Contains("id=\"mouseModeBtn\"") &&
-    androidHtml.Contains("id=\"touchpadOverlay\"") &&
-    androidHtml.Contains("id=\"touchpadSurface\"") &&
-    androidHtml.Contains("id=\"touchpadExitBtn\"") &&
-    androidHtml.Contains("id=\"touchpadRightClickBtn\"") &&
-    androidHtml.Contains("id=\"i-mouse\"") &&
-    androidCss.Contains(".touchpad-overlay") && androidCss.Contains("position: fixed") &&
-    androidCss.Contains("inset: 0") && androidCss.Contains("touch-action: none") &&
-    androidCss.Contains(".touchpad-surface") && androidCss.Contains(".mouse-pill"));
-Check("Android touchpad implements relative move, tap/double-tap, right-click, drag and scroll gestures",
-    androidJs.Contains("type: 'mouse'") &&
-    androidJs.Contains("pointerdown") && androidJs.Contains("pointermove") && androidJs.Contains("pointerup") &&
-    androidJs.Contains("'doubleClick'") && androidJs.Contains("'leftClick'") &&
-    androidJs.Contains("'leftDown'") && androidJs.Contains("'leftUp'") &&
-    androidJs.Contains("'rightClick'") && androidJs.Contains("'wheel'") &&
-    androidJs.Contains("touchpadTap") && androidJs.Contains("longPressTimer") &&
-    androidJs.Contains("requestAnimationFrame") && androidJs.Contains("handleTouchpadDisconnected"));
-Check("Android remote sends logical action IDs and applies live Windows binding updates",
-    androidJs.Contains("type: 'command'") && androidJs.Contains("command: command") &&
-    androidJs.Contains("applyReceiverCommands") &&
-    (androidJs.Contains("'bindings'") || androidJs.Contains("\"bindings\"")) &&
-    androidHtml.Contains("data-command=\"play.toggle\"") &&
-    androidHtml.Contains("data-command=\"chapter.next\"") &&
-    androidHtml.Contains("data-command=\"chapter.previous\"") &&
-    androidActivity.Contains("fun discover()") && androidActivity.Contains("getDeviceName"));
+// Android UI assertions live in the standalone EMBY-External-Launcher-Mobile repository.
 
 Console.WriteLine();
 Console.WriteLine("== WPF view smoke test ==");

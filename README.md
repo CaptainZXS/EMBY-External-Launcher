@@ -124,41 +124,12 @@ only for the built-in player and is hidden/closed when playback is handed off to
 an external player. The in-app player and PiP interface follow the
 Glassomorphism visual direction documented in `glassomorphism.md`.
 
-The Android Media Remote app can display the video currently playing on the PC
-as a full-screen live background behind translucent glass remote controls,
-navigation, volume/media panels and the touchpad. **Settings → Appearance →
-Background Appearance** lets you enable/disable the live video background and
-adjust glass opacity (25%–95%) immediately; both settings persist across
-restarts. The Windows receiver serves an authenticated 480px-wide, 2 fps JPEG
-preview (`/api/live/info`, `/api/live/frame`) captured from the real desktop
-playback timeline, synchronized for play/pause/seek/resume/media changes/stop
-without creating a second Emby playback session. Library artwork, posters and
-thumbnails remain completely unaffected (the background stops while the library
-is open).
-
-The Android Media Remote app also includes a native **Media3/ExoPlayer** in-app
-video player. Selecting a video in Select from Library streams directly from
-the selected Emby server (DirectPlay/DirectStream or HLS transcode via
-PlaybackInfo), reports start/progress/pause/stop to Emby, resumes saved
-positions and recovers from network interruptions. The player has translucent
-glass controls that auto-hide during playback, play/pause, seek bar and ±10s
-seek, volume/mute, audio tracks, subtitles with Off and ±100ms subtitle offset,
-playback speed, previous/next episode, chapter navigation, fullscreen, display
-modes and a dedicated manual rotate button that switches portrait/landscape
-regardless of sensor settings and restores the original orientation on exit.
-Android Emby sign-in is performed directly by the native app against the
-selected server (`/System/Info/Public` reachability probe,
-`/Users/AuthenticateByName`, token validation) with distinct timeout/network/
-credential/server error reporting and Keystore-secured session persistence.
-
-Android **Settings → Emby Library → Refresh Emby Library** triggers the real
-Emby Server library scan (`POST /Library/Refresh`), monitors the server's
-`Scan media library` scheduled task with live progress percentage (only when
-reported by the server), estimated remaining time derived from actual progress
-and elapsed time, stage tracking (scanning, metadata, artwork, app
-synchronization), duplicate-scan prevention, network retry handling, and
-automatically clears/refreshes the app's library, artwork and cached data when
-the scan completes.
+The Android application lives in its own standalone repository:
+[EMBY-External-Launcher-Mobile](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile).
+The Windows receiver continues to serve the remote-control protocol (including
+authenticated live-preview endpoints `/api/live/info` and `/api/live/frame` for
+Android clients); Android source, Gradle configuration, APK artifacts and
+Android-specific tests are no longer part of this Windows desktop repository.
 
 Playback is split into `MediaSourceResolver` (verified Emby URLs and track
 metadata), `PlaybackSessionManager` (start/progress/stop reporting) and
