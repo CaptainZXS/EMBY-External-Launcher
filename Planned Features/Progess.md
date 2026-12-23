@@ -8,7 +8,7 @@ tree, a real Debug build, real test runs and runtime logs.
 Every status claim below is backed by source evidence, a build, a test result
 or a log entry.
 
-**Last updated:** 2026-12-20
+**Last updated:** 2026-12-21
 
 - Roadmap: `Planned Implementation.md`
 - Working rules: `Instruction.md`
@@ -20,6 +20,7 @@ or a log entry.
 
 | Area | Status |
 | --- | --- |
+| Persistence, security & data integrity (2026-12-21) | PASS — 370 tests; real Debug launch, legacy migration, rebuild preservation and live Emby reconnect/Home sections verified; see `PERSISTENCE_IMPLEMENTATION_REPORT.md` |
 | Debug build | âœ… PASS â€” 0 warnings, 0 errors |
 | Test host (default, no credentials) | PASS - 292 passed, 0 failed (2026-12-21; includes selected-server auth, PotPlayer/library/PiP/live-preview sync/server/encoder, auth error mapping/cancellation and round-trip checks) + Android Node suites `20 passed, 0 failed` (`remote_library.test.js`), `5 passed, 0 failed` (`connection_wizard.test.js`), `9 passed, 0 failed` (`live_background.test.js`), `3 passed, 0 failed` (`live_background_ui.test.js`), `8 passed, 0 failed` (`native_auth_player.test.js`) and `9 passed, 0 failed` (`library_refresh.test.js`) — 54 Node checks |
 | Test host (`EMBY_TEST_SAVED_PROFILE=1`) | âœ… 166 passed, 0 failed (live section checks included) |
@@ -36,6 +37,46 @@ or a log entry.
 ## A. Implemented
 
 Features below are present in source and verified by build/test/run as noted.
+
+### A.0 Persistence, security & data integrity implementation — Verified (2026-12-21)
+
+- Centralized versioned `data\` layout resolved by `StorageLocationResolver`
+  (Development project-root, writable Portable, Protected-directory LocalAppData
+  fallback, persisted locator, isolated `EMBY_LAUNCHER_DATA_DIR`).
+- DPAPI `CurrentUser` v2 envelope (`CredentialProtectionService`); Emby
+  credentials, Connect sessions, `VlcHttpPassword` and generated per-install
+  `Remote.Pin` are never serialized in `settings.json` or backups. Legacy
+  plaintext secrets migrate and rotate safely.
+- Result-based `SettingsManager.Save()` with validated temp write + flush +
+  atomic replace, known-good backup promotion, `.bak.2`, corrupt/unsupported
+  file preservation, recovery from newest valid backup and blocked overwrite on
+  unrecoverable config.
+- Account lifecycle: remember-off purges secrets, profile duplication creates a
+  new DeviceId and no credentials, verification/connect use pending copies and
+  commit only after success, delete/cleanup is awaited and rollback-safe,
+  account switch rolls back on failure; per-user/per-server preference scopes.
+- SQLite playback outbox (`PersistenceDatabase` / `PlaybackReportQueue`):
+  durable start/progress/stop, acknowledged-only-on-success stop, retry/backoff,
+  interrupted `Sending` recovery, dedupe, stale-position conflict checks,
+  startup replay and bounded shutdown flush. Emby remains authoritative for
+  Continue Watching; Home refreshes after playback and on reconnect/switch.
+- Personalization save/reset results surfaced honestly across settings, remote,
+  players, PiP, catalog and window layout; Diagnostics exposes storage mode,
+  schema versions, timestamps, pending reports, cache size, errors, credential
+  protection and credential-store recovery.
+- Remote hardening: loopback default, explicit LAN opt-in, TLS listener with
+  DPAPI-protected self-signed certificate, generated PIN, legacy PIN auth gated;
+  structured log redaction and rotating logs; account-scoped artwork cache.
+- Verification: `dotnet build` 0 warnings/errors; test host **370 passed,
+  0 failed**; real Debug executable launched from project-root `data\`
+  (migration preserved roaming originals), stored profile restored to local
+  Emby 4.10.3.0, WebSocket connected with redacted token, `Home: Loaded 5
+  server home section(s)`, clean exit 0; republish preserved data hashes and
+  file count. Full details: `PERSISTENCE_IMPLEMENTATION_REPORT.md`.
+- Known limitation: existing Android WebView client still uses cleartext
+  `ws://`/`http://` and must be updated to trust the generated TLS certificate
+  and use `wss://`/`https://` for LAN access; loopback compatibility remains.
+  Live playback reporting was stub-verified, not exercised in the live launch.
 
 ### A.1 Project structure and official client integration â€” âœ… Verified
 
@@ -827,6 +868,27 @@ engines in <1 s. Startup still completed and connected normally.
 - **UI:** added **Emby Library** section inside Android Settings sheet with `Refresh Emby Library` button (`#refreshEmbyLibraryBtn`), live status text/percent, progress track/bar (indeterminate/determinate/complete/error), elapsed/ETA row, 4-stage list and message. Fixed duplicate `settingsSheet` id by renaming connection wizard sheet to `connectionSheet`.
 - **Live verification (actual Emby 4.11.0.3 `V2408A`):** `POST /Library/Refresh` returned `204`; polling `GET /ScheduledTasks` observed `State=Running` with real `CurrentProgressPercentage` values (0.0 → 40.8 → 42.6 → 44.2 → 45.0 → 86.4 → 88.2 → 89.9) then `State=Idle` with `LastExecutionResult.Status=Completed` in ~1.9s. Live saved-profile .NET suite still `310 passed, 0 failed`.
 - **Tests/builds:** .NET default `292 passed, 0 failed`; Node `library_refresh.test.js` `9 passed, 0 failed` (task parsing, no invented progress/ETA, stage truthfulness, full controller POST/poll/sync order, duplicate + attach-existing prevention, 403/401/server failure, network interruption retry/recovery, fast completion/sync failure, UI wiring); `native_auth_player.test.js` extended to `8 passed, 0 failed` with real app UI refresh test (button click, progress 40%, stages, duplicate click ignored, sync completion, cache clear, Views reload, single POST). Full Node total `54 passed, 0 failed`. Android `gradle --offline --no-daemon clean assembleDebug assembleRelease`: BUILD SUCCESSFUL; signed Release APK `4,061,149` bytes (v2 signature verified, author cert, icons ALL MATCH), Debug APK `5,219,575` bytes; both contain refresh button/module/stage/sync strings + native `clearEmbyImageCache` bridge. Windows EXE unchanged/current and desktop shortcut intact (release EXE, empty args, `artifacts\release` workdir).
+
+---
+
+## S. Global player navigation, direct play, Home scrolling & collection navigation (2026-12-23) - ✅ IMPLEMENTED / CODE-LEVEL + LAUNCH VERIFIED
+
+- **Previous/Next root causes fixed:** playback context is now captured and retained in `VideoPlayerViewModel` (folder/series ordered playable queue; `PlaybackQueueNavigator.IsPlayableVideo`/`NormalizeVideoQueue`), resolved from the real item folder/series even when started from Home, Search or Details, and retained while navigating pages. Overlay Previous/Next buttons now have explicit click handlers (`OnPreviousVideoOverlayClick`/`OnNextVideoOverlayClick`) plus a smooth `TransitionVeil` fade; percentage-based playback sync remains in `PlaybackManager`/`PlaybackPositionSync`.
+- **Persistent player navigation:** `MainWindow` adds a compact floating video navigation bar bound to the same `VideoPlayerViewModel` on every non-player page while video is playing/paused (`ShowVideoMiniPlayer`, Previous/PlayPause/Next/Open player). Navigation from the mini bar does not force the player page or immersive chrome.
+- **Direct playback everywhere:** Home media tiles/hero, Library artwork tiles/lists, Search results, Details children, shared poster/list tiles and context-menu Play now launch playback directly using the current ordered folder queue and folder context; collections/folders (`BoxSet`, `Series`, `Season`, folders) open on the Library page with reconstructed library breadcrumb (`LibraryViewModel.OpenContainerAsync`/`ResolveLibraryForContainer`). Details page remains available through explicit Details buttons.
+- **Home scrolling & collection headings:** Dashboard outer `HomeScrollViewer` handles `PreviewMouseWheel` directly so nested horizontal rows cannot swallow vertical scrolling; section headings navigate through `MainViewModel.OpenLibraryAsync` with `Navigate(..., loadLibraries:false)` eliminating the Library auto-open race; server section `ParentItem.Id`/`ViewType` and `ParentItem.CollectionType` are used for library resolution.
+- **Verification:** `dotnet build src\EmbyLauncher.App\EmbyLauncher.App.csproj -c Debug -p:OutDir=artifacts\debug\` → 0 warnings/0 errors; `dotnet build tests\EmbyLauncher.Tests\EmbyLauncher.Tests.csproj -c Debug` → 0 warnings/0 errors; default test host **391 passed, 0 failed** (new checks: folder queue normalization/filtering, Home wheel handler, persistent video bar, overlay click handlers/transition veil, direct-play/collection source wiring, playback context resolution). Debug `artifacts\debug\EmbyLauncher.App.exe` launched against saved profile, loaded 5 Home sections, exited cleanly with code 0. Note: one earlier run hit a pre-existing transient `played.txt` file-share race in the external-player test; re-run passed. Full pointer-click UI walkthrough on the user's personal library was not performed.
+
+---
+
+## T. Timeline Sync toggle, dynamic next-start preview, in-player filter & hidden Details (2026-12-23) - ✅ IMPLEMENTED / CODE-LEVEL VERIFIED
+
+- **Details page hidden (files kept):** `MainViewModel.IsDetailsPageEnabled=false`; `ShowDetails` only logs; `Navigate(AppPage.Details)` redirects to Home; player Back/Esc now returns to Home; hero Details button removed; `DetailsView.xaml(.cs)` and `DetailsViewModel` remain unchanged in the codebase for later re-enabling.
+- **Timeline Sync toggle:** `PlaybackPreferences.TimelineSync` (default true, persisted in settings JSON through the existing schema — no migration needed since it is an additive bool). `VideoPlayerView` controls row adds compact glass `GlassToggleButton` `TimelineSyncToggle` labelled `Timeline Sync · On/Off` with Emby-green checked styling and helper tooltip. When enabled, Next/Previous capture current playback % and seek the destination to the equivalent position (existing `PlaybackPositionSync` path). When disabled, Next/Previous pass `startFraction: null` so the destination starts at its normal start / existing Emby resume position. Changes apply to the next switch immediately; save failure rolls back and keeps toggle in sync.
+- **Dynamic next-start preview:** `VideoPlayerViewModel` tracks adjacent video items (`_nextAdjacent`/`_previousAdjacent`) and recalculates `NextVideoStartText`/`PreviousVideoStartText` (e.g. `Next starts at 00:05:00 · 50%`) on every position/duration update; shows in the controls strip and inside Previous/Next overlay tooltips; reflects On/Off state.
+- **Filter toggle + panel:** `FilterToggle` (`GlassToggleButton`) toggles `QueueFilterPanel` inside the player controls showing the current folder/series video queue (`FilteredQueue` of `QueueVideoOption`), a live title filter (`QueueFilterText`), Clear button, match summary, and Play button / double-click / Enter to switch within the same folder context (honoring Timeline Sync). Panel stays open while typing (auto-hide suppressed).
+- **Percentage sync bug found via live log and fixed:** after `Player.Play(media)` LibVLC briefly reports `Stopped`/`NothingSpecial`; `PlaybackManager.SeekToFractionWhenReadyAsync` previously treated the first `Stopped` as final and skipped every percentage seek (log: `Percentage seek skipped: the new media stopped while opening (Stopped)`). It now ignores transient initial `Stopped` (until media starts or 1.2 s grace), then still fails safely for genuine stops.
+- **Verification:** Debug build 0 warnings/0 errors; test host **396 passed, 0 failed** with `EMBY_TEST_REAL_LIBVLC_SYNC=1` **400 passed, 0 failed** (new checks: Timeline Sync setting persistence/default, toggle+preview XAML/VM wiring, filter panel wiring, Details hidden wiring, transient-Stopped sync regression; real LibVLC 60s→20s→60s at 50% still passes); Debug `artifacts\debug\EmbyLauncher.App.exe` launched, connected, exited code 0. Manual pointer UI inspection of the new toggle/filter panel was not performed.
 
 ---
 

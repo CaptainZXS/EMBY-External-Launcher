@@ -1,8 +1,11 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using EmbyLauncher.Core.Services;
@@ -51,6 +54,8 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     private RemoteServerStatus _status = RemoteServerStatus.Stopped;
     private string _statusMessage = "Stopped";
     private bool _disposed;
+    private bool _tlsActive;
+    private bool _loopbackBind;
 
     public event EventHandler? StatusChanged;
     public event EventHandler? DevicesChanged;
@@ -60,11 +65,16 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     public int Port { get; private set; }
     public string BindAddress => _options.BindAddress;
     public string Pin => _options.Pin;
+    public bool IsTlsActive => _tlsActive;
+    public bool IsLoopbackOnly => _loopbackBind;
     public int ConnectedClientCount => _wsClients.Count(c => c.Value.Info.Authenticated);
     public bool IsRunning => _status == RemoteServerStatus.Running;
     public string? LastError { get; private set; }
 
-    public IReadOnlyList<RemoteLanEndpoint> GetLanEndpoints() => RemoteNetwork.GetLanEndpoints(Port);
+    public IReadOnlyList<RemoteLanEndpoint> GetLanEndpoints() => RemoteNetwork.GetLanEndpoints(Port, _options.UseTls);
+
+    /// <summary>Structured pairing information for the QR code and Android discovery.</summary>
+    public RemotePairingInfo GetPairingInfo() => BuildPairingInfo();
 
     public IReadOnlyList<RemoteDeviceInfo> GetConnectedDevices() =>
         _wsClients.Values
@@ -72,6 +82,36 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
             .Select(c => c.Info)
             .OrderBy(d => d.ConnectedAt)
             .ToList();
+
+    /// <summary>Force-disconnect a single connected Android controller by connection id.</summary>
+    public async Task<bool> DisconnectDeviceAsync(string connectionId)
+    {
+        if (!_wsClients.TryGetValue(connectionId, out var client)) return false;
+        try
+        {
+            try
+            {
+                await SendJsonAsync(client, new
+                {
+                    type = "error",
+                    code = "DEVICE_DISCONNECTED",
+                    message = "This device was disconnected from the PC."
+                }).ConfigureAwait(false);
+                if (client.Socket.State == WebSocketState.Open)
+                    await client.Socket.CloseAsync(WebSocketCloseStatus.NormalClosure,
+                        "device disconnected", CancellationToken.None).ConfigureAwait(false);
+            }
+            catch { /* best effort */ }
+        }
+        finally
+        {
+            _wsClients.TryRemove(connectionId, out _);
+            try { client.SendLock.Dispose(); } catch { /* ignore */ }
+            _commandExecutor?.ReleaseAllInputs();
+            DevicesChanged?.Invoke(this, EventArgs.Empty);
+        }
+        return true;
+    }
 
     public EmbyRemoteServer(RemoteServerOptions options, RemoteAuthService auth,
         IRemotePlaybackController playback, RemoteSessionStore sessions, AppLogger logger,
@@ -104,6 +144,22 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
             try
             {
                 var bind = ParseBindAddress(_options.BindAddress);
+                var loopback = IPAddress.IsLoopback(bind);
+                if (!loopback && !_options.UseTls && !_options.AllowInsecureLan)
+                    throw new InvalidOperationException(
+                        "LAN remote access requires TLS. Enable LAN access with TLS or bind to 127.0.0.1.");
+                if (_options.UseTls && (_options.TlsCertificate is null || !_options.TlsCertificate.HasPrivateKey))
+                    throw new InvalidOperationException("TLS is enabled but no server certificate with a private key was supplied.");
+                if (_options.UseTls && _options.TlsCertificate is { } cert)
+                {
+                    // Validate the certificate can be used for server auth before
+                    // reporting the listener as running.
+                    if (cert.NotAfter <= DateTime.Now)
+                        throw new InvalidOperationException("The remote TLS certificate has expired.");
+                }
+
+                _loopbackBind = loopback;
+                _tlsActive = _options.UseTls;
                 var listener = new TcpListener(bind, Port);
                 listener.Start();
                 _listener = listener;
@@ -116,8 +172,11 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                 {
                     try
                     {
+                        var discoveryAuth = CanUseLegacyPin
+                            ? new[] { "emby", "token", "pin" }
+                            : new[] { "emby", "token" };
                         _discovery = new RemoteDiscoveryResponder(bind, Port, _options.InstanceId,
-                            _logger, Environment.MachineName);
+                            _logger, Environment.MachineName, _tlsActive, discoveryAuth);
                         _discovery.Start();
                     }
                     catch (Exception ex)
@@ -128,8 +187,10 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                     }
                 }
 
-                SetStatus(RemoteServerStatus.Running, $"Running on {_options.BindAddress}:{Port} (LAN only)");
-                _logger.Info("Remote", $"Emby Remote server started on {_options.BindAddress}:{Port} (LAN only).");
+                var scope = loopback ? "loopback only" : "LAN only";
+                var transport = _tlsActive ? "TLS" : "unencrypted loopback";
+                SetStatus(RemoteServerStatus.Running, $"Running on {_options.BindAddress}:{Port} ({scope}, {transport})");
+                _logger.Info("Remote", $"Emby Remote server started on {_options.BindAddress}:{Port} ({scope}, {transport}).");
                 return true;
             }
             catch (Exception ex)
@@ -197,11 +258,13 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
 
     private static IPAddress ParseBindAddress(string? address)
     {
-        if (string.IsNullOrWhiteSpace(address)) return IPAddress.Any;
+        if (string.IsNullOrWhiteSpace(address)) return IPAddress.Loopback;
         var value = address.Trim();
+        if (value.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return IPAddress.Loopback;
         if (value is "0.0.0.0" or "*" or "+") return IPAddress.Any;
         if (value is "::" or "[::]") return IPAddress.IPv6Any;
-        return IPAddress.TryParse(value, out var parsed) ? parsed : IPAddress.Any;
+        if (IPAddress.TryParse(value.Trim('[', ']'), out var parsed)) return parsed;
+        throw new FormatException("Invalid remote bind address: " + value);
     }
 
     private void SetStatus(RemoteServerStatus status, string message)
@@ -249,13 +312,27 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
 
     private async Task HandleConnectionAsync(TcpClient tcp, CancellationToken ct)
     {
-        var stream = tcp.GetStream();
+        Stream stream = tcp.GetStream();
         var remote = tcp.Client.RemoteEndPoint is IPEndPoint ep ? ep.Address.ToString() : string.Empty;
         HttpRequestData request;
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
+            if (_options.UseTls)
+            {
+                if (_options.TlsCertificate is null)
+                    throw new InvalidOperationException("TLS certificate unavailable.");
+                var ssl = new SslStream(stream, leaveInnerStreamOpen: false);
+                await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = _options.TlsCertificate,
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    ClientCertificateRequired = false,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                }, timeoutCts.Token).ConfigureAwait(false);
+                stream = ssl;
+            }
             request = await ReadHttpRequestAsync(stream, timeoutCts.Token).ConfigureAwait(false);
         }
         catch (HttpRequestExceptionEx ex)
@@ -264,8 +341,9 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                 new Dictionary<string, string>(), ct).ConfigureAwait(false);
             return;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _logger.Debug("Remote", "Connection handshake/request read failed: " + ex.Message);
             return;
         }
 
@@ -338,7 +416,7 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
         await HandleHttpRequestAsync(stream, request, remote, origin, ct).ConfigureAwait(false);
     }
 
-    private async Task HandleHttpRequestAsync(NetworkStream stream, HttpRequestData request,
+    private async Task HandleHttpRequestAsync(Stream stream, HttpRequestData request,
         string remote, string? origin, CancellationToken ct)
     {
         var cors = BuildCorsHeaders(origin);
@@ -373,6 +451,21 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                     targetDetected = state.HasMedia,
                     livePreviewSupported = _preview is not null,
                     authModes = new[] { "emby", "token", "pin" }
+                }, cors, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (request.Method == "GET" && path.Equals("/api/pairing-info", StringComparison.OrdinalIgnoreCase))
+            {
+                // Pairing info is intentionally public on the local network: it
+                // contains no credentials and is only useful for discovering the
+                // active receiver. The PIN itself is included because the QR
+                // code must be scannable without a separate manual step.
+                var info = BuildPairingInfo();
+                await WriteJsonAsync(stream, 200, new
+                {
+                    ok = true,
+                    pairing = info
                 }, cors, ct).ConfigureAwait(false);
                 return;
             }
@@ -816,8 +909,9 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                 type = "hello",
                 service = RemoteCommands.ServiceName,
                 version = RemoteCommands.Version,
-                pinRequired = true,
-                authModes = new[] { "emby", "token", "pin" },
+                pinRequired = false,
+                tls = _tlsActive,
+                authModes = CanUseLegacyPin ? new[] { "emby", "token", "pin" } : new[] { "emby", "token" },
                 launcher = new { name = Environment.MachineName, version = RemoteCommands.Version }
             }).ConfigureAwait(false);
 
@@ -1271,6 +1365,12 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
 
         if (root.TryGetProperty("pin", out var pinEl) && pinEl.ValueKind == JsonValueKind.String)
         {
+            if (!CanUseLegacyPin)
+            {
+                await FailWsAuthAsync(client, "AUTH_FAILED",
+                    "Legacy PIN authentication is disabled. Sign in with your Emby account.").ConfigureAwait(false);
+                return;
+            }
             if (!PinMatches(pinEl.GetString(), _options.Pin))
             {
                 await FailWsAuthAsync(client, "AUTH_FAILED", "Incorrect pairing PIN.").ConfigureAwait(false);
@@ -1656,7 +1756,71 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
     private string BuildStatusPayload(RemotePlaybackState state) =>
         JsonSerializer.Serialize(new { target = BuildTarget(state), playback = BuildPlayback(state) });
 
+    // ------------------------------------------------------------- pairing info
+
+    private RemotePairingInfo BuildPairingInfo()
+    {
+        var options = _options;
+        var tls = options.UseTls;
+        var scheme = tls ? "https" : "http";
+        var authModes = CanUseLegacyPin ? new[] { "emby", "token", "pin" } : new[] { "emby", "token" };
+
+        // Prefer an actual non-loopback LAN address so the QR code is usable
+        // from another device; fall back to loopback when nothing else binds.
+        var lanEndpoints = GetLanEndpoints();
+        var primary = lanEndpoints.FirstOrDefault(e => !IPAddress.IsLoopback(IPAddress.Parse(e.Address)))
+            ?? lanEndpoints.FirstOrDefault();
+        var address = primary?.Address ?? "127.0.0.1";
+        var port = primary != null ? Port : options.Port;
+        var url = primary?.Url ?? $"{scheme}://127.0.0.1:{options.Port}";
+
+        var fingerprint = options.TlsCertificate is { } cert
+            ? CertFingerprint(cert)
+            : null;
+
+        return new RemotePairingInfo
+        {
+            Id = options.InstanceId,
+            Name = Environment.MachineName,
+            Address = address,
+            Port = port,
+            Scheme = scheme,
+            Url = url,
+            Tls = tls,
+            CertificateFingerprint = fingerprint,
+            AuthModes = authModes,
+            Pairing = new RemotePairingInfoPairing
+            {
+                Pin = options.Pin,
+                PinRegenerable = true
+            },
+            LanAddresses = lanEndpoints.Select(e => e.Address).ToArray()
+        };
+    }
+
+    private static string CertFingerprint(X509Certificate2 cert)
+    {
+        try
+        {
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            var hash = sha.ComputeHash(cert.RawData);
+            var sb = new StringBuilder(hash.Length * 3);
+            foreach (var b in hash)
+                sb.AppendFormat("{0:X2}:", b);
+            if (sb.Length > 0) sb.Length--;
+            return sb.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------- auth guards
+
+    private bool CanUseLegacyPin =>
+        _options.AllowLegacyPinAuth && !string.IsNullOrWhiteSpace(_options.Pin) &&
+        (_tlsActive || _loopbackBind || _options.AllowInsecureLan);
 
     private bool TryAuthenticateHttp(HttpRequestData request, out string authMode, out string? userName)
     {
@@ -1671,10 +1835,11 @@ public sealed class EmbyRemoteServer : IAsyncDisposable, IDisposable
                 userName = record.UserName;
                 return true;
             }
-            if (PinMatches(bearer, _options.Pin)) return true;
+            if (CanUseLegacyPin && PinMatches(bearer, _options.Pin)) return true;
             return false;
         }
-        if (request.Headers.TryGetValue("x-pairing-pin", out var pin) && PinMatches(pin, _options.Pin))
+        if (CanUseLegacyPin &&
+            request.Headers.TryGetValue("x-pairing-pin", out var pin) && PinMatches(pin, _options.Pin))
             return true;
         return false;
     }

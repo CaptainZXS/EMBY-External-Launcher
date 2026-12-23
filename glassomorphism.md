@@ -39,6 +39,21 @@ Android WebView companion tokens live in `android/app/src/main/assets/www/styles
 
 ## Change log
 
+### 2026-12-21 — Content-first floating glass navigation pill (Windows WPF main shell)
+- Files: `src/EmbyLauncher.App/MainWindow.xaml`, `MainWindow.xaml.cs`,
+  `Themes/DarkTheme.xaml`, `Views/DashboardView.xaml`, `Views/LibraryView.xaml`,
+  `Views/DetailsView.xaml`, `Views/SearchView.xaml`, `Views/MiniPlayerView.xaml`
+- Removed the permanent 232 px sidebar and 64 px top header; media content now fills the whole
+  window. Primary navigation moved into a floating bottom-center translucent dark-glass pill
+  (`BottomNavPill`, `NavPillButton`, `NavPillBrush`, `EmbyGreenBrush`) with layered gradient,
+  inner rim highlight, drop shadow, hover/active storyboards and green active capsule/dot.
+- Top-right connection dot + minimize/exit controls float as a compact glass capsule; account
+  avatar + status tooltip dock at the end of the pill; MiniPlayer restyled as a rounded glass dock.
+- Pages gained bottom scroll clearance (118 px) so content scrolls above the floating pill;
+  Settings keeps its structured layout with bottom margin/button clearance.
+- Backdrop blur note: WPF has no native backdrop-filter for a small element; glass is simulated
+  with layered translucent gradients, rim highlights and shadow.
+
 ### 2026-12-21 — In-app video player restyled to Glassomorphism (Windows WPF)
 - File: `src/EmbyLauncher.App/Views/VideoPlayerView.xaml`
 - Replaced solid dark bars with floating glass panels: glass top bar (Back,
@@ -79,6 +94,27 @@ Android WebView companion tokens live in `android/app/src/main/assets/www/styles
   gradient glass surfaces with `backdrop-filter` blur, luminous borders and
   rounded capsules, matching the video player direction.
 
+### 2026-12-23 — Immersive cinematic video player redesign (Windows WPF)
+- Files: `Views/VideoPlayerView.xaml(.cs)`, `ViewModels/PlayerViewModels.cs`, `Themes/GlassTheme.xaml`,
+  `Core/Services/PlaybackManager.cs`, `Core/Services/PlaybackWheelNavigation.cs`, `Models/Settings.cs`,
+  `ViewModels/SettingsViewModels.cs`, `Views/SettingsView.xaml`, `Core/Demo/DemoCatalog.cs`
+- Replaced the glass card player with a reference-style immersive stage: 16:9 rounded landscape
+  video frame on a deep navy/black background, circular top-left back control, bottom-left title,
+  thin green-progress timeline with chapter markers, minimal translucent control strip, paused-only
+  centre play and transient play/pause feedback; no floating Previous/Next video buttons and no
+  More Options button.
+- Settings moved into an animated translucent settings overlay (Audio, Subtitles, Playback Speed,
+  Timeline Sync, Chapters, Folder Queue, Stop/PiP/Fullscreen, stream info, shortcut help).
+- Mouse wheel (up/down previous/next, configurable direction + notch sensitivity) and configurable
+  keyboard shortcuts drive video navigation; chapter navigation stays on dedicated controls /
+  PageUp-PageDown and seeks without restarting playback. Settings → Playback → In-player navigation
+  exposes and persists the new preferences (WheelNavigationEnabled, WheelDirection,
+  WheelSensitivity, PlayerKeyboardNavigationEnabled, PreviousVideoShortcut, NextVideoShortcut).
+- Timeline Sync seeks are now confirmed against engine snapshots before being reported to Emby;
+  chapter navigation remains independent. Demo items expose chapter metadata for testability.
+- Verified by Debug build + 410 automated checks (414 with opt-in real LibVLC sync test). Live UI
+  inspection not performed in the final pass (user requested manual testing).
+
 ## Future migration log (template)
 
 | Date | Surface / screen | Changes | Files | Status |
@@ -86,5 +122,8 @@ Android WebView companion tokens live in `android/app/src/main/assets/www/styles
 | 2026-12-21 | In-app video player | Glass top bar, center play circle, glass control dock, PiP button | `VideoPlayerView.xaml` | Implemented |
 | 2026-12-21 | PiP floating window | Borderless glass PiP with pin modes and full controls | `PictureInPictureWindow.xaml(.cs)`, `GlassTheme.xaml` | Implemented |
 | 2026-12-21 | Media Remote library & external player sheet | Glass entry/cards/chips/grid/sheet | `android/.../index.html`, `styles.css` | Implemented |
-| _TBD_ | Home / Dashboard | Migrate panels/cards to glass tokens | _pending_ | Planned |
-| _TBD_ | Library / Details / Settings | Migrate chrome to glass surfaces | _pending_ | Planned |
+| 2026-12-21 | Floating bottom navigation pill + main shell | Sidebar/header removed; floating glass nav + top-right window controls + glass mini-player | `MainWindow.xaml(.cs)`, `DarkTheme.xaml`, `MiniPlayerView.xaml` | Implemented |
+| 2026-12-21 | Home / Dashboard | Full-bleed cinematic hero, larger artwork, clickable section headings | `DashboardView.xaml`, `CatalogViewModels.cs` | Implemented |
+| 2026-12-21 | Library / Details / Search / Settings | Full-window content, toolbar paging, bottom clearance, borderless larger search/hero artwork | `LibraryView.xaml`, `DetailsView.xaml`, `SearchView.xaml`, `SettingsView.xaml` | Implemented |
+| _TBD_ | Remaining chrome surfaces | Native DWM backdrop blur/acrylic for the floating pill | _pending_ | Planned |
+| 2026-12-23 | In-app video player (immersive redesign) | 16:9 rounded stage, minimal chrome, chapter markers, settings overlay, wheel/keyboard video nav, Timeline Sync confirmation | `VideoPlayerView.xaml(.cs)`, `PlayerViewModels.cs`, `PlaybackWheelNavigation.cs`, `Settings.cs` | Implemented |

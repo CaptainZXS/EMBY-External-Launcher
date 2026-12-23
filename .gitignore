@@ -56,8 +56,11 @@ Thumbs.db
 Desktop.ini
 
 # -------------------- Secrets and local configuration --------------------
-# Credentials are stored outside the repository (DPAPI secrets.dat),
-# never commit them or local overrides.
+# Persistent application data lives in data/ during development (settings,
+# SQLite playback outbox, logs, caches and DPAPI credentials). Never commit it.
+data/
+# Legacy flat credential/config files are still ignored if a test/old build
+# writes them directly in a working folder.
 secrets.dat
 secrets.json
 settings.json

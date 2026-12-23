@@ -42,6 +42,27 @@ public sealed class ChapterOption
     public override string ToString() => Display;
 }
 
+public sealed class QueueVideoOption
+{
+    public BaseItemDto Item { get; }
+    public string Name => string.IsNullOrWhiteSpace(Item.Name) ? "(untitled)" : Item.Name!;
+    public string DurationText => Item.RunTimeTicks is { } ticks && ticks > 0
+        ? TimeSpan.FromTicks(ticks).ToString(@"hh\:mm\:ss") : "--:--";
+    public string Meta => string.Join(" · ", new[]
+    {
+        Item.Type ?? string.Empty,
+        DurationText,
+        IsCurrent ? "Now playing" : string.Empty
+    }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    public bool IsCurrent { get; }
+
+    public QueueVideoOption(BaseItemDto item, bool isCurrent)
+    {
+        Item = item;
+        IsCurrent = isCurrent;
+    }
+}
+
 public sealed class QueueTrack
 {
     public BaseItemDto Item { get; }
@@ -69,6 +90,8 @@ public sealed class VideoPlayerViewModel : ObservableObject
     private readonly List<BaseItemDto> _queue = new();
     private List<BaseItemDto>? _seriesEpisodes;
     private string? _seriesEpisodesKey;
+    private string? _contextFolderId;
+    private string? _contextFolderName;
     private readonly List<PlaybackChapter> _chapters = new();
 
     private string _title = "Video player";
@@ -102,6 +125,10 @@ public sealed class VideoPlayerViewModel : ObservableObject
     private bool _nextVideoAvailable;
     private bool _previousVideoAvailable;
     private bool _isPictureInPictureActive;
+    private BaseItemDto? _nextAdjacent;
+    private BaseItemDto? _previousAdjacent;
+    private bool _isFilterPanelOpen;
+    private string _queueFilterText = string.Empty;
 
     public VideoPlayerViewModel(AppPlaybackFacade playback, PlaybackEngineRouter router,
         LibVlcEngine engine, MainViewModel main, AppLogger logger)
@@ -127,13 +154,16 @@ public sealed class VideoPlayerViewModel : ObservableObject
         BackCommand = new RelayCommand(_ => _ = CloseAsync());
         SelectAudioCommand = new RelayCommand(p => _ = SelectAudioAsync(p));
         SelectSubtitleCommand = new RelayCommand(p => _ = SelectSubtitleAsync(p));
-        PreviousVideoCommand = new RelayCommand(_ => _ = NavigateAdjacentAsync(-1), _ => CanPreviousVideo);
-        NextVideoCommand = new RelayCommand(_ => _ = NavigateAdjacentAsync(1), _ => CanNextVideo);
+        PreviousVideoCommand = new RelayCommand(_ => _ = NavigateAdjacentAsync(-1), _ => CanPreviousVideo && !IsAdvancing);
+        NextVideoCommand = new RelayCommand(_ => _ = NavigateAdjacentAsync(1), _ => CanNextVideo && !IsAdvancing);
         PreviousChapterCommand = new RelayCommand(_ => _ = PreviousChapterAsync(), _ => CanPreviousChapter);
         NextChapterCommand = new RelayCommand(_ => _ = NextChapterAsync(), _ => CanNextChapter);
         RetryCommand = new RelayCommand(_ => _ = RetryAsync(), _ => CanRetry);
         PictureInPictureCommand = new RelayCommand(_ => PictureInPictureService.Toggle(this),
             _ => IsPictureInPictureAvailable);
+        ClearQueueFilterCommand = new RelayCommand(_ => QueueFilterText = string.Empty);
+        PlayFilteredItemCommand = new RelayCommand(p => _ = PlayFromFilteredAsync(p));
+        ToggleFilterPanelCommand = new RelayCommand(_ => IsFilterPanelOpen = !IsFilterPanelOpen);
     }
 
     public MediaPlayer MediaPlayer => _engine.Player;
@@ -152,10 +182,21 @@ public sealed class VideoPlayerViewModel : ObservableObject
     public RelayCommand NextChapterCommand { get; }
     public RelayCommand RetryCommand { get; }
     public RelayCommand PictureInPictureCommand { get; }
+    public RelayCommand ClearQueueFilterCommand { get; }
+    public RelayCommand PlayFilteredItemCommand { get; }
+    public RelayCommand ToggleFilterPanelCommand { get; }
 
     public string Title { get => _title; set => Set(ref _title, value); }
     public BaseItemDto? CurrentItem => _item;
     public bool HasMedia => _item is not null;
+
+    /// <summary>Name of the folder/series context that Previous/Next navigates through.</summary>
+    public string PlaybackContextName => _contextFolderName ?? string.Empty;
+    public string PlaybackContextToolTip => string.IsNullOrWhiteSpace(PlaybackContextName)
+        ? "Previous / next video in this folder"
+        : $"Previous / next video in {PlaybackContextName}";
+    public string PlaybackContextDisplayName => string.IsNullOrWhiteSpace(_contextFolderName)
+        ? "current folder" : _contextFolderName;
 
     /// <summary>
     /// PiP belongs to the built-in player only. When playback is handed off to
@@ -191,6 +232,98 @@ public sealed class VideoPlayerViewModel : ObservableObject
                 return (double)stream.Width.Value / stream.Height.Value;
             return 16.0 / 9.0;
         }
+    }
+
+    /// <summary>True while a Previous/Next switch is opening; input is ignored to prevent overlap.</summary>
+    public bool IsAdvancing
+    {
+        get => _isAdvancing;
+        private set
+        {
+            if (!Set(ref _isAdvancing, value)) return;
+            PreviousVideoCommand.RaiseCanExecuteChanged();
+            NextVideoCommand.RaiseCanExecuteChanged();
+            OnPropertyChanged(nameof(IsBusySwitching));
+        }
+    }
+    public bool IsBusySwitching => IsAdvancing || ShowLoading;
+
+    private bool _isSettingsPanelOpen;
+    private readonly WheelNavigationAccumulator _wheelAccumulator = new();
+
+    /// <summary>True while the immersive settings panel or inline filter is open (auto-hide suspended).</summary>
+    public bool HasOpenMenu => _isSettingsPanelOpen || IsFilterPanelOpen;
+
+    /// <summary>Immersive settings panel overlay (audio, subtitles, speed, Timeline Sync, queue, chapters).</summary>
+    public bool IsSettingsPanelOpen
+    {
+        get => _isSettingsPanelOpen;
+        set
+        {
+            if (!Set(ref _isSettingsPanelOpen, value)) return;
+            OnPropertyChanged(nameof(HasOpenMenu));
+        }
+    }
+
+    /// <summary>Shows the stream/codec summary in the settings panel when enabled in Settings → Playback.</summary>
+    public bool ShowPlayerControlsInfo => _main.Settings.Current.Playback.ShowPlayerControlsInfo;
+
+    public void CloseMenus()
+    {
+        IsSettingsPanelOpen = false;
+        IsFilterPanelOpen = false;
+    }
+
+    /// <summary>
+    /// Mouse-wheel video navigation. Returns true when the wheel event was
+    /// consumed (including accumulation between notches); false when wheel
+    /// navigation is disabled so the caller can let the event bubble.
+    /// </summary>
+    public bool TryNavigateWithWheel(int delta)
+    {
+        if (delta == 0 || _item is null) return false;
+        var prefs = _main.Settings.Current.Playback;
+        if (!prefs.WheelNavigationEnabled) return false;
+        if (IsSettingsPanelOpen || IsFilterPanelOpen || _isOpening || IsAdvancing) return true;
+
+        var direction = _wheelAccumulator.Push(delta, prefs.WheelDirection,
+            prefs.WheelSensitivity, DateTime.UtcNow);
+        if (direction == 0) return true;
+
+        if (direction > 0)
+        {
+            if (CanNextVideo) NextVideoCommand.Execute(null);
+        }
+        else if (CanPreviousVideo)
+        {
+            PreviousVideoCommand.Execute(null);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Configurable keyboard video navigation (Settings → Playback). Returns
+    /// true when the gesture matched and was handled. Chapter navigation is
+    /// intentionally independent and remains on PageUp / PageDown.
+    /// </summary>
+    public bool TryHandleNavigationShortcut(System.Windows.Input.Key key,
+        System.Windows.Input.ModifierKeys modifiers)
+    {
+        var prefs = _main.Settings.Current.Playback;
+        if (!prefs.PlayerKeyboardNavigationEnabled) return false;
+        if (ShortcutService.TryParseGesture(prefs.PreviousVideoShortcut, out var previous) &&
+            previous.Key == key && previous.Modifiers == modifiers)
+        {
+            if (CanPreviousVideo) PreviousVideoCommand.Execute(null);
+            return true;
+        }
+        if (ShortcutService.TryParseGesture(prefs.NextVideoShortcut, out var next) &&
+            next.Key == key && next.Modifiers == modifiers)
+        {
+            if (CanNextVideo) NextVideoCommand.Execute(null);
+            return true;
+        }
+        return false;
     }
 
     public string PlayPauseGlyph => !IsPlaying || IsPaused ? "▶" : "⏸";
@@ -259,6 +392,217 @@ public sealed class VideoPlayerViewModel : ObservableObject
         OnPropertyChanged(nameof(DurationText));
         OnPropertyChanged(nameof(SeekPreviewText));
         OnPropertyChanged(nameof(IsSeekPreviewVisible));
+        OnPropertyChanged(nameof(NextVideoStartText));
+        OnPropertyChanged(nameof(PreviousVideoStartText));
+        OnPropertyChanged(nameof(NextVideoOverlayToolTip));
+        OnPropertyChanged(nameof(PreviousVideoOverlayToolTip));
+        OnPropertyChanged(nameof(HasNextPreview));
+        OnPropertyChanged(nameof(HasPreviousPreview));
+        OnPropertyChanged(nameof(TimelineSyncHelperText));
+    }
+
+    // ---------------------------------------------- timeline sync / preview
+
+    /// <summary>
+    /// Whether the current playback percentage is preserved when switching
+    /// videos (persisted as Playback.TimelineSync). Changing it takes effect on
+    /// the next Previous/Next switch immediately.
+    /// </summary>
+    public bool IsTimelineSyncEnabled
+    {
+        get => _main.Settings.Current.Playback.TimelineSync;
+        set
+        {
+            if (_main.Settings.Current.Playback.TimelineSync == value) return;
+            var previous = _main.Settings.Current.Playback.TimelineSync;
+            _main.Settings.Current.Playback.TimelineSync = value;
+            var save = _main.Settings.Save();
+            if (!save.Success)
+            {
+                _main.Settings.Current.Playback.TimelineSync = previous;
+                _logger.Warning("Playback", "Could not save Timeline Sync preference: " + save.Error);
+                _main.ShowToast("Could not save Timeline Sync preference.");
+                OnPropertyChanged();
+                return;
+            }
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(TimelineSyncStateText));
+            OnPropertyChanged(nameof(TimelineSyncButtonText));
+            OnPropertyChanged(nameof(TimelineSyncHelperText));
+            OnPropertyChanged(nameof(NextVideoStartText));
+            OnPropertyChanged(nameof(PreviousVideoStartText));
+            OnPropertyChanged(nameof(NextVideoOverlayToolTip));
+            OnPropertyChanged(nameof(PreviousVideoOverlayToolTip));
+            OnPropertyChanged(nameof(HasNextPreview));
+            OnPropertyChanged(nameof(HasPreviousPreview));
+            OnPropertyChanged(nameof(FilterButtonLabel));
+            OnPropertyChanged(nameof(TimelineSyncButtonText));
+        }
+    }
+    public string TimelineSyncStateText => IsTimelineSyncEnabled ? "On" : "Off";
+    public string TimelineSyncButtonText => $"Timeline Sync · {TimelineSyncStateText}";
+    public string TimelineSyncHelperText => IsTimelineSyncEnabled
+        ? "Preserves current playback % when switching videos"
+        : "Next/Previous start at normal start or resume position";
+
+    private long NextTargetTicks => _nextAdjacent is null
+        ? 0
+        : PlaybackPositionSync.ClampSeekTarget(
+            PlaybackPositionSync.CalculateTargetTicks(
+                PlaybackPositionSync.CaptureFraction(PositionTicks, DurationTicks),
+                _nextAdjacent.RunTimeTicks ?? 0),
+            _nextAdjacent.RunTimeTicks ?? 0);
+
+    private long PreviousTargetTicks => _previousAdjacent is null
+        ? 0
+        : PlaybackPositionSync.ClampSeekTarget(
+            PlaybackPositionSync.CalculateTargetTicks(
+                PlaybackPositionSync.CaptureFraction(PositionTicks, DurationTicks),
+                _previousAdjacent.RunTimeTicks ?? 0),
+            _previousAdjacent.RunTimeTicks ?? 0);
+
+    private static string FormatSyncTime(long ticks) =>
+        TimeSpan.FromTicks(Math.Max(0, ticks)).ToString(@"hh\:mm\:ss");
+
+    /// <summary>Live calculated start time of the next video when Timeline Sync is on.</summary>
+    public string NextVideoStartText
+    {
+        get
+        {
+            if (_nextAdjacent is null) return string.Empty;
+            if (!IsTimelineSyncEnabled) return "Next starts normally";
+            var target = NextTargetTicks;
+            if (target <= 0) return "Next at start";
+            var percent = (int)Math.Round(PositionFraction * 100);
+            return $"Next starts at {FormatSyncTime(target)} · {percent}%";
+        }
+    }
+
+    public string PreviousVideoStartText
+    {
+        get
+        {
+            if (_previousAdjacent is null) return string.Empty;
+            if (!IsTimelineSyncEnabled) return "Previous starts normally";
+            var target = PreviousTargetTicks;
+            if (target <= 0) return "Previous at start";
+            var percent = (int)Math.Round(PositionFraction * 100);
+            return $"Previous starts at {FormatSyncTime(target)} · {percent}%";
+        }
+    }
+
+    public string NextVideoOverlayToolTip
+    {
+        get
+        {
+            var baseText = string.IsNullOrWhiteSpace(PlaybackContextToolTip)
+                ? "Next video (Ctrl+Right)" : PlaybackContextToolTip + " (Ctrl+Right)";
+            var preview = NextVideoStartText;
+            return string.IsNullOrWhiteSpace(preview) ? baseText : baseText + "\n" + preview;
+        }
+    }
+    public bool HasNextPreview => !string.IsNullOrWhiteSpace(NextVideoStartText);
+    public bool HasPreviousPreview => !string.IsNullOrWhiteSpace(PreviousVideoStartText);
+
+    public string PreviousVideoOverlayToolTip
+    {
+        get
+        {
+            var baseText = string.IsNullOrWhiteSpace(PlaybackContextToolTip)
+                ? "Previous video (Ctrl+Left)" : PlaybackContextToolTip + " (Ctrl+Left)";
+            var preview = PreviousVideoStartText;
+            return string.IsNullOrWhiteSpace(preview) ? baseText : baseText + "\n" + preview;
+        }
+    }
+
+    private void RefreshAdjacentPreview()
+    {
+        OnPropertyChanged(nameof(NextVideoStartText));
+        OnPropertyChanged(nameof(PreviousVideoStartText));
+        OnPropertyChanged(nameof(NextVideoOverlayToolTip));
+        OnPropertyChanged(nameof(PreviousVideoOverlayToolTip));
+        OnPropertyChanged(nameof(HasNextPreview));
+        OnPropertyChanged(nameof(HasPreviousPreview));
+    }
+
+    // ---------------------------------------------- queue filter panel
+
+    public bool IsFilterPanelOpen
+    {
+        get => _isFilterPanelOpen;
+        set
+        {
+            if (!Set(ref _isFilterPanelOpen, value)) return;
+            OnPropertyChanged(nameof(FilterButtonLabel));
+            OnPropertyChanged(nameof(FilterPanelVisibility));
+            OnPropertyChanged(nameof(HasOpenMenu));
+        }
+    }
+    public string FilterButtonLabel => IsFilterPanelOpen ? "Filter ▲" : "Filter ▼";
+    public System.Windows.Visibility FilterPanelVisibility =>
+        IsFilterPanelOpen ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+
+    public string QueueFilterText
+    {
+        get => _queueFilterText;
+        set
+        {
+            if (!Set(ref _queueFilterText, value ?? string.Empty)) return;
+            RefreshFilteredQueue();
+        }
+    }
+
+    public ObservableCollection<QueueVideoOption> FilteredQueue { get; } = new();
+    public int QueueFilterMatchCount => FilteredQueue.Count;
+    public bool HasQueueFilter => !string.IsNullOrWhiteSpace(QueueFilterText);
+    public string QueueFilterSummary => _queue.Count == 0
+        ? "No folder context"
+        : HasQueueFilter
+            ? $"{FilteredQueue.Count} of {_queue.Count} in {PlaybackContextDisplayName} match"
+            : $"{_queue.Count} video(s) in {PlaybackContextDisplayName}";
+
+    private void RefreshFilteredQueue()
+    {
+        FilteredQueue.Clear();
+        var term = QueueFilterText.Trim();
+        foreach (var item in _queue)
+        {
+            if (term.Length > 0 &&
+                !(item.Name ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var isCurrent = _item is not null && SameItemId(item.Id, _item.Id);
+            FilteredQueue.Add(new QueueVideoOption(item, isCurrent));
+        }
+        OnPropertyChanged(nameof(QueueFilterMatchCount));
+        OnPropertyChanged(nameof(HasQueueFilter));
+        OnPropertyChanged(nameof(QueueFilterSummary));
+        OnPropertyChanged(nameof(PlaybackContextDisplayName));
+    }
+
+    private Task PlayFromFilteredAsync(object? parameter)
+    {
+        var item = parameter switch
+        {
+            QueueVideoOption option => option.Item,
+            BaseItemDto dto => dto,
+            _ => null
+        };
+        return item is null ? Task.CompletedTask : PlayFromFilteredQueueAsync(item);
+    }
+
+    /// <summary>Select an item from the filter panel and play it without resetting the folder context.</summary>
+    public async Task PlayFromFilteredQueueAsync(BaseItemDto item)
+    {
+        if (item is null || _item is null) return;
+        if (string.Equals(item.Id, _item.Id, StringComparison.OrdinalIgnoreCase)) return;
+        if (IsAdvancing) return;
+        IsAdvancing = true;
+        try
+        {
+            double? fraction = IsTimelineSyncEnabled ? CaptureCurrentProgressFraction() : null;
+            await OpenInternalAsync(item, false, null, preserveQueue: true, startFraction: fraction);
+        }
+        finally { IsAdvancing = false; }
     }
 
     public void BeginScrub()
@@ -339,20 +683,41 @@ public sealed class VideoPlayerViewModel : ObservableObject
             if (!Set(ref _isLoading, value)) return;
             OnPropertyChanged(nameof(ShowLoading));
             OnPropertyChanged(nameof(ShowCenterPlay));
+            OnPropertyChanged(nameof(ShowPausedPlay));
+            OnPropertyChanged(nameof(IsBusySwitching));
         }
     }
     public bool ShowLoading => IsLoading && !HasError;
-    /// <summary>Central glass play circle is hidden while loading or showing an error.</summary>
-    public bool ShowCenterPlay => !ShowLoading && !HasError;
+    /// <summary>
+    /// Accessible centre play control: only shown while paused (never during
+    /// playback). Transient play/pause feedback is handled by the view overlay.
+    /// </summary>
+    public bool ShowCenterPlay => !ShowLoading && !HasError && HasMedia && (IsPaused || !IsPlaying);
+    public bool ShowPausedPlay => ShowCenterPlay;
     public bool IsPlaying
     {
         get => _isPlaying;
-        set { if (Set(ref _isPlaying, value)) { OnPropertyChanged(nameof(PlayPauseLabel)); OnPropertyChanged(nameof(PlayPauseGlyph)); } }
+        set
+        {
+            if (!Set(ref _isPlaying, value)) return;
+            OnPropertyChanged(nameof(PlayPauseLabel));
+            OnPropertyChanged(nameof(PlayPauseGlyph));
+            OnPropertyChanged(nameof(ShowCenterPlay));
+            OnPropertyChanged(nameof(ShowPausedPlay));
+            OnPropertyChanged(nameof(IsBusySwitching));
+        }
     }
     public bool IsPaused
     {
         get => _isPaused;
-        private set { if (Set(ref _isPaused, value)) { OnPropertyChanged(nameof(PlayPauseLabel)); OnPropertyChanged(nameof(PlayPauseGlyph)); } }
+        private set
+        {
+            if (!Set(ref _isPaused, value)) return;
+            OnPropertyChanged(nameof(PlayPauseLabel));
+            OnPropertyChanged(nameof(PlayPauseGlyph));
+            OnPropertyChanged(nameof(ShowCenterPlay));
+            OnPropertyChanged(nameof(ShowPausedPlay));
+        }
     }
     public string PlayPauseLabel => !IsPlaying || IsPaused ? "Play" : "Pause";
     public bool IsFullscreen
@@ -442,13 +807,15 @@ public sealed class VideoPlayerViewModel : ObservableObject
     }
 
     public Task OpenAsync(BaseItemDto item, bool forceTranscode = false,
-        IReadOnlyList<BaseItemDto>? queue = null) =>
-        OpenInternalAsync(item, forceTranscode, queue, preserveQueue: false);
+        IReadOnlyList<BaseItemDto>? queue = null, BaseItemDto? contextFolder = null) =>
+        OpenInternalAsync(item, forceTranscode, queue, preserveQueue: false, contextFolder: contextFolder);
 
     private async Task OpenInternalAsync(BaseItemDto item, bool forceTranscode,
-        IReadOnlyList<BaseItemDto>? queue, bool preserveQueue)
+        IReadOnlyList<BaseItemDto>? queue, bool preserveQueue, double? startFraction = null,
+        BaseItemDto? contextFolder = null)
     {
         if (_isOpening) return;
+        IsAdvancing = true;
         _isOpening = true;
         ClearError();
         IsLoading = true;
@@ -483,14 +850,25 @@ public sealed class VideoPlayerViewModel : ObservableObject
             }
 
             _item = full;
+            _nextAdjacent = null;
+            _previousAdjacent = null;
             OnPropertyChanged(nameof(HasMedia));
             OnPropertyChanged(nameof(IsPictureInPictureAvailable));
             OnPropertyChanged(nameof(VideoAspectRatio));
+            RefreshAdjacentPreview();
             PictureInPictureCommand.RaiseCanExecuteChanged();
             if (!preserveQueue)
             {
                 _queue.Clear();
-                if (queue is not null) _queue.AddRange(queue);
+                var normalized = PlaybackQueueNavigator.NormalizeVideoQueue(queue, full);
+                if (normalized.Count == 0) normalized.Add(full);
+                _queue.AddRange(normalized);
+                _contextFolderId = contextFolder?.Id ?? full.ParentId;
+                _contextFolderName = contextFolder?.Name;
+                OnPropertyChanged(nameof(PlaybackContextName));
+                OnPropertyChanged(nameof(PlaybackContextToolTip));
+                OnPropertyChanged(nameof(PlaybackContextDisplayName));
+                RefreshFilteredQueue();
             }
             if (!string.IsNullOrWhiteSpace(full.SeriesId) && full.SeriesId != _seriesEpisodesKey)
             {
@@ -504,10 +882,15 @@ public sealed class VideoPlayerViewModel : ObservableObject
             LoadChapters(full);
 
             _router.SetActive(_engine);
-            IsFullscreen = true;
-            _main.SetPlayerImmersive(true);
+            if (_main.CurrentPage == AppPage.VideoPlayer)
+            {
+                IsFullscreen = true;
+                _main.SetPlayerImmersive(true);
+            }
 
-            var ok = await _playback.StartWithOptionsAsync(full, null, null, null, null, forceTranscode);
+            var ok = await _playback.StartWithOptionsAsync(full,
+                startFraction.HasValue ? 0 : null, null, null, null, forceTranscode,
+                startFraction: startFraction);
             if (!ok)
             {
                 if (!HasError)
@@ -528,6 +911,8 @@ public sealed class VideoPlayerViewModel : ObservableObject
             await ApplyVolumeAsync(Volume, IsMuted, persist: false);
             IsPaused = false;
             IsPlaying = true;
+            if (!preserveQueue)
+                await ResolvePlaybackQueueAsync(full, queue, contextFolder);
             await UpdateAdjacentStateAsync();
         }
         catch (Exception ex)
@@ -538,6 +923,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
         finally
         {
             _isOpening = false;
+            IsAdvancing = false;
         }
     }
 
@@ -714,6 +1100,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
             OnPropertyChanged(nameof(HasError));
             OnPropertyChanged(nameof(ShowLoading));
             OnPropertyChanged(nameof(ShowCenterPlay));
+            OnPropertyChanged(nameof(ShowPausedPlay));
             CanRetry = info.IsRetryable;
             IsLoading = false;
         });
@@ -727,6 +1114,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
         OnPropertyChanged(nameof(HasError));
         OnPropertyChanged(nameof(ShowLoading));
         OnPropertyChanged(nameof(ShowCenterPlay));
+        OnPropertyChanged(nameof(ShowPausedPlay));
         CanRetry = false;
     }
 
@@ -868,7 +1256,12 @@ public sealed class VideoPlayerViewModel : ObservableObject
             if (Math.Abs(_main.Settings.Current.Playback.DefaultVolume - normalized) > 0.001f)
             {
                 _main.Settings.Current.Playback.DefaultVolume = normalized;
-                _main.Settings.Save();
+                var save = _main.Settings.Save();
+                if (!save.Success)
+                {
+                    _main.Logger.Warning("Playback", "Could not save default volume: " + save.Error);
+                    _main.ShowToast("Could not save the default volume.");
+                }
             }
         }
     }
@@ -919,55 +1312,181 @@ public sealed class VideoPlayerViewModel : ObservableObject
         SelectedPlaybackRate = RateLabels[index];
     }
 
+    private static bool SameItemId(string? left, string? right) =>
+        !string.IsNullOrWhiteSpace(left) && !string.IsNullOrWhiteSpace(right) &&
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Resolve the ordered items in the folder/series the video started from.
+    /// A caller-supplied queue is kept when folder resolution is unavailable,
+    /// but the real folder context is preferred so Previous/Next stay inside
+    /// the originating video folder even after navigating other pages.
+    /// </summary>
+    private async Task ResolvePlaybackQueueAsync(BaseItemDto full,
+        IReadOnlyList<BaseItemDto>? suppliedQueue, BaseItemDto? contextFolder)
+    {
+        var api = _main.Connection.Api;
+        var folderId = !string.IsNullOrWhiteSpace(contextFolder?.Id)
+            ? contextFolder!.Id
+            : full.ParentId;
+        var folderName = contextFolder?.Name;
+
+        try
+        {
+            if (api is not null && string.Equals(full.Type, "Episode", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(full.SeriesId))
+            {
+                if (_seriesEpisodes is null || _seriesEpisodesKey != full.SeriesId)
+                {
+                    var result = await api.GetSeriesEpisodesAsync(full.SeriesId!);
+                    _seriesEpisodes = result?.Items ?? new List<BaseItemDto>();
+                    _seriesEpisodesKey = full.SeriesId;
+                }
+                if (_seriesEpisodes.Any(e => SameItemId(e.Id, full.Id)))
+                {
+                    var episodes = PlaybackQueueNavigator.NormalizeVideoQueue(_seriesEpisodes, full);
+                    _queue.Clear();
+                    _queue.AddRange(episodes);
+                    _contextFolderId = "series:" + full.SeriesId;
+                    _contextFolderName = full.SeriesName ?? folderName;
+                    OnPropertyChanged(nameof(PlaybackContextName));
+                    OnPropertyChanged(nameof(PlaybackContextToolTip));
+                    OnPropertyChanged(nameof(PlaybackContextDisplayName));
+                    RefreshFilteredQueue();
+                    _logger.Info("Playback",
+                        $"Playback context: {episodes.Count} episode(s) from series '{_contextFolderName}'.");
+                    return;
+                }
+            }
+
+            if (api is not null && !string.IsNullOrWhiteSpace(folderId))
+            {
+                // Prefer the exact folder the video belongs to. If the video is
+                // nested deeper (for example inside a subfolder of a library),
+                // fall back to a bounded recursive query under the same parent.
+                foreach (var recursive in new[] { false, true })
+                {
+                    var query = new ItemQuery
+                    {
+                        ParentId = folderId,
+                        Recursive = recursive,
+                        Limit = 1000,
+                        SortBy = string.Equals(full.Type, "Episode", StringComparison.OrdinalIgnoreCase)
+                            ? "ParentIndexNumber,IndexNumber" : "SortName",
+                        SortOrder = "Ascending"
+                    };
+                    if (recursive) query.IncludeItemTypes = "Movie,Episode,Video,MusicVideo";
+                    var result = await api.GetItemsAsync(query);
+                    var raw = result?.Items ?? new List<BaseItemDto>();
+                    if (!raw.Any(c => SameItemId(c.Id, full.Id))) continue;
+                    var children = PlaybackQueueNavigator.NormalizeVideoQueue(raw, full);
+                    _queue.Clear();
+                    _queue.AddRange(children);
+                    _contextFolderId = folderId;
+                    if (string.IsNullOrWhiteSpace(_contextFolderName))
+                        _contextFolderName = folderName;
+                    OnPropertyChanged(nameof(PlaybackContextName));
+                    OnPropertyChanged(nameof(PlaybackContextToolTip));
+                    OnPropertyChanged(nameof(PlaybackContextDisplayName));
+                    RefreshFilteredQueue();
+                    _logger.Info("Playback",
+                        $"Playback context: {children.Count} video(s) from folder '{_contextFolderName ?? folderId}'.");
+                    return;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning("Playback", $"Could not resolve surrounding video folder context: {ex.Message}");
+        }
+
+        // Folder lookup failed or returned a different collection: keep the
+        // normalized caller queue (already applied) so navigation still works.
+        if (_queue.Count == 0)
+        {
+            var fallback = PlaybackQueueNavigator.NormalizeVideoQueue(suppliedQueue, full);
+            if (fallback.Count == 0) fallback.Add(full);
+            _queue.AddRange(fallback);
+        }
+        OnPropertyChanged(nameof(PlaybackContextName));
+        OnPropertyChanged(nameof(PlaybackContextToolTip));
+        OnPropertyChanged(nameof(PlaybackContextDisplayName));
+        RefreshFilteredQueue();
+    }
+
     private async Task<BaseItemDto?> FindAdjacentAsync(int delta)
     {
         if (_item is null) return null;
 
-        if (string.Equals(_item.Type, "Episode", StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(_item.SeriesId))
+        // The maintained folder/series queue is authoritative. At its boundary
+        // there is no neighbour; do not silently jump to another collection.
+        if (_queue.Count > 0 && _queue.Any(i => SameItemId(i.Id, _item.Id)))
         {
-            var api = _main.Connection.Api;
-            if (api is not null)
-            {
-                try
-                {
-                    if (_seriesEpisodes is null || _seriesEpisodesKey != _item.SeriesId)
-                    {
-                        var result = await api.GetSeriesEpisodesAsync(_item.SeriesId!);
-                        _seriesEpisodes = result?.Items ?? new List<BaseItemDto>();
-                        _seriesEpisodesKey = _item.SeriesId;
-                    }
-                    var index = _seriesEpisodes.FindIndex(e => e.Id == _item.Id);
-                    if (index >= 0)
-                        return PlaybackQueueNavigator.Adjacent(_seriesEpisodes, _item.Id, delta);
-                }
-                catch (Exception ex)
-                {
-                    _logger.Warning("Playback", $"Episode navigation could not load series episodes: {ex.Message}");
-                }
-            }
+            var adjacent = PlaybackQueueNavigator.Adjacent(_queue, _item.Id, delta);
+            if (adjacent is not null) return adjacent;
+            if (_queue.Count > 1) return null;
         }
 
-        return PlaybackQueueNavigator.Adjacent(_queue, _item.Id, delta);
+        // A single-item context may be a queue that could not resolve initially
+        // (for example a remote command opened the player directly). Resolve it
+        // lazily and retry before reporting no neighbour.
+        if (_queue.Count <= 1)
+        {
+            await ResolvePlaybackQueueAsync(_item, _queue.ToList(), null);
+            if (_queue.Count > 1)
+                return PlaybackQueueNavigator.Adjacent(_queue, _item.Id, delta);
+        }
+
+        return null;
     }
 
     private async Task UpdateAdjacentStateAsync()
     {
-        CanNextVideo = await FindAdjacentAsync(1) is not null;
-        CanPreviousVideo = await FindAdjacentAsync(-1) is not null;
+        _nextAdjacent = await FindAdjacentAsync(1);
+        _previousAdjacent = await FindAdjacentAsync(-1);
+        CanNextVideo = _nextAdjacent is not null;
+        CanPreviousVideo = _previousAdjacent is not null;
+        RefreshAdjacentPreview();
+        RefreshFilteredQueue();
     }
 
     private async Task NavigateAdjacentAsync(int delta)
     {
         if (_isAdvancing || _item is null) return;
-        _isAdvancing = true;
+        IsAdvancing = true;
         try
         {
             var target = await FindAdjacentAsync(delta);
             if (target is null) return;
-            await OpenInternalAsync(target, false, null, preserveQueue: true);
+
+            // Capture the current playback percentage immediately before the
+            // switch so the destination starts at the equivalent point. When
+            // Timeline Sync is off the destination uses its normal start/resume
+            // position (startFraction is null).
+            var fraction = IsTimelineSyncEnabled ? CaptureCurrentProgressFraction() : null;
+            await OpenInternalAsync(target, false, null, preserveQueue: true, startFraction: fraction);
         }
-        finally { _isAdvancing = false; }
+        finally { IsAdvancing = false; }
+    }
+
+    /// <summary>
+    /// The current position as a 0..1 fraction of the current duration, or
+    /// null when the duration is unknown and no percentage can be preserved.
+    /// </summary>
+    private double? CaptureCurrentProgressFraction()
+    {
+        try
+        {
+            var snapshot = _engine.Snapshot();
+            if (snapshot.DurationTicks > 0)
+                return PlaybackPositionSync.CaptureFraction(snapshot.PositionTicks, snapshot.DurationTicks);
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("Playback", $"Progress capture fell back to UI state: {ex.Message}");
+        }
+        if (DurationTicks <= 0) return null;
+        return PlaybackPositionSync.CaptureFraction(PositionTicks, DurationTicks);
     }
 
     public async Task StopAsync()
@@ -985,7 +1504,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
         await StopAsync();
         IsFullscreen = false;
         _router.SetActive(null);
-        _main.Navigate(_item is null ? AppPage.Dashboard : AppPage.Details);
+        await _main.GoBackAsync();
     }
 
     public async Task CloseAsync()
@@ -994,7 +1513,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
         await StopAsync();
         IsFullscreen = false;
         _router.SetActive(null);
-        _main.Navigate(_item is null ? AppPage.Dashboard : AppPage.Details);
+        await _main.GoBackAsync();
     }
 }
 
@@ -1134,7 +1653,7 @@ public sealed class AudioPlayerViewModel : ObservableObject
         {
             var api = _main.Connection.Api;
             if (api is null) return;
-            var cache = new ImageCache(api, _logger);
+            var cache = ImageCacheFactory.Create(api, _main);
             var path = await cache.GetImageAsync(item, "Primary", 300);
             if (!string.IsNullOrWhiteSpace(path)) target.ImagePath = path;
             if (ReferenceEquals(target, Queue.ElementAtOrDefault(CurrentIndex))) ArtworkPath = path;
@@ -1206,13 +1725,22 @@ public sealed class AudioPlayerViewModel : ObservableObject
 
     private void ToggleShuffle()
     {
+        var previous = Shuffle;
         Shuffle = !Shuffle;
         _main.Settings.Current.Playback.Shuffle = Shuffle;
-        _main.Settings.Save();
+        var save = _main.Settings.Save();
+        if (!save.Success)
+        {
+            Shuffle = previous;
+            _main.Settings.Current.Playback.Shuffle = previous;
+            _main.Logger.Warning("Playback", "Could not save shuffle preference: " + save.Error);
+            _main.ShowToast("Could not save shuffle preference.");
+        }
     }
 
     private void CycleRepeat()
     {
+        var previous = Repeat;
         Repeat = Repeat switch
         {
             RepeatMode.None => RepeatMode.All,
@@ -1220,7 +1748,14 @@ public sealed class AudioPlayerViewModel : ObservableObject
             _ => RepeatMode.None
         };
         _main.Settings.Current.Playback.Repeat = Repeat;
-        _main.Settings.Save();
+        var save = _main.Settings.Save();
+        if (!save.Success)
+        {
+            Repeat = previous;
+            _main.Settings.Current.Playback.Repeat = previous;
+            _main.Logger.Warning("Playback", "Could not save repeat preference: " + save.Error);
+            _main.ShowToast("Could not save repeat preference.");
+        }
     }
 
     private void OnStatus(object? sender, PlaybackStatusSnapshot status)

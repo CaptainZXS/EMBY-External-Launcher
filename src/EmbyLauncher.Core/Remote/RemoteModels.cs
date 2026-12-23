@@ -1,3 +1,5 @@
+using System.Security.Cryptography.X509Certificates;
+
 namespace EmbyLauncher.Core.Remote;
 
 public enum RemoteServerStatus
@@ -80,10 +82,49 @@ public sealed class RemoteDeviceInfo
 
 public sealed class RemoteServerOptions
 {
-    public string BindAddress { get; set; } = "0.0.0.0";
+    /// <summary>Safe default: loopback only. LAN access is an explicit opt-in.</summary>
+    public string BindAddress { get; set; } = "127.0.0.1";
     public int Port { get; set; } = RemoteCommands.DefaultPort;
-    public string Pin { get; set; } = "1234";
+    /// <summary>Generated per-install pairing secret; never a shipped default.</summary>
+    public string Pin { get; set; } = string.Empty;
     public string InstanceId { get; set; } = Guid.NewGuid().ToString("N");
     public bool DiscoveryEnabled { get; set; } = true;
     public string? SessionStorePath { get; set; }
+    public bool UseTls { get; set; }
+    public X509Certificate2? TlsCertificate { get; set; }
+    /// <summary>Only for controlled local testing; LAN binding without TLS is refused by default.</summary>
+    public bool AllowInsecureLan { get; set; }
+    public bool AllowLegacyPinAuth { get; set; } = true;
+}
+
+/// <summary>
+/// Structured, non-decorative pairing information rendered into the QR code and
+/// exposed over HTTP so an Android controller can discover and pair with the
+/// active receiver without any hardcoded address.
+/// </summary>
+public sealed class RemotePairingInfo
+{
+    public int Protocol { get; set; } = 2;
+    public string Service { get; set; } = RemoteCommands.ServiceName;
+    public string Version { get; set; } = RemoteCommands.Version;
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Address { get; set; } = string.Empty;
+    public int Port { get; set; }
+    public string Scheme { get; set; } = "http";
+    public string Url { get; set; } = string.Empty;
+    public bool Tls { get; set; }
+    public string? CertificateFingerprint { get; set; }
+    public string[] AuthModes { get; set; } = Array.Empty<string>();
+    public RemotePairingInfoPairing Pairing { get; set; } = new();
+    public string[] LanAddresses { get; set; } = Array.Empty<string>();
+}
+
+/// <summary>Pairing credentials and guidance contained in the QR payload.</summary>
+public sealed class RemotePairingInfoPairing
+{
+    public string Pin { get; set; } = string.Empty;
+    public bool PinRegenerable { get; set; } = true;
+    public string Instructions { get; set; } =
+        "Scan this code with the Emby Remote Android app, or enter the address and PIN manually.";
 }

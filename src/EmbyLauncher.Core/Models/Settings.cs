@@ -45,7 +45,9 @@ public enum ConnectionStatus
     /// <summary>The HTTPS/TLS handshake or certificate validation failed.</summary>
     TlsError,
     /// <summary>The server refused the credential/user (403).</summary>
-    NotAuthorized
+    NotAuthorized,
+    /// <summary>The endpoint belongs to a different Emby server than the saved connection.</summary>
+    ServerIdentityMismatch
 }
 
 public sealed class ServerProfile
@@ -76,7 +78,8 @@ public sealed class ServerProfile
     public string? RemoteAddress { get; set; }
 
     // ---- connection state / preferences ----
-    public string DeviceId { get; set; } = "E2EL-" + Environment.MachineName;
+    /// <summary>Stable per-profile Emby client device identity (unique per saved profile).</summary>
+    public string DeviceId { get; set; } = "E2EL-" + Guid.NewGuid().ToString("N");
     public bool AllowInsecureHttp { get; set; }
     public bool IsDefault { get; set; }
     public bool RememberCredentials { get; set; } = true;
@@ -85,6 +88,10 @@ public sealed class ServerProfile
     public DateTime? LastAttempt { get; set; }
     public ConnectionStatus LastStatus { get; set; } = ConnectionStatus.Unknown;
     public string? LastStatusMessage { get; set; }
+
+    /// <summary>Runtime-only marker for a wizard/auth attempt not yet committed.</summary>
+    [JsonIgnore]
+    public bool IsPending { get; set; }
 }
 
 public sealed class PathMapping
@@ -112,6 +119,8 @@ public sealed class PlayerSettings
     public string VlcExecutable { get; set; } = string.Empty;
     public string VlcArguments { get; set; } = "--no-qt-privacy-ask --no-qt-updates-notif";
     public int VlcHttpPort { get; set; } = 8080;
+    /// <summary>Runtime value loaded from the DPAPI credential store; never serialized to settings.json.</summary>
+    [JsonIgnore]
     public string VlcHttpPassword { get; set; } = string.Empty;
 
     public string MpvExecutable { get; set; } = string.Empty;
@@ -127,7 +136,10 @@ public sealed class PlayerSettings
 
 public sealed class AppSettings
 {
-    public string Version { get; set; } = "1";
+    public const int CurrentSettingsSchemaVersion = 2;
+
+    /// <summary>Local configuration schema version. Distinct from app and database versions.</summary>
+    public string Version { get; set; } = CurrentSettingsSchemaVersion.ToString();
     public string? ActiveProfileId { get; set; }
     public List<ServerProfile> Profiles { get; set; } = new();
     public PlayerSettings Players { get; set; } = new();
@@ -149,6 +161,38 @@ public sealed class AppSettings
     public KeyboardSettings Keyboard { get; set; } = new();
     public RemoteSettings Remote { get; set; } = new();
     public PictureInPictureSettings PictureInPicture { get; set; } = new();
+    public WindowSettings Window { get; set; } = new();
+
+    // Local, per-Emby-user and per-server personalization scopes. Global
+    // settings remain in the sections above; these dictionaries prevent one
+    // account's home/playback/subtitle preferences from leaking into another.
+    public Dictionary<string, UserPreferenceScope> UserPreferences { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ServerPreferenceScope> ServerPreferences { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? LastActiveUserScopeKey { get; set; }
+    public string? LastActiveServerScopeKey { get; set; }
+}
+
+public sealed class WindowSettings
+{
+    public bool IsMaximized { get; set; } = true;
+    public double? Left { get; set; }
+    public double? Top { get; set; }
+    public double? Width { get; set; }
+    public double? Height { get; set; }
+}
+
+/// <summary>Personalization data owned by one Emby server/user identity.</summary>
+public sealed class UserPreferenceScope
+{
+    public HomeScreenSettings HomeScreen { get; set; } = new();
+    public PlaybackPreferences Playback { get; set; } = new();
+    public SubtitlePreferences Subtitles { get; set; } = new();
+}
+
+/// <summary>Personalization data owned by one Emby server identity.</summary>
+public sealed class ServerPreferenceScope
+{
+    public List<PathMapping> PathMappings { get; set; } = new();
 }
 
 /// <summary>Persisted settings for the in-process Emby Remote LAN server.</summary>
@@ -157,9 +201,15 @@ public sealed class RemoteSettings
     /// <summary>When true the remote server starts automatically with the launcher.</summary>
     public bool Enabled { get; set; } = false;
     public int Port { get; set; } = 8765;
-    public string BindAddress { get; set; } = "0.0.0.0";
-    /// <summary>Legacy pairing PIN kept for backward compatibility with manual clients.</summary>
-    public string Pin { get; set; } = "1234";
+    /// <summary>Safe default: loopback only until the user explicitly enables LAN access.</summary>
+    public string BindAddress { get; set; } = "127.0.0.1";
+    public bool LanAccessEnabled { get; set; } = false;
+    /// <summary>LAN access requires TLS; loopback remains available for local clients.</summary>
+    public bool UseTls { get; set; } = true;
+    public bool AllowLegacyPinAuth { get; set; } = true;
+    /// <summary>Per-install pairing secret loaded from DPAPI; never serialized to settings.json.</summary>
+    [JsonIgnore]
+    public string Pin { get; set; } = string.Empty;
     /// <summary>Stable non-secret service instance id used for LAN discovery dedupe.</summary>
     public string InstanceId { get; set; } = Guid.NewGuid().ToString("N");
     public bool DiscoveryEnabled { get; set; } = true;
@@ -226,7 +276,11 @@ public sealed class DisplaySettings
     // Homepage artwork sizing. Presets update HomeArtworkWidth; the slider can
     // fine-tune it. Both are applied immediately by the dashboard.
     public string HomeArtworkSize { get; set; } = "Medium";
-    public double HomeArtworkWidth { get; set; } = 170;
+    public double HomeArtworkWidth { get; set; } = 220;
+
+    // One-time local layout revision used to migrate the old compact artwork
+    // sizes to the content-first defaults (0 = legacy settings).
+    public int LayoutRevision { get; set; } = 0;
 
     // Library artwork density (1 = one large 16:9 artwork per row;
     // 10 = dense multi-column grid). The Library page derives tile width,
@@ -242,7 +296,9 @@ public sealed class DisplaySettings
 
     public const double LibraryDensityMinimum = 1;
     public const double LibraryDensityMaximum = 10;
-    public const double DefaultLibraryDensity = 6;
+    // Content-first default: larger 16:9 artwork tiles while still adapting
+    // the number of columns to the available window width.
+    public const double DefaultLibraryDensity = 5;
 
     /// <summary>
     /// Returns the persisted Library density, migrating the older fixed-width /
@@ -257,18 +313,18 @@ public sealed class DisplaySettings
         var migrated = preset switch
         {
             "small" => 7d,
-            "medium" => 6d,
-            "large" => 5d,
-            "extralarge" => 4d,
+            "medium" => DefaultLibraryDensity,
+            "large" => 4d,
+            "extralarge" => 3d,
             _ => LibraryArtworkWidth switch
             {
-                >= 420 => 3d,
-                >= 360 => 4d,
-                >= 288 => 5d,
-                >= 240 => 6d,
-                >= 208 => 7d,
-                >= 184 => 8d,
-                >= 160 => 10d,
+                >= 420 => 2d,
+                >= 360 => 3d,
+                >= 288 => 4d,
+                >= 240 => 5d,
+                >= 208 => 6d,
+                >= 184 => 7d,
+                >= 160 => 9d,
                 _ => DefaultLibraryDensity
             }
         };
@@ -314,6 +370,20 @@ public sealed class PlaybackPreferences
     public bool RememberPosition { get; set; } = true;
     public bool ConfirmBeforePlay { get; set; } = false;
     public bool SyncProgress { get; set; } = true;
+    /// <summary>Preserve the current playback percentage when switching videos (Timeline Sync).</summary>
+    public bool TimelineSync { get; set; } = true;
+    /// <summary>Mouse-wheel over the video switches to the previous/next video.</summary>
+    public bool WheelNavigationEnabled { get; set; } = true;
+    /// <summary>"UpPrevious" (wheel up = previous, wheel down = next) or "UpNext".</summary>
+    public string WheelDirection { get; set; } = "UpPrevious";
+    /// <summary>Number of wheel notches required before switching videos (1-5).</summary>
+    public int WheelSensitivity { get; set; } = 1;
+    /// <summary>Configurable keyboard video navigation inside the internal player.</summary>
+    public bool PlayerKeyboardNavigationEnabled { get; set; } = true;
+    /// <summary>Key gesture that opens the previous video (for example "Ctrl+Left").</summary>
+    public string PreviousVideoShortcut { get; set; } = "Ctrl+Left";
+    /// <summary>Key gesture that opens the next video (for example "Ctrl+Right").</summary>
+    public string NextVideoShortcut { get; set; } = "Ctrl+Right";
     public string PreferredQuality { get; set; } = "Auto";
     public bool PreferDirectPlay { get; set; } = true;
     public string AudioLanguage { get; set; } = "auto";
@@ -374,4 +444,8 @@ public sealed class CredentialBundle
     public string? ConnectExchangeToken { get; set; }
     public string? ConnectServerId { get; set; }
     public string? ConnectUserName { get; set; }
+
+    // ---- application/remote launcher secrets (stored only in DPAPI) ----
+    public string? VlcHttpPassword { get; set; }
+    public string? RemotePin { get; set; }
 }

@@ -103,9 +103,15 @@ public static class PictureInPictureService
     public static void SavePinMode(PipPinMode mode)
     {
         if (App.Settings is null) return;
-        if (App.Settings.Current.PictureInPicture.PinMode == mode) return;
+        var previous = App.Settings.Current.PictureInPicture.PinMode;
+        if (previous == mode) return;
         App.Settings.Current.PictureInPicture.PinMode = mode;
-        App.Settings.Save();
+        var save = App.Settings.Save();
+        if (!save.Success)
+        {
+            App.Settings.Current.PictureInPicture.PinMode = previous;
+            App.Logger?.Warning("PiP", "Could not save picture-in-picture pin mode: " + save.Error);
+        }
     }
 
     /// <summary>Called during application exit so closing PiP does not re-show the main window.</summary>

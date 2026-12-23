@@ -409,8 +409,18 @@ public sealed partial class SettingsViewModel
             map[row.ActionId] = canonical;
             row.Gesture = canonical;
         }
+        var previous = new Dictionary<string, string>(_main.Settings.Current.Remote.KeyBindings,
+            StringComparer.OrdinalIgnoreCase);
         _main.Settings.Current.Remote.KeyBindings = map;
-        _main.Settings.Save();
+        var save = _main.Settings.Save();
+        if (!save.Success)
+        {
+            _main.Settings.Current.Remote.KeyBindings = previous;
+            RemoteBindingStatus = "Could not save key bindings: " + (save.Error ?? "storage error");
+            _main.Logger.Warning("Remote", RemoteBindingStatus);
+            _main.ShowToast(RemoteBindingStatus);
+            return;
+        }
         HasRemoteBindingChanges = false;
         RemoteBindingStatus = "Key bindings saved and applied to the Remote server.";
         NotifyRemoteRecordingProperties();

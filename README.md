@@ -51,12 +51,17 @@ Double-click `Start Emby Client DEV.bat` (or run it from a terminal). It:
 | Output | Location |
 | --- | --- |
 | Debug executable | `artifacts\debug\EmbyLauncher.App.exe` |
-| Debug logs | `artifacts\debug\logs\launcher.log` |
 | Build log | `artifacts\debug\logs\build.log` |
+| Persistent data (development) | `data\` in the project root |
 | Release output | `artifacts\release\` |
 
 Debug and Release outputs are kept in separate directories. Producing a Debug
-build never touches the Release build.
+build never touches the Release build or the persistent `data\` directory.
+At runtime the active data directory is shown in **Settings → Diagnostics**.
+Development builds use the project-root `data\` directory; writable portable
+installs use `<installation>\data\`; protected install directories fall back
+to `%LOCALAPPDATA%\EMBY External Launcher\data\`. The selected location is
+recorded in a locator so restarts do not silently switch to an empty store.
 
 ## Connecting to Emby
 
@@ -78,8 +83,11 @@ build never touches the Release build.
   invalid-credential and not-authorized failures are reported distinctly.
 - Saved servers can be added, edited, duplicated, removed, reconnected, switched
   and set as default, with optional remembered sign-in. API keys, passwords,
-  access tokens and Emby Connect tokens are stored only in the Windows DPAPI
-  encrypted `secrets.dat` store; `settings.json` never contains secrets.
+  access tokens, Emby Connect tokens, the VLC HTTP password and the per-install
+  remote pairing PIN are stored only in the Windows DPAPI (CurrentUser) encrypted
+  credential store under `data\credentials\`; `settings.json` contains no secret
+  values. Duplicating a profile creates a fresh DeviceId and never copies
+  credentials. Turning "remember" off removes stored credentials.
 
 ## Application sections
 
@@ -179,23 +187,63 @@ detection). Direct-stream and transcode URLs for the external player, and
 image URLs, are composed by the launcher because an external player needs a
 URL rather than an in-process response.
 
-## Configuration and credentials
+## Configuration, credentials and persistence
 
-Settings are stored in `%APPDATA%\Emby External Launcher\settings.json`.
-Passwords, API keys and access tokens are stored separately in a DPAPI-encrypted
-file (`secrets.dat`) and are never written to logs. Log entries are redacted
-before they are persisted.
+Persistent application data is stored in one versioned `data\` directory:
 
-Local preferences (appearance, home layout, playback, subtitles, notifications,
-keyboard shortcuts) are persisted in the same settings file. Server-side
-changes are made through Emby's API and are clearly separated from local
-preferences in the Settings UI.
+| Path | Contents |
+| --- | --- |
+| `data\config\settings.json` | Local settings and saved server profiles (no secrets) |
+| `data\backups\` | Known-good settings backup generations and pre-migration snapshots |
+| `data\credentials\secrets.dat` | DPAPI CurrentUser encrypted credentials and launcher secrets |
+| `data\credentials\remote-tls.pfx.dat` | DPAPI protected remote-listener TLS certificate |
+| `data\database\launcher.db` | SQLite playback-report outbox (schema versioned) |
+| `data\recovery\persistence-state.json` | Non-secret recovery and synchronization diagnostics |
+| `data\cache\artwork\` | Account-scoped derived artwork cache |
+| `data\logs\` | Rotating application logs (size-capped, redacted) |
+
+`settings.json` is written through a validated temporary file and atomic
+replace. The previous valid file is promoted to backups only after validation;
+an unreadable primary is preserved as `settings.json.corrupt-*` and a newer
+unsupported schema as `settings.json.unsupported-*`. Save operations return an
+explicit success/failure result and the UI reports failures honestly.
+
+Emby remains authoritative for account data, libraries, favorites, played
+state, resume positions and Continue Watching. Playback reports are persisted
+to the SQLite outbox before sending; failed start/progress/stop reports stay
+queued with backoff and are replayed after reconnect/restart. Stop reports are
+marked acknowledged only after Emby accepts them, and stale recovered reports
+are checked against the server's newer playback position.
+
+Local personalization is separated into global, per-Emby-user (home, playback,
+subtitles) and per-server (path mappings) scopes. Saved credentials are removed
+when remember is disabled. Logs pass through centralized structured redaction
+and are rotated; tokens in unavoidable player URLs are never written to logs.
+
+The Emby Remote server binds to loopback by default. Enabling LAN access is an
+explicit setting and requires TLS with the per-install DPAPI-protected
+self-signed certificate; the legacy pairing PIN is generated per installation
+and no shipped default PIN exists. Older Android clients that only speak
+cleartext `http://`/`ws://` continue to work on loopback but must be updated to
+trust the TLS certificate and use `https://`/`wss://` for LAN access.
+
+Settings → Diagnostics shows the active data directory, storage mode,
+configuration/database schema versions, save/backup/migration/sync timestamps,
+pending playback reports, cache size, storage errors and credential protection
+status, with a recovery action for an unreadable credential store.
 
 ## Tests
 
 ```powershell
 dotnet run --project tests\EmbyLauncher.Tests\EmbyLauncher.Tests.csproj -c Debug
 ```
+
+The suite includes deterministic persistence regression tests for storage-path
+resolution, legacy migration, DPAPI secret migration, backup/corruption
+recovery, remember-credential cleanup, account-scoped preferences, playback
+outbox acknowledgement/retry, log redaction/rotation, TLS remote startup and
+application cache isolation. Destructive recovery scenarios use isolated
+temporary directories under the system temp folder.
 
 Against a live server on `http://127.0.0.1:8096` (override with `EMBY_TEST_URL`)
 the suite also runs the

@@ -169,12 +169,31 @@ public sealed class LibVlcEngine : IPlaybackEngine, IDisposable
 
     public Task SeekAsync(long ticks, CancellationToken ct = default)
     {
-        if (_disposed) return Task.CompletedTask;
-        if (Player.IsSeekable)
-            Player.Time = Math.Max(0, ticks) / TicksPerMillisecond;
-        Push(CurrentState(), force: true);
-        UiStatusChanged?.Invoke(this, Snapshot());
+        _ = TrySeekAsync(ticks, ct);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Seek only when VLC reports the media as seekable. Returns false when the
+    /// media is not seekable or the native seek throws, so callers never report
+    /// a position Emby did not actually reach.
+    /// </summary>
+    public Task<bool> TrySeekAsync(long ticks, CancellationToken ct = default)
+    {
+        if (_disposed) return Task.FromResult(false);
+        try
+        {
+            if (!Player.IsSeekable) return Task.FromResult(false);
+            Player.Time = Math.Max(0, ticks) / TicksPerMillisecond;
+            Push(CurrentState(), force: true);
+            UiStatusChanged?.Invoke(this, Snapshot());
+            return Task.FromResult(true);
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("Playback", $"Seek failed: {ex.Message}");
+            return Task.FromResult(false);
+        }
     }
 
     public Task SetVolumeAsync(int level, bool muted, CancellationToken ct = default)

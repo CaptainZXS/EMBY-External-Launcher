@@ -170,11 +170,12 @@ public static class ContextMenuBehavior
     private static void PlayFromMenu(BaseItemDto? item)
     {
         if (item is null || App.MainVm is null) return;
-        var libraryItems = App.MainVm.Library.Items.Select(t => t.Item).ToList();
+        var libraryItems = PlaybackQueueNavigator.NormalizeVideoQueue(
+            App.MainVm.Library.Items.Select(t => t.Item));
         var queue = libraryItems.Any(i => string.Equals(i.Id, item.Id, StringComparison.OrdinalIgnoreCase))
             ? libraryItems
             : null;
-        _ = App.MainVm.PlayItemAsync(item, false, queue);
+        _ = App.MainVm.PlayItemAsync(item, false, queue, App.MainVm.Library.CurrentFolder);
     }
 
     private static async Task ToggleFavoriteAsync(BaseItemDto? item, ItemTile? tile)

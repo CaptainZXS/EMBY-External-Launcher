@@ -1,10 +1,10 @@
-<UserControl x:Class="EmbyLauncher.App.Views.ServerView"
+﻿<UserControl x:Class="EmbyLauncher.App.Views.ServerView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ctx="clr-namespace:EmbyLauncher.App.Services"
              Background="{StaticResource WindowBrush}">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="32,26,32,50" MaxWidth="900" HorizontalAlignment="Left">
+        <StackPanel Margin="32,24,32,122" MaxWidth="900" HorizontalAlignment="Left">
             <TextBlock Text="Server information" Style="{StaticResource Heading}"/>
             <TextBlock Text="Live connection details from the Emby API" Style="{StaticResource Muted}" Margin="0,4,0,20"/>
 

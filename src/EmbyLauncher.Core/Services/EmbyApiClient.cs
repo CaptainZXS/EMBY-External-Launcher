@@ -197,6 +197,7 @@ public sealed class EmbyApiClient : IDisposable
         try
         {
             ct.ThrowIfCancellationRequested();
+            _logger.Debug("Connection", $"HTTP probe: GET {_baseUrl}/System/Info/Public");
             var probeTask = _systemApi.GetSystemInfoPublic();
             var response = await WaitWithCancellationAsync(probeTask, ct).ConfigureAwait(false);
             if (response.IsSuccessful)
@@ -207,7 +208,7 @@ public sealed class EmbyApiClient : IDisposable
                     result.IsEmby = true;
                     result.Success = true;
                     result.Issue = AuthIssue.None;
-                    _logger.Info("Connection", $"Test OK: {response.Data!.ServerName} {response.Data.Version}");
+                    _logger.Info("Connection", $"Test OK: {response.Data!.ServerName} {response.Data.Version} at {_baseUrl} (serverId={response.Data.Id})");
                 }
                 else
                 {
@@ -252,7 +253,7 @@ public sealed class EmbyApiClient : IDisposable
                     result.Issue = AuthIssue.NotEmbyServer;
                     result.Error = $"The address responded with HTTP {status}, but it does not identify as an Emby Server.";
                 }
-                _logger.Warning("Connection", $"Test failed for {_baseUrl}: {result.Error}");
+                _logger.Warning("Connection", $"Test failed ({result.Issue}) for {_baseUrl}: {result.Error}");
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -270,7 +271,7 @@ public sealed class EmbyApiClient : IDisposable
                 result.Issue = AuthIssue.NotEmbyServer;
                 result.Error = "The address responded, but it does not identify as an Emby Server.";
             }
-            _logger.Warning("Connection", $"Test failed for {_baseUrl}: {result.Error}");
+            _logger.Warning("Connection", $"Test failed for {_baseUrl} ({ex.GetType().Name}): {result.Error}");
         }
         finally
         {
@@ -319,6 +320,7 @@ public sealed class EmbyApiClient : IDisposable
                 return preflight;
             }
             var probeInfo = _lastProbe?.Info;
+            _logger.Info("Auth", $"Password login: POST {_baseUrl}/Users/AuthenticateByName as '{username}'");
 
             var login = await ExecuteAsync(
                 () => _userApi.PostUsersAuthenticatebyname(
@@ -368,7 +370,7 @@ public sealed class EmbyApiClient : IDisposable
             result.Error = FriendlyError(ex);
             _token = null;
             _userId = null;
-            _logger.Warning("Auth", $"Login failed: {result.Error}");
+            _logger.Warning("Auth", $"Login failed ({ex.GetType().Name}): {result.Error}");
         }
         return result;
     }
@@ -470,7 +472,7 @@ public sealed class EmbyApiClient : IDisposable
             result.Error = FriendlyError(ex);
             _token = null;
             _userId = null;
-            _logger.Warning("Auth", $"Token restoration failed: {result.Error}");
+            _logger.Warning("Auth", $"Token restoration failed ({ex.GetType().Name}): {result.Error}");
         }
         return result;
     }
@@ -487,6 +489,23 @@ public sealed class EmbyApiClient : IDisposable
     /// all direct server traffic. Connect credentials are never accepted by
     /// ordinary server endpoints and are never reused for media requests.
     /// </summary>
+    /// <summary>
+    /// Development-only: binds a local demo session to a client created against
+    /// a loopback demo server, without any credential exchange. Production
+    /// authentication paths are not affected; callers must verify the base URL
+    /// is loopback and must never persist the resulting profile.
+    /// </summary>
+    public void AttachDemoSession(string token, string userId)
+    {
+        if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(userId))
+            throw new ArgumentException("Demo session requires a local token and user id.");
+        if (!Uri.TryCreate(_baseUrl, UriKind.Absolute, out var uri) || !uri.IsLoopback)
+            throw new InvalidOperationException("Demo sessions are only allowed against a loopback endpoint.");
+        _token = token;
+        _userId = userId;
+        ReplaceClient(new EmbyKnownTokenAuthenticator(AuthInfo(userId), token));
+    }
+
     public async Task<AuthResult> AuthenticateConnectExchangeAsync(string connectUserId, string exchangeToken,
         string? userIdHint = null, CancellationToken ct = default)
     {

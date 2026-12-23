@@ -559,6 +559,13 @@ prefs.Current.HomeScreen.SectionOrder = new List<string> { "Favorites", "Librari
 prefs.Current.HomeScreen.HiddenLibraryIds.Add("lib-hidden");
 prefs.Current.Playback.ResumePlayback = false;
 prefs.Current.Playback.SubtitleLanguage = "eng";
+prefs.Current.Playback.TimelineSync = false;
+prefs.Current.Playback.WheelNavigationEnabled = false;
+prefs.Current.Playback.WheelDirection = "UpNext";
+prefs.Current.Playback.WheelSensitivity = 2;
+prefs.Current.Playback.PlayerKeyboardNavigationEnabled = false;
+prefs.Current.Playback.PreviousVideoShortcut = "Alt+Shift+Left";
+prefs.Current.Playback.NextVideoShortcut = "Alt+Shift+Right";
 prefs.Current.Subtitles.FontSize = 24;
 prefs.Current.Notifications.PlaybackNotifications = false;
 prefs.Current.Keyboard.Shortcuts[0].Gesture = "Ctrl+Shift+P";
@@ -577,6 +584,20 @@ Check("Home screen preferences persist",
 Check("Playback, subtitle, notification and keyboard preferences persist",
     !prefsReloaded.Current.Playback.ResumePlayback &&
     prefsReloaded.Current.Playback.SubtitleLanguage == "eng" &&
+    !prefsReloaded.Current.Playback.TimelineSync &&
+    new PlaybackPreferences().TimelineSync &&
+    !prefsReloaded.Current.Playback.WheelNavigationEnabled &&
+    prefsReloaded.Current.Playback.WheelDirection == "UpNext" &&
+    prefsReloaded.Current.Playback.WheelSensitivity == 2 &&
+    !prefsReloaded.Current.Playback.PlayerKeyboardNavigationEnabled &&
+    prefsReloaded.Current.Playback.PreviousVideoShortcut == "Alt+Shift+Left" &&
+    prefsReloaded.Current.Playback.NextVideoShortcut == "Alt+Shift+Right" &&
+    new PlaybackPreferences().WheelNavigationEnabled &&
+    new PlaybackPreferences().WheelDirection == "UpPrevious" &&
+    new PlaybackPreferences().WheelSensitivity == 1 &&
+    new PlaybackPreferences().PlayerKeyboardNavigationEnabled &&
+    new PlaybackPreferences().PreviousVideoShortcut == "Ctrl+Left" &&
+    new PlaybackPreferences().NextVideoShortcut == "Ctrl+Right" &&
     prefsReloaded.Current.Subtitles.FontSize == 24 &&
     !prefsReloaded.Current.Notifications.PlaybackNotifications &&
     prefsReloaded.Current.Keyboard.Shortcuts[0].Gesture == "Ctrl+Shift+P");
@@ -685,12 +706,34 @@ Check("All TextBoxes and PasswordBoxes get the editing menu",
 Check("Dark context menu and menu item styles exist",
     theme.Contains("TargetType=\"ContextMenu\"") && theme.Contains("TargetType=\"MenuItem\"") &&
     theme.Contains("TargetType=\"Separator\""));
+Check("Theme uses the AMOLED black palette with strategic accents",
+    theme.Contains("x:Key=\"WindowBrush\" Color=\"#FF050505\"") &&
+    theme.Contains("x:Key=\"SidebarBrush\" Color=\"#FF080808\"") &&
+    theme.Contains("x:Key=\"CardBrush\" Color=\"#FF101010\"") &&
+    theme.Contains("x:Key=\"ElevatedBrush\" Color=\"#FF161616\"") &&
+    theme.Contains("x:Key=\"AccentBrush\" Color=\"#FF2AA8FF\"") &&
+    theme.Contains("x:Key=\"SuccessBrush\" Color=\"#FF3DD68C\"") &&
+    theme.Contains("x:Key=\"ErrorBrush\" Color=\"#FFFF5A5F\"") &&
+    theme.Contains("x:Key=\"WarningBrush\" Color=\"#FFF0A93B\""));
 
 var shared = Read("src", "EmbyLauncher.App", "Views", "Shared.xaml");
 Check("Every tile template supports media actions",
     System.Text.RegularExpressions.Regex.Matches(shared, "ctx:ContextMenuBehavior\\.Kind=\"MediaItem\"").Count == 3);
-Check("Connection screen exposes profile menu",
-    Read("src", "EmbyLauncher.App", "Views", "SetupView.xaml").Contains("ctx:ContextMenuBehavior.Kind=\"Profile\""));
+Check("Users settings screen exposes profile menu",
+    Read("src", "EmbyLauncher.App", "Views", "SettingsView.xaml").Contains("ctx:ContextMenuBehavior.Kind=\"Profile\""));
+
+var setupWizardXaml = Read("src", "EmbyLauncher.App", "Views", "SetupView.xaml");
+Check("Onboarding wizard exposes welcome, discovery, manual address, sign-in and Emby Connect steps",
+    setupWizardXaml.Contains("GetStartedCommand") && setupWizardXaml.Contains("IsWelcomeStep") &&
+    setupWizardXaml.Contains("IsDiscoveringStep") && setupWizardXaml.Contains("ContinueWithDiscoveredServerCommand") &&
+    setupWizardXaml.Contains("IsManualAddressStep") && setupWizardXaml.Contains("ManualContinueCommand") &&
+    setupWizardXaml.Contains("IsSignInStep") && setupWizardXaml.Contains("WizardSignInCommand") &&
+    setupWizardXaml.Contains("IsEmbyConnectSignInStep") && setupWizardXaml.Contains("IsEmbyConnectServersStep") &&
+    setupWizardXaml.Contains("IsSuccessStep") && setupWizardXaml.Contains("IsRestoringStep") &&
+    setupWizardXaml.Contains("IsConnectionProblemStep"));
+Check("Connection wizard removes the old technical editor clutter",
+    !setupWizardXaml.Contains("Find servers") && !setupWizardXaml.Contains("Hostname or IP") &&
+    !setupWizardXaml.Contains("Base path (optional)") && setupWizardXaml.Contains("ExampleServerUrl"));
 var serverView = Read("src", "EmbyLauncher.App", "Views", "ServerView.xaml");
 Check("Server screen exposes connection and row menus",
     serverView.Contains("ctx:ContextMenuBehavior.Kind=\"ConnectionInfo\"") &&
@@ -705,13 +748,25 @@ Check("Connection status text is copyable",
     Read("src", "EmbyLauncher.App", "MainWindow.xaml").Contains("ctx:ContextMenuBehavior.Kind=\"Text\""));
 
 var mainWindowXaml = Read("src", "EmbyLauncher.App", "MainWindow.xaml");
-Check("Main window is borderless fullscreen with a collapsible sidebar",
+Check("Main window is borderless content-first with floating glass bottom navigation and no sidebar",
     mainWindowXaml.Contains("WindowStyle=\"None\"") &&
     mainWindowXaml.Contains("ResizeMode=\"NoResize\"") &&
     mainWindowXaml.Contains("WindowState=\"Maximized\"") &&
-    mainWindowXaml.Contains("IsSidebarCollapsed") &&
-    mainWindowXaml.Contains("ToggleSidebarCommand") &&
-    mainWindowXaml.Contains("ToolTip="));
+    mainWindowXaml.Contains("x:Name=\"BottomNavPill\"") &&
+    mainWindowXaml.Contains("NavigateDashboardCommand") &&
+    mainWindowXaml.Contains("NavigateLibrariesCommand") &&
+    mainWindowXaml.Contains("NavigateSearchCommand") &&
+    mainWindowXaml.Contains("NavigateSettingsCommand") &&
+    mainWindowXaml.Contains("OpenAccountSettingsCommand") &&
+    mainWindowXaml.Contains("NavPillBrush") &&
+    mainWindowXaml.Contains("NavPillButton") &&
+    mainWindowXaml.Contains("CornerRadius=\"32\"") &&
+    mainWindowXaml.Contains("HorizontalAlignment=\"Center\"") &&
+    mainWindowXaml.Contains("VerticalAlignment=\"Bottom\"") &&
+    mainWindowXaml.Contains("ToolTip=") &&
+    !mainWindowXaml.Contains("SidebarPanel") &&
+    !mainWindowXaml.Contains("SidebarNavButton") &&
+    !mainWindowXaml.Contains("ToggleSidebarCommand"));
 var dashboardXaml = Read("src", "EmbyLauncher.App", "Views", "DashboardView.xaml");
 var mediaTileStart = dashboardXaml.IndexOf("x:Key=\"HomeMediaTileTemplate\"", StringComparison.Ordinal);
 var mediaTileEnd = dashboardXaml.IndexOf("x:Key=\"HomeLibraryTileTemplate\"", StringComparison.Ordinal);
@@ -729,7 +784,22 @@ Check("Homepage media artwork has no card background, border or shadow",
 Check("Homepage section labels sit above the artwork rows",
     dashboardXaml.Contains("Text=\"{Binding Title}\" Style=\"{StaticResource Subheading}\"") &&
     dashboardXaml.Contains("HomeSectionTemplate"));
+Check("Homepage section headings are functional library navigation targets",
+    dashboardXaml.Contains("Command=\"{Binding DataContext.OpenSectionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}\"") &&
+    dashboardXaml.Contains("CommandParameter=\"{Binding}\"") &&
+    dashboardXaml.Contains("ToolTip=\"{Binding NavigationToolTip}\"") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "CatalogViewModels.cs")
+        .Contains("public ICommand OpenSectionCommand") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "CatalogViewModels.cs")
+        .Contains("ShowRootAsync"));
+Check("Homepage uses a large cinematic hero and full-bleed content layout",
+    dashboardXaml.Contains("Height=\"460\"") &&
+    dashboardXaml.Contains("FeaturedBackdropPath") &&
+    dashboardXaml.Contains("HeroPrimaryButton") &&
+    dashboardXaml.Contains("Border Height=\"118\"") &&
+    !dashboardXaml.Contains("x:Name=\"SidebarPanel\""));
 var videoPlayerXaml = Read("src", "EmbyLauncher.App", "Views", "VideoPlayerView.xaml");
+var videoPlayerCode = Read("src", "EmbyLauncher.App", "Views", "VideoPlayerView.xaml.cs");
 Check("Video player controls live inside the LibVLC VideoView content",
     videoPlayerXaml.Contains("<vlc:VideoView") &&
     videoPlayerXaml.Contains("x:Name=\"OverlayRoot\"") &&
@@ -737,9 +807,90 @@ Check("Video player controls live inside the LibVLC VideoView content",
         videoPlayerXaml.IndexOf("<vlc:VideoView", StringComparison.Ordinal) &&
     videoPlayerXaml.Contains("OnSeekMouseDown") &&
     videoPlayerXaml.Contains("OnVolumeMouseDown") &&
-    videoPlayerXaml.Contains("PreviousVideoCommand") &&
+    videoPlayerXaml.Contains("TogglePlayCommand") &&
     videoPlayerXaml.Contains("PreviousChapterCommand") &&
+    videoPlayerXaml.Contains("NextChapterCommand") &&
     videoPlayerXaml.Contains("SelectedPlaybackRate"));
+var timelineSyncXaml = Read("src", "EmbyLauncher.App", "Views", "VideoPlayerView.xaml");
+var timelineSyncCode = Read("src", "EmbyLauncher.App", "Views", "VideoPlayerView.xaml.cs");
+var timelineSyncVm = Read("src", "EmbyLauncher.App", "ViewModels", "PlayerViewModels.cs");
+Check("Video player exposes Timeline Sync inside the immersive settings panel",
+    timelineSyncXaml.Contains("x:Name=\"TimelineSyncToggle\"") &&
+    timelineSyncXaml.Contains("IsChecked=\"{Binding IsTimelineSyncEnabled, Mode=TwoWay}\"") &&
+    timelineSyncXaml.Contains("TimelineSyncButtonText") &&
+    timelineSyncXaml.Contains("NextVideoStartText") &&
+    timelineSyncXaml.Contains("PreviousVideoStartText") &&
+    timelineSyncXaml.Contains("x:Name=\"SettingsPanel\"") &&
+    timelineSyncXaml.IndexOf("x:Name=\"SettingsPanel\"", StringComparison.Ordinal) <
+        timelineSyncXaml.IndexOf("x:Name=\"TimelineSyncToggle\"", StringComparison.Ordinal) &&
+    !timelineSyncXaml.Contains("x:Name=\"MoreToggle\"") &&
+    !timelineSyncXaml.Contains("x:Name=\"MoreMenuPanel\"") &&
+    timelineSyncVm.Contains("public bool IsTimelineSyncEnabled") &&
+    timelineSyncVm.Contains("Playback.TimelineSync") &&
+    timelineSyncVm.Contains("IsTimelineSyncEnabled ? CaptureCurrentProgressFraction() : null") &&
+    Read("src", "EmbyLauncher.Core", "Models", "Settings.cs").Contains("public bool TimelineSync"));
+Check("Video player exposes Filter toggle and in-player folder queue filter panel",
+    timelineSyncXaml.Contains("x:Name=\"FilterToggle\"") &&
+    timelineSyncXaml.Contains("IsChecked=\"{Binding IsFilterPanelOpen, Mode=TwoWay}\"") &&
+    timelineSyncXaml.Contains("x:Name=\"QueueFilterPanel\"") &&
+    timelineSyncXaml.Contains("FilteredQueue") &&
+    timelineSyncXaml.Contains("QueueFilterText") &&
+    timelineSyncVm.Contains("public bool IsFilterPanelOpen") &&
+    timelineSyncVm.Contains("PlayFromFilteredQueueAsync") &&
+    timelineSyncCode.Contains("OnFilteredQueueDoubleClick"));
+Check("Details page is hidden from normal navigation but kept for later use",
+    Read("src", "EmbyLauncher.App", "ViewModels", "AppViewModels.cs")
+        .Contains("IsDetailsPageEnabled => false") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "AppViewModels.cs")
+        .Contains("Details requested for") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "PlayerViewModels.cs")
+        .Contains("_main.GoBackAsync();") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "AppViewModels.cs")
+        .Contains("Navigate(AppPage.Dashboard, resetHistory: true)") &&
+    !dashboardXaml.Contains("FeaturedDetailsCommand"));
+Check("Timeline Sync persists the preference and dynamic preview updates with position",
+    timelineSyncVm.Contains("OnPropertyChanged(nameof(NextVideoStartText))") &&
+    timelineSyncVm.Contains("_nextAdjacent") &&
+    timelineSyncVm.Contains("NextTargetTicks") &&
+    timelineSyncVm.Contains("public string NextVideoOverlayToolTip") &&
+    timelineSyncXaml.Contains("NextVideoStartText") &&
+    timelineSyncXaml.Contains("PreviousVideoStartText"));
+Check("Video player uses wheel and configurable keyboard video navigation without floating prev/next buttons",
+    !videoPlayerXaml.Contains("PreviousVideoOverlayButton") &&
+    !videoPlayerXaml.Contains("NextVideoOverlayButton") &&
+    !videoPlayerXaml.Contains("NavButtonsHost") &&
+    !videoPlayerXaml.Contains("GlassNavEdgeButton") &&
+    videoPlayerXaml.Contains("PreviewMouseWheel=\"OnPreviewMouseWheel\"") &&
+    videoPlayerCode.Contains("OnPreviewMouseWheel") &&
+    videoPlayerCode.Contains("IsInteractiveSource") &&
+    timelineSyncVm.Contains("TryNavigateWithWheel") &&
+    timelineSyncVm.Contains("TryHandleNavigationShortcut") &&
+    timelineSyncVm.Contains("WheelNavigationEnabled") &&
+    timelineSyncVm.Contains("PlayerKeyboardNavigationEnabled") &&
+    timelineSyncVm.Contains("PreviousVideoShortcut") &&
+    timelineSyncVm.Contains("NextVideoShortcut") &&
+    Read("src", "EmbyLauncher.Core", "Models", "Settings.cs").Contains("public bool WheelNavigationEnabled") &&
+    Read("src", "EmbyLauncher.App", "Views", "SettingsView.xaml").Contains("PlaybackWheelNavigationEnabled") &&
+    Read("src", "EmbyLauncher.App", "Views", "SettingsView.xaml").Contains("PlaybackPreviousVideoShortcut"));
+Check("Video player shows chapter markers on the timeline and keeps chapter navigation separate",
+    videoPlayerXaml.Contains("x:Name=\"ChapterMarkersCanvas\"") &&
+    videoPlayerXaml.Contains("PreviousChapterCommand") &&
+    videoPlayerXaml.Contains("NextChapterCommand") &&
+    videoPlayerCode.Contains("UpdateChapterMarkers") &&
+    timelineSyncVm.Contains("PreviousChapterAsync") &&
+    timelineSyncVm.Contains("NextChapterAsync") &&
+    timelineSyncVm.Contains("GoToChapterAsync") &&
+    timelineSyncVm.Contains("SeekAsync(target.Value)"));
+Check("Immersive player has rounded 16:9 stage, transient feedback and expandable volume",
+    videoPlayerXaml.Contains("x:Name=\"VideoFrame\"") &&
+    videoPlayerXaml.Contains("RoundedCornerMask") &&
+    videoPlayerCode.Contains("UpdateFrameLayout") &&
+    videoPlayerXaml.Contains("x:Name=\"PlaybackFeedback\"") &&
+    videoPlayerCode.Contains("ShowPlaybackFeedback") &&
+    videoPlayerXaml.Contains("x:Name=\"VolumeArea\"") &&
+    videoPlayerXaml.Contains("x:Name=\"VolumeBar\"") &&
+    videoPlayerCode.Contains("ExpandVolume") &&
+    videoPlayerCode.Contains("CollapseVolume"));
 
 Console.WriteLine();
 Console.WriteLine("== Native clipboard guard ==");
@@ -1127,9 +1278,11 @@ Check("Renaming a profile persists",
     new SettingsManager(profileLogger, profileDir).FindProfile(remote.Id)?.Name == "Family");
 
 var duplicate = reloaded.DuplicateProfile(home.Id);
-Check("Duplicating a profile copies its configuration and credential",
+Check("Duplicating a profile copies configuration with a fresh DeviceId and no credentials",
     duplicate is not null && duplicate.Id != home.Id &&
-    reloaded.LoadCredentials(duplicate!.Id).ApiKey == "key-one" &&
+    duplicate.DeviceId != home.DeviceId &&
+    reloaded.LoadCredentials(duplicate!.Id).ApiKey is null &&
+    !duplicate.RememberCredentials &&
     duplicate.Name.Contains("(copy)"));
 
 reloaded.SetDefaultProfile(remote.Id);
@@ -1141,6 +1294,26 @@ var afterDelete = new SettingsManager(profileLogger, profileDir);
 Check("Deleting a profile removes it and its secret",
     afterDelete.FindProfile(home.Id) is null && afterDelete.LoadCredentials(home.Id).ApiKey is null);
 try { Directory.Delete(profileDir, true); } catch { /* best effort */ }
+
+Console.WriteLine();
+Console.WriteLine("== Settings backup & unreadable-config preservation ==");
+{
+    var backupDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "settings-backup-" + Guid.NewGuid().ToString("N"));
+    var backupLogger = new AppLogger(backupDir);
+    var backupSettings = new SettingsManager(backupLogger, backupDir);
+    backupSettings.AddOrUpdateProfile(new ServerProfile { Name = "First", Url = "http://127.0.0.1:8096" });
+    backupSettings.AddOrUpdateProfile(new ServerProfile { Name = "Second", Url = "http://127.0.0.1:8097" });
+    var backupFile = Path.Combine(backupDir, "settings.json.bak");
+    Check("Saving settings keeps a last-known-good backup",
+        File.Exists(backupFile) && File.ReadAllText(backupFile).Contains("First", StringComparison.Ordinal));
+    File.WriteAllText(Path.Combine(backupDir, "settings.json"), "{ not valid json !!");
+    var recoveredSettings = new SettingsManager(backupLogger, backupDir);
+    Check("Unreadable settings.json is preserved and the backup is restored instead of silently starting empty",
+        !recoveredSettings.SettingsLoadFailed &&
+        recoveredSettings.Current.Profiles.Any(p => p.Name == "First") &&
+        Directory.GetFiles(backupDir, "settings.json.corrupt-*").Length == 1);
+    try { Directory.Delete(backupDir, true); } catch { /* best effort */ }
+}
 
 Console.WriteLine();
 Console.WriteLine("== Session restore ==");
@@ -1169,6 +1342,8 @@ using (var stub = new StubEmbyServer())
         connection.DisconnectAsync().GetAwaiter().GetResult();
         Check("Disconnecting preserves the saved profile",
             restoreSettings.FindProfile(saved.Id) is not null);
+        Check("Disconnecting keeps the saved credential for a later reconnect",
+            restoreSettings.LoadCredentials(saved.Id).AccessToken == StubEmbyServer.ValidToken);
     }
 
     var expired = new ServerProfile { Name = "Expired", Url = stub.Url, AuthMethod = AuthMethod.AccessToken };
@@ -1201,7 +1376,229 @@ using (var stub = new StubEmbyServer())
         restoreSettings.FindProfile(offline.Id) is not null &&
         restoreSettings.LoadCredentials(offline.Id).AccessToken == "stored" &&
         offline.LastStatus == ConnectionStatus.ServerUnreachable);
+
+    // Retry after the server becomes reachable again.
+    var latePort = FreePort();
+    var delayed = new ServerProfile
+    {
+        Name = "Delayed", Url = $"http://127.0.0.1:{latePort}", AuthMethod = AuthMethod.AccessToken,
+        UserId = StubEmbyServer.UserId
+    };
+    restoreSettings.AddOrUpdateProfile(delayed);
+    restoreSettings.SaveCredentials(new CredentialBundle { ProfileId = delayed.Id, AccessToken = StubEmbyServer.ValidToken });
+    using (var connection = new ConnectionManager(restoreSettings, restoreLogger))
+    {
+        var first = connection.RestoreAsync().GetAwaiter().GetResult();
+        Check("Failed restore keeps the saved token for a later retry",
+            !first.Success &&
+            restoreSettings.LoadCredentials(delayed.Id).AccessToken == StubEmbyServer.ValidToken &&
+            !connection.IsConnected, first.Error);
+        using var lateStub = new StubEmbyServer(latePort);
+        var retry = connection.RestoreAsync().GetAwaiter().GetResult();
+        Check("Retry after the server becomes available reconnects with the saved token",
+            retry.Success && connection.IsConnected && connection.User?.Id == StubEmbyServer.UserId &&
+            connection.Profile?.Id == delayed.Id &&
+            restoreSettings.FindProfile(delayed.Id)?.LastStatus == ConnectionStatus.Connected,
+            $"{retry.Error} issue={retry.Issue}");
+        connection.DisconnectAsync().GetAwaiter().GetResult();
+    }
+
+    // Logout preserves the saved account; switching between two saved accounts updates the active context.
+    using (var stubA = new StubEmbyServer())
+    using (var stubB = new StubEmbyServer())
+    {
+        var switchDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "switch-" + Guid.NewGuid().ToString("N"));
+        var switchLogger = new AppLogger(switchDir);
+        var switchSettings = new SettingsManager(switchLogger, switchDir);
+        var profileA = new ServerProfile { Name = "Account A", Url = stubA.Url, AuthMethod = AuthMethod.AccessToken, UserId = StubEmbyServer.UserId };
+        var profileB = new ServerProfile { Name = "Account B", Url = stubB.Url, AuthMethod = AuthMethod.AccessToken, UserId = StubEmbyServer.UserId };
+        switchSettings.AddOrUpdateProfile(profileA);
+        switchSettings.SaveCredentials(new CredentialBundle { ProfileId = profileA.Id, AccessToken = StubEmbyServer.ValidToken });
+        switchSettings.AddOrUpdateProfile(profileB);
+        switchSettings.SaveCredentials(new CredentialBundle { ProfileId = profileB.Id, AccessToken = StubEmbyServer.ValidToken });
+        switchSettings.SetActiveProfile(profileA.Id);
+        using var switchConnection = new ConnectionManager(switchSettings, switchLogger);
+        var start = switchConnection.RestoreAsync().GetAwaiter().GetResult();
+        Check("First saved account restores and selects its endpoint",
+            start.Success && switchConnection.Profile?.Id == profileA.Id &&
+            switchConnection.Api?.BaseUrl == stubA.Url && switchConnection.User?.Id == StubEmbyServer.UserId,
+            start.Error);
+        var switchedB = switchConnection.ReconnectAsync(profileB).GetAwaiter().GetResult();
+        Check("Switching to a second saved account updates session and server context",
+            switchedB.Success && switchConnection.Profile?.Id == profileB.Id &&
+            switchConnection.Api?.BaseUrl == stubB.Url &&
+            switchSettings.Current.ActiveProfileId == profileB.Id,
+            switchedB.Error);
+        var switchedA = switchConnection.ReconnectAsync(profileA).GetAwaiter().GetResult();
+        Check("Switching back restores the original saved account",
+            switchedA.Success && switchConnection.Profile?.Id == profileA.Id &&
+            switchConnection.Api?.BaseUrl == stubA.Url,
+            switchedA.Error);
+        switchConnection.DisconnectAsync(revokeToken: false, clearSecrets: false).GetAwaiter().GetResult();
+        Check("Logout clears the active session but preserves saved account credentials",
+            !switchConnection.IsConnected && switchConnection.Profile is null &&
+            switchSettings.Current.Profiles.Count == 2 &&
+            switchSettings.LoadCredentials(profileA.Id).AccessToken == StubEmbyServer.ValidToken &&
+            switchSettings.LoadCredentials(profileB.Id).AccessToken == StubEmbyServer.ValidToken);
+        try { Directory.Delete(switchDir, true); } catch { /* best effort */ }
+    }
+
     try { Directory.Delete(restoreDir, true); } catch { /* best effort */ }
+}
+
+Console.WriteLine();
+Console.WriteLine("== Saved endpoint recovery & server identity verification ==");
+using (var recStub = new StubEmbyServer())
+{
+    var recDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "recovery-" + Guid.NewGuid().ToString("N"));
+    var recLogger = new AppLogger(recDir);
+    var recSettings = new SettingsManager(recLogger, recDir);
+    recSettings.Current.HttpTimeoutSeconds = 5;
+    recSettings.Save();
+
+    using var udpListener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var udpPort = ((IPEndPoint)udpListener.Client.LocalEndPoint!).Port;
+    var recDiscovery = new ServerDiscoveryService(recLogger,
+        new IPEndPoint(IPAddress.Loopback, udpPort), IPAddress.Any);
+    using var udpCts = new CancellationTokenSource();
+    var probes = 0;
+    var responder = Task.Run(async () =>
+    {
+        while (!udpCts.IsCancellationRequested)
+        {
+            try
+            {
+                var received = await udpListener.ReceiveAsync(udpCts.Token);
+                Interlocked.Increment(ref probes);
+                var reply = Encoding.UTF8.GetBytes(
+                    "{\"Name\":\"Stub Emby\",\"Id\":\"" + StubEmbyServer.ServerId +
+                    "\",\"Address\":\"127.0.0.1:" + recStub.Port + "\"}");
+                await udpListener.SendAsync(reply, reply.Length, received.RemoteEndPoint);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
+        }
+    });
+
+    try
+    {
+        // 1. Stale saved IP -> discovery matches the stable Emby server id -> saved token reused.
+        var staleProfile = new ServerProfile
+        {
+            Name = "Stale IP", Url = $"http://127.0.0.1:{FreePort()}",
+            AuthMethod = AuthMethod.AccessToken, ServerId = StubEmbyServer.ServerId,
+            UserId = StubEmbyServer.UserId, Username = StubEmbyServer.Username
+        };
+        recSettings.AddOrUpdateProfile(staleProfile);
+        recSettings.SaveCredentials(new CredentialBundle
+        {
+            ProfileId = staleProfile.Id, AccessToken = StubEmbyServer.ValidToken
+        });
+        using (var recConnection = new ConnectionManager(recSettings, recLogger, discoveryService: recDiscovery))
+        {
+            var result = recConnection.RestoreAsync().GetAwaiter().GetResult();
+            Check("Saved connection recovers a changed endpoint via discovery matching the stable server id",
+                result.Success && recConnection.IsConnected &&
+                recSettings.FindProfile(staleProfile.Id)?.Url == recStub.Url &&
+                recConnection.User?.Id == StubEmbyServer.UserId,
+                $"success={result.Success} issue={result.Issue} error={result.Error} url={recSettings.FindProfile(staleProfile.Id)?.Url}");
+            Check("Recovered connection keeps the saved user and token context",
+                recConnection.Api?.Token == StubEmbyServer.ValidToken &&
+                recConnection.User?.Name == StubEmbyServer.Username &&
+                recConnection.Profile?.ServerId == StubEmbyServer.ServerId);
+            var logText = File.Exists(recLogger.LogPath) ? File.ReadAllText(recLogger.LogPath) : string.Empty;
+            Check("Endpoint recovery logs verified identity without leaking the access token",
+                logText.Contains("endpoint verified", StringComparison.OrdinalIgnoreCase) &&
+                !logText.Contains(StubEmbyServer.ValidToken, StringComparison.Ordinal));
+            recConnection.DisconnectAsync().GetAwaiter().GetResult();
+        }
+
+        // 2. Discovery silent -> local loopback fallback with verified identity.
+        using var silentListener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var silentPort = ((IPEndPoint)silentListener.Client.LocalEndPoint!).Port;
+        var silentDiscovery = new ServerDiscoveryService(recLogger,
+            new IPEndPoint(IPAddress.Loopback, silentPort), IPAddress.Any);
+        var loopProfile = new ServerProfile
+        {
+            Name = "Stale Local", Url = $"http://127.0.0.2:{recStub.Port}",
+            AuthMethod = AuthMethod.AccessToken, ServerId = StubEmbyServer.ServerId,
+            UserId = StubEmbyServer.UserId
+        };
+        recSettings.AddOrUpdateProfile(loopProfile);
+        recSettings.SaveCredentials(new CredentialBundle
+        {
+            ProfileId = loopProfile.Id, AccessToken = StubEmbyServer.ValidToken
+        });
+        using (var loopConnection = new ConnectionManager(recSettings, recLogger, discoveryService: silentDiscovery))
+        {
+            var result = loopConnection.RestoreAsync().GetAwaiter().GetResult();
+            Check("Stale local address falls back to a verified loopback endpoint and restores the saved token",
+                result.Success && loopConnection.IsConnected &&
+                recSettings.FindProfile(loopProfile.Id)?.Url == recStub.Url,
+                $"success={result.Success} issue={result.Issue} error={result.Error} url={recSettings.FindProfile(loopProfile.Id)?.Url}");
+            loopConnection.DisconnectAsync().GetAwaiter().GetResult();
+        }
+
+        // 3. Endpoint returning a different stable server id must not receive credentials.
+        var wrongIdProfile = new ServerProfile
+        {
+            Name = "Wrong Identity", Url = recStub.Url, AuthMethod = AuthMethod.AccessToken,
+            ServerId = "different-server-id", UserId = StubEmbyServer.UserId
+        };
+        recSettings.AddOrUpdateProfile(wrongIdProfile);
+        recSettings.SaveCredentials(new CredentialBundle
+        {
+            ProfileId = wrongIdProfile.Id, AccessToken = StubEmbyServer.ValidToken
+        });
+        var requestsBefore = recStub.Requests.Count;
+        using (var mismatchConnection = new ConnectionManager(recSettings, recLogger, discoveryService: recDiscovery))
+        {
+            var result = mismatchConnection.RestoreAsync().GetAwaiter().GetResult();
+            var newRequests = recStub.Requests.Skip(requestsBefore).ToList();
+            Check("A server with a different stable id is rejected before credentials are sent",
+                !result.Success && result.Issue == AuthIssue.ServerIdentityMismatch &&
+                !mismatchConnection.IsConnected &&
+                newRequests.All(r => !r.Path.Contains("AuthenticateByName", StringComparison.OrdinalIgnoreCase) &&
+                                     !r.Path.Equals("/System/Info", StringComparison.OrdinalIgnoreCase)),
+                $"issue={result.Issue} error={result.Error} paths={string.Join(",", newRequests.Select(r => r.Path))}");
+            Check("Identity mismatch preserves the saved endpoint and credential",
+                recSettings.FindProfile(wrongIdProfile.Id)?.Url == recStub.Url &&
+                recSettings.LoadCredentials(wrongIdProfile.Id).AccessToken == StubEmbyServer.ValidToken &&
+                wrongIdProfile.LastStatus == ConnectionStatus.ServerIdentityMismatch);
+        }
+
+        // 4. Concurrent restore attempts share one recovery/discovery pass.
+        var concurrentProfile = new ServerProfile
+        {
+            Name = "Concurrent", Url = $"http://127.0.0.1:{FreePort()}",
+            AuthMethod = AuthMethod.AccessToken, ServerId = StubEmbyServer.ServerId,
+            UserId = StubEmbyServer.UserId
+        };
+        recSettings.AddOrUpdateProfile(concurrentProfile);
+        recSettings.SaveCredentials(new CredentialBundle
+        {
+            ProfileId = concurrentProfile.Id, AccessToken = StubEmbyServer.ValidToken
+        });
+        var probesBefore = Volatile.Read(ref probes);
+        using (var concurrentConnection = new ConnectionManager(recSettings, recLogger, discoveryService: recDiscovery))
+        {
+            var t1 = concurrentConnection.RestoreAsync();
+            var t2 = concurrentConnection.RestoreAsync();
+            Task.WhenAll(t1, t2).GetAwaiter().GetResult();
+            var probesUsed = Volatile.Read(ref probes) - probesBefore;
+            Check("Concurrent restore attempts share one discovery/recovery pass",
+                t1.Result.Success && t2.Result.Success && concurrentConnection.IsConnected && probesUsed == 1,
+                $"p1={t1.Result.Success} p2={t2.Result.Success} connected={concurrentConnection.IsConnected} probes={probesUsed}");
+            concurrentConnection.DisconnectAsync().GetAwaiter().GetResult();
+        }
+    }
+    finally
+    {
+        udpCts.Cancel();
+        try { udpListener.Dispose(); } catch { /* best effort */ }
+        try { responder.Wait(500); } catch { /* best effort */ }
+        try { Directory.Delete(recDir, true); } catch { /* best effort */ }
+    }
 }
 
 Console.WriteLine();
@@ -1680,18 +2077,81 @@ Check("Previous/next video uses the ordered queue context",
     PlaybackQueueNavigator.Adjacent(queueList, "q-c", 1) is null &&
     PlaybackQueueNavigator.Adjacent(queueList, "missing", 1) is null &&
     PlaybackQueueNavigator.Adjacent(Array.Empty<BaseItemDto>(), "q-a", 1) is null);
-Check("Homepage artwork presets map to sensible widths",
-    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Small") == 125 &&
-    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Medium") == 170 &&
-    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Large") == 220 &&
-    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("ExtraLarge") == 280);
+var mixedQueue = PlaybackQueueNavigator.NormalizeVideoQueue(new[]
+{
+    new BaseItemDto { Id = "movie-a", Name = "Movie A", Type = "Movie", MediaType = "Video" },
+    new BaseItemDto { Id = "folder-1", Name = "Folder", Type = "Folder", IsFolder = true },
+    new BaseItemDto { Id = "movie-b", Name = "Movie B", Type = "Movie", MediaType = "Video" },
+    new BaseItemDto { Id = "music-1", Name = "Song", Type = "Audio", MediaType = "Audio" },
+    new BaseItemDto { Id = "movie-a", Name = "Movie A duplicate", Type = "Movie", MediaType = "Video" }
+}, new BaseItemDto { Id = "movie-b", Name = "Movie B", Type = "Movie", MediaType = "Video" });
+Check("Playback folder queue keeps ordered playable videos and removes containers/duplicates",
+    mixedQueue.Count == 2 && mixedQueue[0].Id == "movie-a" && mixedQueue[1].Id == "movie-b" &&
+    PlaybackQueueNavigator.IsPlayableVideo(new BaseItemDto { Id = "v", Type = "Episode", MediaType = "Video" }) &&
+    !PlaybackQueueNavigator.IsPlayableVideo(new BaseItemDto { Id = "f", Type = "Series", IsFolder = true }) &&
+    !PlaybackQueueNavigator.IsPlayableVideo(new BaseItemDto { Id = "a", Type = "Audio", MediaType = "Audio" }) &&
+    PlaybackQueueNavigator.NormalizeVideoQueue(new[] { new BaseItemDto { Id = "only", Type = "Movie", MediaType = "Video" } },
+        new BaseItemDto { Id = "current", Type = "Movie", MediaType = "Video" })
+        .Select(i => i.Id).SequenceEqual(new[] { "only", "current" }));
+Check("Homepage artwork presets map to larger content-first widths",
+    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Small") == 170 &&
+    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Medium") == 220 &&
+    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("Large") == 280 &&
+    EmbyLauncher.App.ViewModels.SettingsViewModel.ArtworkWidthForPreset("ExtraLarge") == 340 &&
+    new DisplaySettings().HomeArtworkWidth == 220);
 Check("Library density migrates legacy artwork-size presets and explicit density wins",
-    new DisplaySettings().ResolveLibraryDensity() == 6 &&
+    new DisplaySettings().ResolveLibraryDensity() == 5 &&
     new DisplaySettings { LibraryArtworkSize = "Small" }.ResolveLibraryDensity() == 7 &&
-    new DisplaySettings { LibraryArtworkSize = "Large" }.ResolveLibraryDensity() == 5 &&
-    new DisplaySettings { LibraryArtworkSize = "ExtraLarge" }.ResolveLibraryDensity() == 4 &&
-    new DisplaySettings { LibraryArtworkSize = "Custom", LibraryArtworkWidth = 480 }.ResolveLibraryDensity() == 3 &&
+    new DisplaySettings { LibraryArtworkSize = "Large" }.ResolveLibraryDensity() == 4 &&
+    new DisplaySettings { LibraryArtworkSize = "ExtraLarge" }.ResolveLibraryDensity() == 3 &&
+    new DisplaySettings { LibraryArtworkSize = "Custom", LibraryArtworkWidth = 480 }.ResolveLibraryDensity() == 2 &&
     new DisplaySettings { LibraryArtworkSize = "Small", LibraryDensity = 9 }.ResolveLibraryDensity() == 9);
+Check("Home section headings resolve the matching Emby library target",
+    new Func<bool>(() =>
+    {
+        var libraries = new List<BaseItemDto>
+        {
+            new BaseItemDto { Id = "lib-movies", Name = "Movies", CollectionType = "movies", Type = "CollectionFolder" },
+            new BaseItemDto { Id = "lib-tv", Name = "TV Shows", CollectionType = "tvshows", Type = "CollectionFolder" },
+            new BaseItemDto { Id = "lib-music", Name = "Music", CollectionType = "music", Type = "CollectionFolder" }
+        };
+        return EmbyLauncher.App.ViewModels.HomeSectionNavigation.ResolveLibraryTarget(
+                   libraries, "movies", null, "Latest Movies")?.Id == "lib-movies" &&
+               EmbyLauncher.App.ViewModels.HomeSectionNavigation.ResolveLibraryTarget(
+                   libraries, null, null, "Latest TV Shows",
+                   new List<BaseItemDto> { new() { Type = "Series" } })?.Id == "lib-tv" &&
+               EmbyLauncher.App.ViewModels.HomeSectionNavigation.ResolveLibraryTarget(
+                   libraries, null, "lib-music", "Recently Added")?.Id == "lib-music" &&
+               EmbyLauncher.App.ViewModels.HomeSectionNavigation.ResolveLibraryTarget(
+                   libraries, null, null, "Continue Watching",
+                   new List<BaseItemDto> { new() { Type = "Episode" } })?.Id == "lib-tv" &&
+               EmbyLauncher.App.ViewModels.HomeSectionNavigation.ResolveLibraryTarget(
+                   libraries, null, null, "Latest Music",
+                   new List<BaseItemDto> { new() { Type = "Audio" } })?.Id == "lib-music" &&
+               EmbyLauncher.App.ViewModels.HomeSectionNavigation.ResolveLibraryTarget(
+                   new List<BaseItemDto>(), "movies", null, "Latest Movies") is null;
+    })());
+var legacyLayoutDir = Path.Combine(Path.GetTempPath(), "emby-launcher-tests", "legacy-layout-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(legacyLayoutDir);
+File.WriteAllText(Path.Combine(legacyLayoutDir, "settings.json"), """
+    {
+      "Version": "2",
+      "Display": {
+        "HomeArtworkSize": "Medium",
+        "HomeArtworkWidth": 170,
+        "LibraryDensity": 0,
+        "LibraryArtworkSize": "Medium",
+        "LibraryArtworkWidth": 256
+      }
+    }
+    """);
+var legacyLayoutSettings = new SettingsManager(testLogger, legacyLayoutDir);
+Check("Legacy compact artwork settings migrate once to the larger content-first layout",
+    legacyLayoutSettings.Current.Display.LayoutRevision == 1 &&
+    Math.Abs(legacyLayoutSettings.Current.Display.HomeArtworkWidth - 220) < 0.01 &&
+    legacyLayoutSettings.Current.Display.LibraryDensity == 5 &&
+    legacyLayoutSettings.Current.Display.ResolveLibraryDensity() == 5);
+try { Directory.Delete(legacyLayoutDir, true); } catch { /* best effort */ }
 
 var minLibraryLayout = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(1664, 770, 1);
 var midLibraryLayout = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(1664, 770, 6);
@@ -1776,13 +2236,67 @@ Check("Library grid uses a responsive horizontal WrapPanel and no ListBox scroll
     libraryXaml.Contains("<WrapPanel Orientation=\"Horizontal\"/>") &&
     !libraryXaml.Contains("<ListBox") &&
     libraryXaml.Contains("ItemsControl ItemsSource=\"{Binding Items}\""));
-Check("Library layout fills the content area with symmetric gutters and viewport-aware sizing",
-    libraryXaml.Contains("<Grid Margin=\"16,18,16,12\">") &&
+Check("Library layout fills the content area with symmetric gutters, paging in the toolbar and nav clearance",
+    libraryXaml.Contains("Padding=\"26,2,26,118\"") &&
     libraryGridTemplate.Contains("Margin=\"0,0,16,18\"") &&
     libraryXaml.Contains("SizeChanged=\"OnLibraryScrollViewerSizeChanged\"") &&
+    libraryXaml.Contains("PrevPageCommand") &&
+    libraryXaml.Contains("NextPageCommand") &&
+    !libraryXaml.Contains("Grid.Row=\"4\"") &&
     !libraryXaml.Contains("Margin=\"-"));
 Check("Library media context menu exposes play, favorite and watched actions",
     Headers(mediaMenu).ContainsAll("Play", "Toggle favorite", "Toggle watched"));
+
+var dashboardCode = Read("src", "EmbyLauncher.App", "Views", "DashboardView.xaml.cs");
+Check("Home page owns vertical wheel scrolling for all sections and collections",
+    dashboardXaml.Contains("x:Name=\"HomeScrollViewer\"") &&
+    dashboardXaml.Contains("PreviewMouseWheel=\"OnHomePreviewMouseWheel\"") &&
+    dashboardXaml.Contains("VerticalScrollBarVisibility=\"Auto\"") &&
+    dashboardCode.Contains("OnHomePreviewMouseWheel") &&
+    dashboardCode.Contains("ScrollToVerticalOffset(target)"));
+var mainWindowXamlNow = Read("src", "EmbyLauncher.App", "MainWindow.xaml");
+Check("Persistent video navigation bar stays available on every non-player page",
+    mainWindowXamlNow.Contains("ShowVideoMiniPlayer") &&
+    mainWindowXamlNow.Contains("VideoPlayerVm.PreviousVideoCommand") &&
+    mainWindowXamlNow.Contains("VideoPlayerVm.NextVideoCommand") &&
+    mainWindowXamlNow.Contains("OpenVideoPlayerCommand") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "AppViewModels.cs")
+        .Contains("ShowVideoMiniPlayer"));
+var videoCode = Read("src", "EmbyLauncher.App", "Views", "VideoPlayerView.xaml.cs");
+var catalogCode = Read("src", "EmbyLauncher.App", "ViewModels", "CatalogViewModels.cs");
+Check("Video player uses crossfade veil and animated settings panel without floating prev/next buttons",
+    videoPlayerXaml.Contains("x:Name=\"TransitionVeil\"") &&
+    videoPlayerCode.Contains("AnimateTransitionVeil") &&
+    videoPlayerCode.Contains("AnimateSettingsPanelIn") &&
+    videoPlayerCode.Contains("AnimateSettingsPanelOut") &&
+    videoPlayerCode.Contains("OnSettingsButtonClick") &&
+    videoPlayerCode.Contains("OnCloseSettingsClick") &&
+    videoPlayerCode.Contains("OnAudioButtonClick") &&
+    videoPlayerCode.Contains("OnSubtitlesButtonClick") &&
+    !videoPlayerXaml.Contains("PreviousVideoOverlayButton") &&
+    !videoPlayerXaml.Contains("NextVideoOverlayButton") &&
+    timelineSyncVm.Contains("GoPreviousVideoAsync") &&
+    timelineSyncVm.Contains("GoNextVideoAsync"));
+Check("Media tiles play directly while collections keep library navigation context",
+    catalogCode.Contains("PlayableVideoItems()") &&
+    catalogCode.Contains("CurrentFolderContext()") &&
+    catalogCode.Contains("OpenContainerAsync") &&
+    catalogCode.Contains("ResolveLibraryForContainer") &&
+    catalogCode.Contains("await _main.PlayItemAsync(item, false, PlayableVideoItems(), context);") &&
+    catalogCode.Contains("await _main.OpenLibraryContainerAsync(tile.Item);") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "AppViewModels.cs").Contains("loadLibraries: false") &&
+    !catalogCode.Contains("if (tile.IsPlayable)") == false &&
+    catalogCode.Contains("await _main.PlayItemAsync(tile.Item, false, queue);") &&
+    Read("src", "EmbyLauncher.App", "Views", "Shared.xaml").Contains("MouseAction=\"LeftClick\"") &&
+    !Read("src", "EmbyLauncher.App", "Views", "Shared.xaml").Contains("MouseAction=\"LeftDoubleClick\""));
+Check("Video playback context resolves folders/series and retains queue while navigating",
+    Read("src", "EmbyLauncher.App", "ViewModels", "PlayerViewModels.cs")
+        .Contains("ResolvePlaybackQueueAsync") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "PlayerViewModels.cs")
+        .Contains("PlaybackContextName") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "PlayerViewModels.cs")
+        .Contains("NormalizeVideoQueue") &&
+    dashboardXaml.Contains("OpenSectionCommand"));
 
 Console.WriteLine();
 Console.WriteLine("== Emby Remote protocol, auth, discovery & server ==");
@@ -2436,6 +2950,64 @@ try
             !discoveryText.Contains(remoteToken), discoveryText);
     }
 
+    // PIN regeneration: the SettingsManager forces a new per-install PIN and persists it.
+    var beforePin = remoteSettings.Current.Remote.Pin;
+    var regenResult = remoteSettings.RegenerateRemotePin();
+    var afterPin = remoteSettings.Current.Remote.Pin;
+    Check("Regenerating the remote PIN produces a new 8-digit persisted PIN",
+        regenResult.Success && !string.IsNullOrWhiteSpace(afterPin) && afterPin.Length == 8 &&
+        beforePin != afterPin && !afterPin.Equals("4321"), regenResult.Error ?? string.Empty);
+    // A regenerated PIN is not written plainly into settings.json (it lives in DPAPI).
+    var settingsText = File.ReadAllText(remoteSettings.SettingsFilePath);
+    Check("Regenerated PIN is never serialized into settings.json",
+        !settingsText.Contains(afterPin) && !settingsText.Contains("\"Pin\""), settingsText);
+
+    // Pairing info endpoint returns structured, usable connection data (no hardcoded address).
+    var pairing = RemoteHttp(remoteServer.Port, "GET", "/api/pairing-info");
+    bool pairingOk = false;
+    try
+    {
+        using var pairingDoc = JsonDocument.Parse(pairing.Body);
+        var p = pairingDoc.RootElement.GetProperty("pairing");
+        pairingOk = pairing.Status == 200 &&
+            p.GetProperty("service").GetString() == "emby-launcher-remote" &&
+            p.GetProperty("protocol").GetInt32() == 2 &&
+            p.GetProperty("version").GetString() == "1.0.0" &&
+            p.GetProperty("id").GetString() == "remote-test-instance" &&
+            p.GetProperty("pin").GetString() == "4321" &&
+            p.GetProperty("pinRegenerable").GetBoolean() &&
+            p.GetProperty("tls").GetBoolean() == false &&
+            (p.GetProperty("url").GetString() ?? string.Empty).StartsWith("http://127.0.0.1:") &&
+            p.GetProperty("authModes").EnumerateArray().Any() &&
+            p.GetProperty("lanAddresses").EnumerateArray().Any();
+    }
+    catch { /* checked below */ }
+    Check("Pairing info endpoint exposes receiver address, port, id, protocol version and PIN",
+        pairingOk, pairing.Body);
+
+    // Device disconnect: an authenticated Android controller can be force-disconnected.
+    using (var disconnectWs = new ClientWebSocket())
+    {
+        disconnectWs.ConnectAsync(new Uri($"ws://127.0.0.1:{remoteServer.Port}/ws"), CancellationToken.None)
+            .GetAwaiter().GetResult();
+        WsReceiveJson(disconnectWs);
+        WsSendJson(disconnectWs, "{\"type\":\"auth\",\"pin\":\"4321\",\"client\":\"disconnect-test\",\"deviceName\":\"Disconnect Phone\"}");
+        _ = WsReceiveJson(disconnectWs);
+        var target = remoteServer.GetConnectedDevices()
+            .FirstOrDefault(d => d.DeviceName == "Disconnect Phone")?.ConnectionId;
+        var didDisconnect = target is not null &&
+            remoteServer.DisconnectDeviceAsync(target).GetAwaiter().GetResult();
+        for (var i = 0; i < 40 && target is not null &&
+             remoteServer.GetConnectedDevices().Any(d => d.ConnectionId == target); i++)
+            Thread.Sleep(50);
+        Check("Force-disconnect removes an authenticated Android device from the receiver",
+            didDisconnect && (target is null || !remoteServer.GetConnectedDevices().Any(d => d.ConnectionId == target)));
+        try { disconnectWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None).GetAwaiter().GetResult(); }
+        catch { /* ignore */ }
+    }
+    Check("Disconnecting a non-existent device returns false",
+        remoteServer.DisconnectDeviceAsync("does-not-exist").GetAwaiter().GetResult() == false);
+
     try { remoteWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None).GetAwaiter().GetResult(); }
     catch { /* ignore */ }
     remoteServer.StopAsync().GetAwaiter().GetResult();
@@ -2456,16 +3028,32 @@ var remoteXaml = Read("src", "EmbyLauncher.App", "Views", "RemoteView.xaml");
 Check("Emby Remote page exposes toggle, status, start/stop, addresses, QR, PIN and devices",
     remoteXaml.Contains("IsEnabledSetting") && remoteXaml.Contains("StatusText") &&
     remoteXaml.Contains("StartCommand") && remoteXaml.Contains("StopCommand") &&
+    remoteXaml.Contains("RegeneratePinCommand") && remoteXaml.Contains("DisconnectDeviceCommand") &&
     remoteXaml.Contains("ServerAddress") && remoteXaml.Contains("LanUrls") &&
     remoteXaml.Contains("QrCodeImage") && remoteXaml.Contains("ConnectedDevices") &&
     remoteXaml.Contains("PinText") && remoteXaml.Contains("SecurityText"));
+Check("Emby Remote QR encodes structured pairing info, not just a bare address",
+    remoteXaml.Contains("QrPayload") && remoteXaml.Contains("PairingInfoJson"));
 Check("Emby Remote connected-device Run bindings are one-way (no read-only TwoWay crash)",
     remoteXaml.Contains("Binding Address, Mode=OneWay") &&
     remoteXaml.Contains("Binding ConnectedText, Mode=OneWay") &&
     !remoteXaml.Contains("Run Text=\"{Binding Address}\"") &&
     !remoteXaml.Contains("Run Text=\"{Binding ConnectedText}\""));
-Check("Main window sidebar exposes the Emby Remote page",
-    Read("src", "EmbyLauncher.App", "MainWindow.xaml").Contains("NavigateRemoteCommand"));
+var bottomNavXaml = Read("src", "EmbyLauncher.App", "MainWindow.xaml");
+Check("Floating bottom navigation keeps only media destinations and moves technical pages into Settings",
+    bottomNavXaml.Contains("x:Name=\"BottomNavPill\"") &&
+    bottomNavXaml.Contains("NavigateDashboardCommand") &&
+    bottomNavXaml.Contains("NavigateLibrariesCommand") &&
+    bottomNavXaml.Contains("NavigateSearchCommand") &&
+    bottomNavXaml.Contains("NavigateSettingsCommand") &&
+    !bottomNavXaml.Contains("NavigateRemoteCommand") &&
+    !bottomNavXaml.Contains("NavigateServerCommand") &&
+    !bottomNavXaml.Contains("NavigatePlayersCommand") &&
+    !bottomNavXaml.Contains("NavigateDiagnosticsCommand") &&
+    !bottomNavXaml.Contains("NavigateSetupCommand") &&
+    !bottomNavXaml.Contains("SidebarPanel") &&
+    bottomNavXaml.Contains("OpenAccountSettingsCommand") &&
+    Read("src", "EmbyLauncher.App", "ViewModels", "SettingsViewModels.cs").Contains("SettingsSections.RemoteApp"));
 
 var settingsEditorXaml = Read("src", "EmbyLauncher.App", "Views", "SettingsView.xaml");
 Check("Settings exposes Remote Controls key-binding editor with record/clear/reset/save controls",
@@ -2549,9 +3137,12 @@ try
     // The settings center must expose every requested section.
     var sectionKeys = smokeMain.SettingsVm.Navigation.Select(n => n.Key).ToList();
     Check("Settings center exposes all groups and sections",
-        sectionKeys.Count == 22 &&
+        sectionKeys.Count == 27 &&
         sectionKeys.Contains("app-general") && sectionKeys.Contains("app-playback") &&
         sectionKeys.Contains("app-keyboard") && sectionKeys.Contains("app-remote-controls") &&
+        sectionKeys.Contains("app-users") && sectionKeys.Contains("app-players") &&
+        sectionKeys.Contains("app-remote") && sectionKeys.Contains("app-server-info") &&
+        sectionKeys.Contains("app-diagnostics") &&
         sectionKeys.Contains("user-display") &&
         sectionKeys.Contains("user-home") && sectionKeys.Contains("user-playback") &&
         sectionKeys.Contains("user-subtitles") && sectionKeys.Contains("user-profile") &&
@@ -2562,6 +3153,19 @@ try
         sectionKeys.Contains("server-transcoding") && sectionKeys.Contains("server-database") &&
         sectionKeys.Contains("server-conversions") && sectionKeys.Contains("server-tasks") &&
         sectionKeys.Contains("server-logs"), string.Join(", ", sectionKeys));
+    Check("Users settings exposes saved account management and empty state",
+        smokeMain.SettingsVm.Users.IsEmpty && smokeMain.SettingsVm.Users.AddAccountCommand is not null &&
+        smokeMain.SettingsVm.Users.SwitchAccountCommand is not null);
+    smokeMain.SettingsVm.SelectSection("app-remote");
+    Check("Technical pages are hosted inside the Settings center",
+        smokeMain.SettingsVm.IsEmbeddedSection &&
+        ReferenceEquals(smokeMain.SettingsVm.EmbeddedView, remoteView) &&
+        !smokeMain.SettingsVm.ShowSettingsHeader);
+    smokeMain.SettingsVm.SelectSection("app-users");
+    Check("Settings Users section is a first-class category",
+        smokeMain.SettingsVm.SelectedSectionKey == "app-users" &&
+        smokeMain.SettingsVm.SelectedSectionTitle == "Users");
+    smokeMain.SettingsVm.SelectSection("app-general");
 
     // Homepage artwork-first layout with real tiles + live artwork size setting.
     try
@@ -2595,8 +3199,8 @@ try
         smokeMain.Dashboard.RefreshArtworkMetrics();
         Check("Artwork size setting applies immediately to homepage tiles",
             movieTile.ArtworkWidth > artworkBefore &&
-            Math.Abs(movieTile.ArtworkWidth - 220) < 0.6 &&
-            Math.Abs(episodeTile.ArtworkWidth - Math.Round(220 * 1.8)) < 0.6,
+            Math.Abs(movieTile.ArtworkWidth - 280) < 0.6 &&
+            Math.Abs(episodeTile.ArtworkWidth - Math.Round(280 * 1.8)) < 0.6,
             $"{movieTile.ArtworkWidth}, {episodeTile.ArtworkWidth}");
         smokeMain.SettingsVm.HomeArtworkWidth = 250;
         smokeMain.Dashboard.RefreshArtworkMetrics();
@@ -2694,7 +3298,7 @@ try
         var initialLibraryMetrics = EmbyLauncher.App.ViewModels.LibraryLayoutMetrics.Calculate(
             1664, 770, effectiveLibraryDensity);
         Check("Library tiles use responsive density-based 16:9 metrics",
-            effectiveLibraryDensity == 6 &&
+            effectiveLibraryDensity == 5 &&
             smokeMain.Library.ColumnCount == initialLibraryMetrics.Columns &&
             Math.Abs(libraryTile.ArtworkWidth - initialLibraryMetrics.TileWidth) < 0.6 &&
             Math.Abs(libraryTile.ArtworkHeight - initialLibraryMetrics.TileHeight) < 0.6 &&
@@ -2751,22 +3355,31 @@ try
     try
     {
         var mainWindow = new EmbyLauncher.App.MainWindow { DataContext = smokeMain };
-        Check("Main window is borderless fullscreen with minimal sidebar hooks",
+        Check("Main window is borderless content-first with floating nav pill and no sidebar panel",
             mainWindow.WindowStyle == WindowStyle.None &&
             mainWindow.ResizeMode == ResizeMode.NoResize &&
             mainWindow.WindowState == WindowState.Maximized &&
+            mainWindow.FindName("BottomNavPill") is Border &&
+            mainWindow.FindName("SidebarPanel") is null &&
             smokeMain.IsSidebarCollapsed == smokeSettings.Current.General.SidebarCollapsed &&
             smokeMain.SidebarToggleLabel is "Collapse" or "Expand");
         mainWindow.Close();
     }
     catch (Exception ex)
     {
-        Check("Main window is borderless fullscreen with minimal sidebar hooks", false, ex.Message);
+        Check("Main window is borderless content-first with floating nav pill and no sidebar panel", false, ex.Message);
     }
 
     Check("Keyboard shortcut gestures parse", ShortcutService.TryParseGesture("Ctrl+F", out _) &&
                                               ShortcutService.TryParseGesture("Alt+Left", out _) &&
                                               !ShortcutService.TryParseGesture("not+a+key", out _));
+    Check("Configurable player video-navigation shortcuts parse",
+        ShortcutService.TryParseGesture("Ctrl+Left", out var prevVideoGesture) &&
+        prevVideoGesture.Key == Key.Left && prevVideoGesture.Modifiers == ModifierKeys.Control &&
+        ShortcutService.TryParseGesture("Alt+Shift+Right", out var nextVideoGesture) &&
+        nextVideoGesture.Key == Key.Right &&
+        nextVideoGesture.Modifiers == (ModifierKeys.Alt | ModifierKeys.Shift) &&
+        !ShortcutService.TryParseGesture("Ctrl+NotAKey", out _));
 
     var setupVm = smokeMain.Setup;
     setupVm.Host = "192.168.0.104";
@@ -2781,6 +3394,69 @@ try
         setupVm.EffectiveUrl == "http://192.168.0.104:8096", setupVm.EffectiveUrl);
     Check("Setup view model exposes the Emby Connect and manual sign-in modes",
         setupVm.IsEmbyConnectMode != setupVm.IsManualMode);
+    Check("First-launch wizard starts on Welcome with no saved connection",
+        setupVm.IsWelcomeStep && !setupVm.CanDismissWizard);
+    smokeMain.OpenSetupForAddServer();
+    Check("Adding a server opens method selection without the first-launch welcome",
+        setupVm.IsChooseMethodStep && !setupVm.IsWelcomeStep && setupVm.CanDismissWizard);
+    setupVm.BeginOnboarding();
+    Check("Onboarding can be reset to the Welcome step",
+        setupVm.IsWelcomeStep);
+    setupVm.BeginAddServer();
+    setupVm.GoToManualAddressCommand.Execute(null);
+    setupVm.ServerUrlInput = "not a valid address";
+    setupVm.ManualContinueCommand.Execute(null);
+    Check("Manual address stage validates input before contacting a server",
+        setupVm.IsManualAddressStep && setupVm.HasWizardError && !setupVm.IsBusy);
+    setupVm.BeginOnboarding();
+
+    // Settings → Users account management and recovery flows.
+    var manageProfile = new ServerProfile
+    {
+        Name = "Living Room", ServerName = "Living Room Emby", Url = "http://127.0.0.1:8096",
+        Username = "alice", UserDisplayName = "Alice", AuthMethod = AuthMethod.UserPassword
+    };
+    smokeSettings.AddOrUpdateProfile(manageProfile);
+    Check("Users settings lists saved accounts",
+        smokeMain.SettingsVm.Users.Accounts.Count == 1 &&
+        smokeMain.SettingsVm.Users.Accounts[0].Name == "Living Room Emby" &&
+        smokeMain.SettingsVm.Users.Accounts[0].Username == "Alice");
+    smokeMain.OpenSetupForEdit(manageProfile);
+    Check("Editing a saved server opens the address step without onboarding",
+        setupVm.IsManualAddressStep && setupVm.ServerUrlInput == manageProfile.Url &&
+        setupVm.AuthMethod == AuthMethod.UserPassword && setupVm.CanDismissWizard);
+    smokeMain.OpenSetupForReauthenticate(manageProfile, "Session expired");
+    Check("Reauthentication opens sign-in with the saved username and no password",
+        setupVm.IsSignInStep && setupVm.Username == "alice" && setupVm.Password == string.Empty &&
+        setupVm.WizardError.Contains("Session expired", StringComparison.Ordinal));
+    setupVm.BeginRestoreProblem(manageProfile, new AuthResult
+    {
+        Issue = AuthIssue.ServerUnreachable, Error = "offline"
+    });
+    Check("Temporary server outage keeps the saved profile and does not show onboarding",
+        setupVm.IsConnectionProblemStep && setupVm.CanDismissWizard &&
+        smokeSettings.Current.Profiles.Count == 1 &&
+        setupVm.ConnectionProblemMessage.Contains("safe", StringComparison.OrdinalIgnoreCase));
+    setupVm.BeginRestoreProblem(manageProfile, new AuthResult
+    {
+        Issue = AuthIssue.InvalidCredential, Error = "rejected"
+    });
+    Check("Expired or rejected saved session shows reauthentication",
+        setupVm.IsSignInStep && smokeSettings.Current.Profiles.Count == 1);
+    smokeMain.SettingsVm.Users.Refresh();
+    var manageCard = smokeMain.SettingsVm.Users.Accounts.First();
+    smokeMain.SettingsVm.Users.RemoveAccountCommand.Execute(manageCard);
+    Check("Removing a saved account requests confirmation",
+        smokeMain.SettingsVm.Users.IsRemoveConfirmVisible);
+    smokeMain.SettingsVm.Users.CancelRemoveCommand.Execute(null);
+    Check("Removal confirmation can be cancelled",
+        !smokeMain.SettingsVm.Users.IsRemoveConfirmVisible &&
+        smokeSettings.Current.Profiles.Count == 1);
+    smokeMain.SettingsVm.Users.RemoveAccountCommand.Execute(manageCard);
+    smokeMain.SettingsVm.Users.ConfirmRemoveCommand.Execute(null);
+    Check("Confirmed account removal deletes the saved profile",
+        smokeSettings.Current.Profiles.All(p => p.Id != manageProfile.Id) &&
+        smokeMain.SettingsVm.Users.IsEmpty);
 
     try { Directory.Delete(smokeDir, true); } catch { /* best effort */ }
 }
@@ -2887,6 +3563,14 @@ if (Environment.GetEnvironmentVariable("EMBY_TEST_INTERNAL_PLAYBACK") == "1" && 
 else Console.WriteLine("SKIP  internal playback (set EMBY_TEST_INTERNAL_PLAYBACK=1)");
 
 Console.WriteLine();
+Console.WriteLine("== Percentage playback sync ==");
+PlaybackSyncTests.Run(Check);
+
+Console.WriteLine();
+Console.WriteLine("== Persistence, security, migration & backup regression tests ==");
+PersistenceRegressionTests.Run(Check);
+
+Console.WriteLine();
 Console.WriteLine($"RESULT: {passed} passed, {failures.Count} failed");
 if (failures.Count > 0)
 {
@@ -2927,9 +3611,9 @@ internal sealed class StubEmbyServer : IDisposable
     private readonly object _requestSync = new();
     private readonly List<(string Method, string Path, string Body)> _requests = new();
 
-    public StubEmbyServer()
+    public StubEmbyServer(int port = 0)
     {
-        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener = new TcpListener(IPAddress.Loopback, port);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
@@ -2937,6 +3621,7 @@ internal sealed class StubEmbyServer : IDisposable
 
     public int Port { get; }
     public string Url => $"http://127.0.0.1:{Port}";
+    public volatile bool FailPlaybackReports;
     public IReadOnlyList<(string Method, string Path, string Body)> Requests
     {
         get { lock (_requestSync) return _requests.ToList(); }
@@ -3006,6 +3691,7 @@ internal sealed class StubEmbyServer : IDisposable
                 400 => "Bad Request",
                 401 => "Unauthorized",
                 403 => "Forbidden",
+                500 => "Internal Server Error",
                 _ => "Not Found"
             };
             var head = $"HTTP/1.1 {status} {reason}\r\n" +
@@ -3130,12 +3816,13 @@ internal sealed class StubEmbyServer : IDisposable
                 }
                 """);
 
-        if (method == "POST" && path.Equals("/Sessions/Playing", StringComparison.OrdinalIgnoreCase))
+        if (method == "POST" && (path.Equals("/Sessions/Playing", StringComparison.OrdinalIgnoreCase) ||
+                                 path.Equals("/Sessions/Playing/Progress", StringComparison.OrdinalIgnoreCase) ||
+                                 path.Equals("/Sessions/Playing/Stopped", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (FailPlaybackReports) return (500, "{\"error\":\"simulated playback report failure\"}");
             return (200, "{}");
-        if (method == "POST" && path.Equals("/Sessions/Playing/Progress", StringComparison.OrdinalIgnoreCase))
-            return (200, "{}");
-        if (method == "POST" && path.Equals("/Sessions/Playing/Stopped", StringComparison.OrdinalIgnoreCase))
-            return (200, "{}");
+        }
 
         if (path.Equals($"/Users/{UserId}/Items/Latest", StringComparison.OrdinalIgnoreCase))
             return (200, """

@@ -4,6 +4,10 @@ using EmbyLauncher.App.Services;
 using EmbyLauncher.App.Services.Internal;
 using EmbyLauncher.App.ViewModels;
 using EmbyLauncher.App.Views;
+#if DEV_BUILD
+using EmbyLauncher.App.Demo;
+using EmbyLauncher.Core.Demo;
+#endif
 using EmbyLauncher.Core.Models;
 using EmbyLauncher.Core.Services;
 
@@ -13,6 +17,8 @@ public partial class App : Application
 {
     public static List<object> Views { get; } = new();
     public static AppLogger Logger { get; private set; } = null!;
+    public static StorageLocation Storage { get; private set; } = null!;
+    private static StorageResolutionResult? _storageResolution;
     public static SettingsManager Settings { get; private set; } = null!;
     public static ConnectionManager Connection { get; private set; } = null!;
     public static MainViewModel MainVm { get; private set; } = null!;
@@ -20,6 +26,9 @@ public partial class App : Application
     private static LibVlcEngine? _videoEngine;
     private static LibVlcEngine? _audioEngine;
     private static VideoPlayerViewModel? _videoViewModel;
+#if DEV_BUILD
+    private static DemoEmbyServer? _demoServer;
+#endif
 
 #if DEBUG
     private const bool IsDebugBuild = true;
@@ -29,9 +38,16 @@ public partial class App : Application
 
     public App()
     {
-        // Create the logger before any UI resource is loaded so startup
-        // failures can be recorded in artifacts\debug\logs\launcher.log.
-        Logger = new AppLogger();
+#if DEV_BUILD
+        // Development-only Demo Mode writes to an isolated temporary data
+        // directory, never the user's real settings, credentials or cache.
+        if (DemoMode.IsRequested) DemoMode.PrepareIsolatedStorage();
+#endif
+        // Resolve the centralized data directory before creating the logger so
+        // startup failures are recorded in the same persistent data store.
+        _storageResolution = StorageLocationResolver.Resolve();
+        Storage = _storageResolution.Location;
+        Logger = new AppLogger(Storage.LogsDirectory);
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
@@ -49,9 +65,24 @@ public partial class App : Application
         Logger.Info("Startup", $"Emby External Launcher {version} starting ({(IsDebugBuild ? "Debug" : "Release")} build).");
         Logger.Info("Startup", $"Base directory: {AppContext.BaseDirectory}");
         Logger.Info("Startup", $"Log file: {Logger.LogPath}");
+        Logger.Info("Startup", $"Storage: mode={Storage.Mode}, root={Storage.RootDirectory}, layout=v{StorageLocation.CurrentLayoutVersion}");
+        if (!string.IsNullOrWhiteSpace(_storageResolution?.FallbackReason))
+            Logger.Warning("Storage", _storageResolution!.FallbackReason!);
         Logger.Info("Startup", $"OS: {Environment.OSVersion} | .NET {Environment.Version} | {(Environment.Is64BitProcess ? "64-bit" : "32-bit")} process");
 
-        Settings = new SettingsManager(Logger);
+        var explicitDataOverride = !string.IsNullOrWhiteSpace(
+            Environment.GetEnvironmentVariable(StorageLocationResolver.DataDirectoryEnvironmentVariable));
+        var legacyMigration = explicitDataOverride
+            ? new LegacyStorageMigrationResult()
+            : LegacyStorageMigrator.MigrateIfNeeded(Storage, Logger);
+        if (legacyMigration.MigratedAnything)
+            Logger.Info("Storage", "Legacy data copied into " + Storage.RootDirectory + ": " + string.Join(", ", legacyMigration.MigratedFiles));
+        if (!string.IsNullOrWhiteSpace(legacyMigration.Warning))
+            Logger.Warning("Storage", legacyMigration.Warning!);
+
+        Settings = new SettingsManager(Logger, Storage);
+        if (!string.IsNullOrWhiteSpace(_storageResolution?.FallbackReason))
+            Settings.RecordStorageFallbackReason(_storageResolution.FallbackReason);
         ApplyAppearance();
         ApplyCulture();
         PresentationFormat.Configure(Settings.Current.General);
@@ -133,8 +164,51 @@ public partial class App : Application
         // previous session. Failure is reported on the Emby Remote page and
         // never prevents the launcher from starting.
         _ = MainVm.Remote.InitializeAsync();
+
+#if DEV_BUILD
+        if (DemoMode.IsRequested)
+        {
+            // Development-only Demo Mode: launch directly into a populated
+            // simulated library without requesting or using real credentials.
+            _ = StartDemoModeAsync();
+            return;
+        }
+#endif
         _ = RestoreSessionAsync();
     }
+
+#if DEV_BUILD
+    private static async Task StartDemoModeAsync()
+    {
+        try
+        {
+            Logger.Info("Demo", "Demo Mode requested (" + DemoMode.EnvironmentVariable + "=1).");
+            var catalog = DemoCatalog.Create();
+            var videoPath = DemoVideoProvider.EnsureDemoVideo(Storage.TemporaryCacheDirectory, Logger);
+            _demoServer = DemoEmbyServer.Start(catalog, videoPath);
+            Logger.Info("Demo", "Local demo Emby server listening at " + _demoServer.BaseUrl);
+
+            var result = await Connection.ConnectDemoAsync(_demoServer.BaseUrl);
+            if (!result.Success)
+            {
+                Logger.Warning("Demo", "Demo Mode connection failed: " + (result.Error ?? "unknown error"));
+                MainVm.Navigate(AppPage.Setup, resetHistory: true);
+                MainVm.Setup.BeginOnboarding();
+                return;
+            }
+
+            MainVm.ShowToast("Demo Mode active — simulated local library");
+            await MainVm.OnConnectedAsync(preferHome: true);
+            Logger.Info("Demo", "Demo Mode ready on the Home page.");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Demo", "Demo Mode startup failed", ex);
+            MainVm.Navigate(AppPage.Setup, resetHistory: true);
+            MainVm.Setup.BeginOnboarding();
+        }
+    }
+#endif
 
     /// <summary>
     /// Applies persisted appearance preferences before any view is created:
@@ -202,14 +276,31 @@ public partial class App : Application
 
     private async Task RestoreSessionAsync()
     {
-        if (Settings.ActiveProfile is null) return;
+        var active = Settings.ActiveProfile
+                     ?? Settings.Current.Profiles.FirstOrDefault(p => p.IsDefault)
+                     ?? Settings.Current.Profiles.FirstOrDefault();
+        if (active is null)
+        {
+            // True first launch: show the dedicated welcome onboarding.
+            MainVm.Navigate(AppPage.Setup);
+            MainVm.Setup.BeginOnboarding();
+            return;
+        }
 
         if (!Settings.Current.RememberCredentials)
         {
-            // Nothing secret is stored in this mode: keep the profile visible
-            // and ask for the credential again instead of pretending to restore.
+            // Nothing secret may remain stored in this mode: keep the profile
+            // visible and ask for the credential again instead of onboarding.
+            Settings.ClearAllProfileCredentials();
+            Settings.ClearConnectSession();
             MainVm.Navigate(AppPage.Setup);
-            MainVm.Setup.Reload();
+            MainVm.Setup.BeginReauthenticate(active, "Credential storage is disabled. Enter your password to reconnect to your saved server.");
+            return;
+        }
+        if (!active.RememberCredentials)
+        {
+            MainVm.Navigate(AppPage.Setup);
+            MainVm.Setup.BeginReauthenticate(active, "This account is not set to remember credentials. Enter your password to reconnect.");
             return;
         }
 
@@ -222,15 +313,20 @@ public partial class App : Application
                 return;
             }
 
-            Logger.Info("Startup", "No session restored: " + (result.Error ?? "authentication required"));
+            Logger.Info("Startup", $"No session restored: issue={result.Issue} error={result.Error ?? "authentication required"}");
             MainVm.Navigate(AppPage.Setup);
-            MainVm.Setup.Reload();
+            MainVm.Setup.BeginRestoreProblem(active, result);
         }
         catch (Exception ex)
         {
             Logger.Error("Startup", "Session restore failed", ex);
             MainVm.Navigate(AppPage.Setup);
-            MainVm.Setup.Reload();
+            MainVm.Setup.BeginRestoreProblem(active, new AuthResult
+            {
+                Success = false,
+                Issue = AuthIssue.NetworkError,
+                Error = ex.Message
+            });
         }
     }
 
@@ -269,19 +365,34 @@ public partial class App : Application
         {
             Logger.Warning("Remote", $"Remote server shutdown failed: {ex.Message}");
         }
-        // Send the Emby playback stop report before the API client is disposed.
+        // Persist the final playback position and give queued reports a bounded
+        // opportunity to reach Emby. Unacknowledged rows remain in SQLite for
+        // replay on the next connection.
         try
         {
             var playback = Connection?.Playback;
             if (playback is not null)
             {
-                Task.Run(() => playback.StopAsync()).Wait(TimeSpan.FromSeconds(3));
+                Task.Run(() => playback.StopAsync()).Wait(TimeSpan.FromSeconds(5));
+                Task.Run(() => playback.FlushPendingReportsAsync(TimeSpan.FromSeconds(2)))
+                    .Wait(TimeSpan.FromSeconds(3));
             }
         }
         catch (Exception ex)
         {
             Logger.Warning("Playback", $"Playback stop during shutdown: {ex.Message}");
         }
+        try
+        {
+            var remaining = Settings?.PlaybackQueue.GetPendingCount() ?? 0;
+            if (remaining > 0)
+                Logger.Warning("Playback", $"{remaining} playback report(s) remain queued for retry after restart.");
+        }
+        catch { /* diagnostics best effort */ }
+#if DEV_BUILD
+        try { _demoServer?.Dispose(); } catch { /* already gone */ }
+        _demoServer = null;
+#endif
         _videoEngine?.Dispose();
         _audioEngine?.Dispose();
         Connection?.Dispose();

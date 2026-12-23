@@ -8,43 +8,56 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Shared.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+            <LinearGradientBrush x:Key="DetailHeroGradient" StartPoint="0,0.15" EndPoint="0,1">
+                <GradientStop Color="#26000000" Offset="0"/>
+                <GradientStop Color="#73000000" Offset="0.5"/>
+                <GradientStop Color="#F2000000" Offset="1"/>
+            </LinearGradientBrush>
         </ResourceDictionary>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel ctx:ContextMenuBehavior.Kind="MediaItem">
-            <Grid Height="280">
-                <Image Source="{Binding BackdropPath}" Stretch="UniformToFill"/>
-                <Border Background="#CC0D1117"/>
-                <StackPanel VerticalAlignment="Bottom" Margin="32,0,32,22">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel ctx:ContextMenuBehavior.Kind="MediaItem" Margin="0,0,0,118">
+            <!-- Full-bleed cinematic backdrop -->
+            <Grid Height="390" ClipToBounds="True">
+                <Image Source="{Binding BackdropPath}" Stretch="UniformToFill"
+                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                <Border Background="{StaticResource DetailHeroGradient}"/>
+                <StackPanel VerticalAlignment="Bottom" Margin="36,0,36,38">
                     <Button Content="← Back to library" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
-                            Command="{Binding BackToLibraryCommand}" Margin="0,0,0,16"/>
-                    <TextBlock Text="{Binding Title}" Style="{StaticResource Heading}" FontSize="30"
+                            Command="{Binding BackToLibraryCommand}" Margin="0,0,0,18"/>
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource Heading}" FontSize="38"
+                               Foreground="White" TextTrimming="CharacterEllipsis"
                                ctx:ContextMenuBehavior.Kind="Text"/>
-                    <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" Margin="0,4,0,0"
-                               ctx:ContextMenuBehavior.Kind="Text"/>
-                    <TextBlock Text="{Binding Tagline}" FontStyle="Italic" Foreground="{StaticResource Accent2Brush}"
-                               Margin="0,6,0,0" TextWrapping="Wrap"
+                    <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" Margin="0,5,0,0"
+                               FontSize="13" ctx:ContextMenuBehavior.Kind="Text"/>
+                    <TextBlock Text="{Binding Tagline}" FontStyle="Italic" Foreground="{StaticResource EmbyGreenBrush}"
+                               Margin="0,7,0,0" TextWrapping="Wrap"
                                Visibility="{Binding Tagline, Converter={StaticResource StrToVis}}"/>
                 </StackPanel>
             </Grid>
 
-            <Grid Margin="32,-50,32,24">
+            <Grid Margin="36,-48,36,28">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="180"/>
+                    <ColumnDefinition Width="220"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="320"/>
+                    <ColumnDefinition Width="300"/>
                 </Grid.ColumnDefinitions>
 
-                <Border Width="170" Height="250" CornerRadius="8" Background="{StaticResource CardBrush}"
+                <Border Width="210" Height="315" CornerRadius="10" Background="{StaticResource CardBrush}"
                         BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" ClipToBounds="True"
                         VerticalAlignment="Top">
-                    <Image Source="{Binding PosterPath}" Stretch="UniformToFill"/>
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="28" ShadowDepth="10" Direction="270"
+                                          Color="#CC000000" Opacity="0.6"/>
+                    </Border.Effect>
+                    <Image Source="{Binding PosterPath}" Stretch="UniformToFill"
+                           RenderOptions.BitmapScalingMode="HighQuality"/>
                 </Border>
 
-                <StackPanel Grid.Column="1" Margin="26,0,26,0">
-                    <WrapPanel Margin="0,0,0,12">
-                        <Button Content="▶  Play" Style="{StaticResource PrimaryButton}" MinWidth="110"
+                <StackPanel Grid.Column="1" Margin="28,42,28,0">
+                    <WrapPanel Margin="0,0,0,14">
+                        <Button Content="▶  Play" Style="{StaticResource PrimaryButton}" MinWidth="120"
                                 Command="{Binding PlayCommand}"/>
                         <Button Content="Stream" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
                                 Command="{Binding PlayTranscodeCommand}" ToolTip="Play using Emby HTTP stream"/>
@@ -55,13 +68,14 @@
                     </WrapPanel>
                     <TextBlock Text="{Binding PlaybackStats}" Foreground="{StaticResource SuccessBrush}"
                                TextWrapping="Wrap" Margin="0,0,0,8" ctx:ContextMenuBehavior.Kind="Text"/>
-                    <TextBlock Text="{Binding Metadata}" Foreground="{StaticResource Accent2Brush}"
+                    <TextBlock Text="{Binding Metadata}" Foreground="{StaticResource EmbyGreenBrush}"
                                TextWrapping="Wrap" Margin="0,0,0,10" ctx:ContextMenuBehavior.Kind="Text"/>
-                    <TextBlock Text="{Binding Overview}" TextWrapping="Wrap" LineHeight="22"
+                    <TextBlock Text="{Binding Overview}" TextWrapping="Wrap" LineHeight="23" FontSize="14"
+                               Foreground="{StaticResource TextBrush}"
                                ctx:ContextMenuBehavior.Kind="Text"/>
                 </StackPanel>
 
-                <StackPanel Grid.Column="2">
+                <StackPanel Grid.Column="2" Margin="0,42,0,0">
                     <Border Style="{StaticResource Card}" Margin="0,0,0,10">
                         <StackPanel>
                             <TextBlock Text="AUDIO TRACKS" Style="{StaticResource Muted}" FontSize="10"/>
@@ -80,7 +94,7 @@
             </Grid>
 
             <!-- Metadata grid -->
-            <Grid Margin="32,0,32,26">
+            <Grid Margin="36,0,36,28">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="*"/>
@@ -120,8 +134,8 @@
                 </Border>
             </Grid>
 
-            <StackPanel Margin="32,0,32,40" Visibility="{Binding IsFolder, Converter={StaticResource BoolToVis}}">
-                <TextBlock Text="Contents" Style="{StaticResource Subheading}" Margin="0,0,0,10"/>
+            <StackPanel Margin="36,0,36,0" Visibility="{Binding IsFolder, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="Contents" Style="{StaticResource Subheading}" FontSize="20" Margin="0,0,0,12"/>
                 <ItemsControl ItemsSource="{Binding Children}" ItemTemplate="{StaticResource PosterTile}">
                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                 </ItemsControl>

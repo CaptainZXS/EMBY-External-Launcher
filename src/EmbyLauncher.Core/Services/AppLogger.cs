@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace EmbyLauncher.Core.Services;
 
@@ -16,17 +15,32 @@ public sealed class LogEntry
 }
 
 /// <summary>
-/// Thread-safe ring-buffer logger with a plain-text sink. Secrets are redacted
-/// before an entry is stored or written to disk.
+/// Thread-safe ring-buffer logger with a rotating plain-text sink. Secrets are
+/// redacted by the centralized sanitizer before an entry is stored or written.
 /// </summary>
 public sealed class AppLogger
 {
     private readonly object _gate = new();
     private readonly string _logPath;
     private const int MaxEntries = 2000;
+    public const long DefaultMaxLogBytes = 5 * 1024 * 1024;
+    public const int DefaultRetainedLogFiles = 5;
+    private readonly long _maxLogBytes;
+    private readonly int _retainedLogFiles;
 
     public ObservableCollection<LogEntry> Entries { get; } = new();
     public event EventHandler? EntryAdded;
+
+    /// <summary>Last failure writing to the log sink; diagnostics only, never a secret.</summary>
+    public string? LastWriteError { get; private set; }
+    public long CurrentLogSizeBytes
+    {
+        get
+        {
+            try { return File.Exists(_logPath) ? new FileInfo(_logPath).Length : 0; }
+            catch { return 0; }
+        }
+    }
 
     /// <summary>
     /// Optional UI synchronization context. When set, entries are added to
@@ -35,62 +49,34 @@ public sealed class AppLogger
     /// </summary>
     public SynchronizationContext? UiContext { get; set; }
 
-    /// <summary>Full path of the plain-text log file written by this logger.</summary>
     public string LogPath => _logPath;
-
-    /// <summary>Directory containing the log file.</summary>
     public string LogDirectory => Path.GetDirectoryName(_logPath) ?? string.Empty;
 
-    public AppLogger(string? logDirectory = null)
+    public AppLogger(string? logDirectory = null, long maxLogBytes = DefaultMaxLogBytes,
+        int retainedLogFiles = DefaultRetainedLogFiles)
     {
-        var dir = logDirectory ?? ResolveLogDirectory();
+        string dir;
+        if (logDirectory is null)
+        {
+            var location = StorageLocationResolver.Resolve(persistLocator: false).Location;
+            dir = location.LogsDirectory;
+        }
+        else
+        {
+            dir = logDirectory;
+        }
+        _maxLogBytes = Math.Max(64 * 1024, maxLogBytes);
+        _retainedLogFiles = Math.Clamp(retainedLogFiles, 1, 20);
         Directory.CreateDirectory(dir);
         _logPath = Path.Combine(dir, "launcher.log");
+        RotateIfNeeded(0);
         Info("App", $"Log started: {_logPath}");
-    }
-
-    /// <summary>
-    /// Development builds keep logs next to the executable (artifacts\debug\logs)
-    /// so they are easy to find. An explicit EMBY_LAUNCHER_LOG_DIR wins, and a
-    /// read-only install location falls back to LocalAppData.
-    /// </summary>
-    private static string ResolveLogDirectory()
-    {
-        var overrideDir = Environment.GetEnvironmentVariable("EMBY_LAUNCHER_LOG_DIR");
-        if (!string.IsNullOrWhiteSpace(overrideDir) && TryPrepareDirectory(overrideDir))
-            return overrideDir;
-
-        var portable = Path.Combine(AppContext.BaseDirectory, "logs");
-        if (TryPrepareDirectory(portable))
-            return portable;
-
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Emby External Launcher", "logs");
-    }
-
-    private static bool TryPrepareDirectory(string dir)
-    {
-        try
-        {
-            Directory.CreateDirectory(dir);
-            var probe = Path.Combine(dir, ".write-probe");
-            File.WriteAllText(probe, string.Empty);
-            File.Delete(probe);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
     }
 
     public void Debug(string category, string message) => Add(LogLevel.Debug, category, message);
     public void Info(string category, string message) => Add(LogLevel.Info, category, message);
     public void Warning(string category, string message) => Add(LogLevel.Warning, category, message);
     public void Error(string category, string message, Exception? ex = null) =>
-        // ex.ToString() keeps the exception type, message, inner exceptions and
-        // the complete stack trace; Redact() scrubs credentials before writing.
         Add(LogLevel.Error, category, ex is null ? message : $"{message}: {ex}");
 
     public void Clear() => RunOnUi(() =>
@@ -118,11 +104,19 @@ public sealed class AppLogger
         {
             try
             {
-                File.AppendAllText(_logPath, entry + Environment.NewLine, Encoding.UTF8);
+                var line = entry + Environment.NewLine;
+                var bytes = Encoding.UTF8.GetBytes(line);
+                RotateIfNeeded(bytes.Length);
+                using var stream = new FileStream(_logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush();
+                LastWriteError = null;
             }
-            catch
+            catch (Exception ex)
             {
-                // Logging must never break the application.
+                // Logging must never break the application, but keep a diagnostic
+                // marker rather than silently pretending the sink is healthy.
+                LastWriteError = ex.Message;
             }
         }
 
@@ -138,10 +132,36 @@ public sealed class AppLogger
         });
     }
 
-    /// <summary>
-    /// Runs a collection update on the UI thread when a context is available;
-    /// otherwise (tests, console hosts) it runs inline.
-    /// </summary>
+    private void RotateIfNeeded(int incomingBytes)
+    {
+        try
+        {
+            if (!File.Exists(_logPath)) return;
+            var length = new FileInfo(_logPath).Length;
+            if (length + incomingBytes <= _maxLogBytes) return;
+
+            for (var index = _retainedLogFiles - 1; index >= 1; index--)
+            {
+                var source = _logPath + "." + index;
+                var destination = _logPath + "." + (index + 1);
+                if (!File.Exists(source)) continue;
+                if (index + 1 > _retainedLogFiles)
+                {
+                    try { File.Delete(source); } catch { /* best effort */ }
+                }
+                else
+                {
+                    try { File.Move(source, destination, overwrite: true); } catch { /* best effort */ }
+                }
+            }
+            try { File.Move(_logPath, _logPath + ".1", overwrite: true); } catch { /* best effort */ }
+        }
+        catch (Exception ex)
+        {
+            LastWriteError = "Log rotation failed: " + ex.Message;
+        }
+    }
+
     private void RunOnUi(Action action)
     {
         var context = UiContext;
@@ -157,19 +177,5 @@ public sealed class AppLogger
             Entries.RemoveAt(Entries.Count - 1);
     }
 
-    private static readonly Regex TokenPattern = new(
-        @"(?i)(api_key=|X-Emby-Token[=:\s]+|""?AccessToken""?\s*[:=]\s*""?)([A-Za-z0-9]{20,})",
-        RegexOptions.Compiled);
-
-    private static readonly Regex SecretFieldPattern = new(
-        @"(?i)(""(Pw|Password|ApiKey|AccessToken)""\s*:\s*"")[^""]*("")",
-        RegexOptions.Compiled);
-
-    public static string Redact(string text)
-    {
-        if (string.IsNullOrEmpty(text)) return text;
-        var result = TokenPattern.Replace(text, m => $"{m.Groups[1].Value}<redacted>");
-        result = SecretFieldPattern.Replace(result, m => $"{m.Groups[1].Value}<redacted>{m.Groups[3].Value}");
-        return result;
-    }
+    public static string Redact(string text) => SensitiveDataSanitizer.Redact(text);
 }

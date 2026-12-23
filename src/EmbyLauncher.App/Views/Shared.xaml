@@ -22,7 +22,7 @@
                 BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" CornerRadius="10"
                 Cursor="Hand" ctx:ContextMenuBehavior.Kind="MediaItem">
             <Border.InputBindings>
-                <MouseBinding MouseAction="LeftDoubleClick"
+                <MouseBinding MouseAction="LeftClick"
                               Command="{Binding DataContext.OpenItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                               CommandParameter="{Binding}"/>
             </Border.InputBindings>
@@ -85,7 +85,7 @@
                 BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="1" CornerRadius="10"
                 Cursor="Hand" ctx:ContextMenuBehavior.Kind="MediaItem">
             <Border.InputBindings>
-                <MouseBinding MouseAction="LeftDoubleClick"
+                <MouseBinding MouseAction="LeftClick"
                               Command="{Binding DataContext.OpenLibraryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                               CommandParameter="{Binding}"/>
             </Border.InputBindings>
@@ -116,7 +116,7 @@
                 BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="0,0,0,1" Cursor="Hand"
                 ctx:ContextMenuBehavior.Kind="MediaItem">
             <Border.InputBindings>
-                <MouseBinding MouseAction="LeftDoubleClick"
+                <MouseBinding MouseAction="LeftClick"
                               Command="{Binding DataContext.OpenItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                               CommandParameter="{Binding}"/>
             </Border.InputBindings>

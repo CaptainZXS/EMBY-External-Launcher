@@ -1,19 +1,37 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!-- Brush overrides loaded on top of DarkTheme when the user selects a
-         light appearance. Styles stay identical; only the palette changes. -->
-    <SolidColorBrush x:Key="WindowBrush" Color="#FFF4F7FB"/>
+    <!-- Optional light appearance. The default and primary identity of the
+         application is the AMOLED black theme in DarkTheme.xaml; these brushes
+         override only the palette when the user explicitly chooses Light. -->
+    <SolidColorBrush x:Key="WindowBrush" Color="#FFF4F6F9"/>
     <SolidColorBrush x:Key="SidebarBrush" Color="#FFFFFFFF"/>
-    <SolidColorBrush x:Key="PanelBrush" Color="#FFF1F5FA"/>
+    <SolidColorBrush x:Key="PanelBrush" Color="#FFFFFFFF"/>
     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="ElevatedBrush" Color="#FFF7F9FC"/>
     <SolidColorBrush x:Key="CardHoverBrush" Color="#FFEAF1F9"/>
-    <SolidColorBrush x:Key="BorderBrushKey" Color="#FFD7E0EA"/>
-    <SolidColorBrush x:Key="TextBrush" Color="#FF1B2430"/>
-    <SolidColorBrush x:Key="MutedBrush" Color="#FF5B6B7C"/>
-    <SolidColorBrush x:Key="AccentBrush" Color="#FF2F7BE8"/>
-    <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF1F66C9"/>
-    <SolidColorBrush x:Key="Accent2Brush" Color="#FF7C4DD6"/>
-    <SolidColorBrush x:Key="SuccessBrush" Color="#FF1E8E3E"/>
-    <SolidColorBrush x:Key="ErrorBrush" Color="#FFC62828"/>
+    <SolidColorBrush x:Key="BorderBrushKey" Color="#FFDCE3EC"/>
+    <SolidColorBrush x:Key="BorderStrongBrush" Color="#FFC5CFDC"/>
+    <SolidColorBrush x:Key="TextBrush" Color="#FF151A21"/>
+    <SolidColorBrush x:Key="MutedBrush" Color="#FF5B6675"/>
+    <SolidColorBrush x:Key="AccentBrush" Color="#FF147FE0"/>
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF0F6DC4"/>
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF0B5BA6"/>
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#FFE3F1FD"/>
+    <SolidColorBrush x:Key="Accent2Brush" Color="#FFB8730B"/>
+    <SolidColorBrush x:Key="WarningBrush" Color="#FFB8730B"/>
+    <SolidColorBrush x:Key="WarningSoftBrush" Color="#FFFFF3DD"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="#FF1C8F5A"/>
+    <SolidColorBrush x:Key="SuccessSoftBrush" Color="#FFE4F5EC"/>
+    <SolidColorBrush x:Key="ErrorBrush" Color="#FFC92A31"/>
+    <SolidColorBrush x:Key="ErrorSoftBrush" Color="#FFFDE9EA"/>
     <SolidColorBrush x:Key="InputBrush" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="InputHoverBrush" Color="#FFF6F9FC"/>
+    <SolidColorBrush x:Key="SelectionBrush" Color="#FFE3F1FD"/>
+
+    <SolidColorBrush x:Key="BackgroundBrush" Color="#FFF4F6F9"/>
+    <SolidColorBrush x:Key="SurfaceRaisedBrush" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="SurfaceCardBrush" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FF151A21"/>
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#FF5B6675"/>
+    <SolidColorBrush x:Key="DividerBrush" Color="#FFDCE3EC"/>
 </ResourceDictionary>

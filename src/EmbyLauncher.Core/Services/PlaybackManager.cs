@@ -13,6 +13,11 @@ namespace EmbyLauncher.Core.Services;
 /// </summary>
 public sealed class PlaybackManager : IDisposable
 {
+    /// <summary>How long previous/next navigation waits for the new media's duration
+    /// and seek capability before starting playback without a percentage seek.</summary>
+    private static readonly TimeSpan PercentageSeekTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan UnknownDurationGrace = TimeSpan.FromSeconds(1);
+
     private readonly EmbyApiClient _api;
     private readonly WebSocketManager _ws;
     private readonly AppLogger _logger;
@@ -122,7 +127,8 @@ public sealed class PlaybackManager : IDisposable
         int? subtitleStreamIndex,
         bool forceTranscode,
         CancellationToken ct = default,
-        IReadOnlyList<BaseItemDto>? queue = null)
+        IReadOnlyList<BaseItemDto>? queue = null,
+        double? startFraction = null)
     {
         try
         {
@@ -132,7 +138,12 @@ public sealed class PlaybackManager : IDisposable
                     preserveNavigation: false, ct).ConfigureAwait(false);
 
             await StopAsync(ct).ConfigureAwait(false);
-            var resume = startTicks ?? ResumeTicks(item);
+            // A percentage carry-over starts at zero and seeks once the new
+            // media's real duration and seek capability are known, rather than
+            // resuming to this item's unrelated saved position.
+            var hasStartFraction = startFraction.HasValue;
+            var fraction = hasStartFraction ? PlaybackPositionSync.NormalizeFraction(startFraction!.Value) : 0;
+            var resume = hasStartFraction ? 0 : startTicks ?? ResumeTicks(item);
             _item = item;
 
             var source = await _sourceResolver.ResolveAsync(
@@ -161,7 +172,15 @@ public sealed class PlaybackManager : IDisposable
                 _source = null;
                 return false;
             }
-            await Session.StartAsync(item, source, resume, null, ct, volume, false).ConfigureAwait(false);
+
+            var sessionStartTicks = resume;
+            if (hasStartFraction && fraction > 0)
+            {
+                var seekedPosition = await SeekToFractionWhenReadyAsync(engine, fraction, ct).ConfigureAwait(false);
+                if (seekedPosition > 0) sessionStartTicks = seekedPosition;
+            }
+
+            await Session.StartAsync(item, source, sessionStartTicks, null, ct, volume, false).ConfigureAwait(false);
             _logger.Info("Playback", $"Started '{item.Name}' internally ({source.Method}, session {Session.PlaySessionId}).");
             ApplyPendingTracks();
             return true;
@@ -172,6 +191,155 @@ public sealed class PlaybackManager : IDisposable
             Message?.Invoke(this, "Playback failed: " + ex.Message);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Wait for the newly opened media to expose its duration and seek
+    /// capability, then seek to the equivalent percentage. Any unknown
+    /// duration, non-seekable stream or rejected seek falls back to position 0
+    /// instead of reporting a position that was never reached.
+    /// </summary>
+    private async Task<long> SeekToFractionWhenReadyAsync(IPlaybackEngine engine, double fraction,
+        CancellationToken ct)
+    {
+        var startedUtc = DateTime.UtcNow;
+        var deadline = startedUtc + PercentageSeekTimeout;
+        var sawMediaStarting = false;
+        DateTime? unknownDurationSince = null;
+        PlaybackStatusSnapshot? snapshot = null;
+
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            snapshot = engine.Snapshot();
+            if (snapshot.State == PlaybackStateKind.Failed ||
+                snapshot.State == PlaybackStateKind.Completed)
+            {
+                _logger.Info("Playback",
+                    $"Percentage seek skipped: the new media stopped while opening ({snapshot.State}).");
+                return 0;
+            }
+
+            // LibVLC can briefly report Stopped/NothingSpecial immediately
+            // after Play() before the opening transition is processed. Only
+            // treat Stopped as final once the media started or after a short
+            // startup grace period.
+            if (snapshot.State == PlaybackStateKind.Stopped)
+            {
+                if (sawMediaStarting || DateTime.UtcNow - startedUtc > TimeSpan.FromMilliseconds(1200))
+                {
+                    _logger.Info("Playback",
+                        "Percentage seek skipped: the new media stopped while opening (Stopped).");
+                    return 0;
+                }
+            }
+            else if (snapshot.State is PlaybackStateKind.Opening or PlaybackStateKind.Playing
+                     or PlaybackStateKind.Paused || snapshot.DurationTicks > 0)
+            {
+                sawMediaStarting = true;
+            }
+
+            if (snapshot.DurationTicks > 0 && snapshot.CanSeek) break;
+
+            if (snapshot.DurationTicks > 0 && snapshot.State == PlaybackStateKind.Playing && !snapshot.CanSeek)
+            {
+                _logger.Info("Playback", "Percentage seek skipped: the new media is not seekable.");
+                return 0;
+            }
+
+            if (snapshot.DurationTicks <= 0 &&
+                (snapshot.State is PlaybackStateKind.Playing or PlaybackStateKind.Paused))
+            {
+                unknownDurationSince ??= DateTime.UtcNow;
+                if (DateTime.UtcNow - unknownDurationSince > UnknownDurationGrace)
+                {
+                    _logger.Info("Playback", "Percentage seek skipped: the new media duration is unknown.");
+                    return 0;
+                }
+            }
+
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+
+        if (snapshot is null || snapshot.DurationTicks <= 0)
+        {
+            _logger.Info("Playback", "Percentage seek skipped: the new media duration is unknown.");
+            return 0;
+        }
+        if (!snapshot.CanSeek)
+        {
+            _logger.Info("Playback", "Percentage seek skipped: the new media is not seekable.");
+            return 0;
+        }
+
+        var target = PlaybackPositionSync.ClampSeekTarget(
+            PlaybackPositionSync.CalculateTargetTicks(fraction, snapshot.DurationTicks),
+            snapshot.DurationTicks);
+        if (target <= 0) return 0;
+
+        bool accepted;
+        try
+        {
+            accepted = await engine.TrySeekAsync(target, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning("Playback", $"Percentage seek failed: {ex.Message}");
+            return 0;
+        }
+
+        if (!accepted)
+        {
+            _logger.Warning("Playback",
+                $"Percentage seek to {TimeSpan.FromTicks(target):hh\\:mm\\:ss} was rejected by the engine.");
+            return 0;
+        }
+
+        // A synchronous seek request only proves LibVLC accepted the new time.
+        // Confirm the position the engine actually reached before it is used as
+        // the session start position reported to Emby.
+        var reached = await ConfirmSeekReachedAsync(engine, target, snapshot.DurationTicks, ct)
+            .ConfigureAwait(false);
+        if (reached <= 0)
+        {
+            _logger.Warning("Playback",
+                $"Percentage seek to {TimeSpan.FromTicks(target):hh\\:mm\\:ss} was accepted but no position was confirmed.");
+            return 0;
+        }
+
+        _logger.Info("Playback",
+            $"Preserved playback position at {fraction:P0}: {TimeSpan.FromTicks(reached):hh\\:mm\\:ss} " +
+            $"of {TimeSpan.FromTicks(snapshot.DurationTicks):hh\\:mm\\:ss} (target {TimeSpan.FromTicks(target):hh\\:mm\\:ss}).");
+        return reached;
+    }
+
+    /// <summary>
+    /// Poll the engine after an accepted seek and return only a position the
+    /// player actually reports reaching. Never returns an unconfirmed target.
+    /// </summary>
+    private async Task<long> ConfirmSeekReachedAsync(IPlaybackEngine engine, long target,
+        long durationTicks, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(1800);
+        var tolerance = Math.Max(TimeSpan.FromSeconds(1.5).Ticks, durationTicks / 200);
+        long lastObserved = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            var current = engine.Snapshot();
+            lastObserved = Math.Max(0, current.PositionTicks);
+            if (Math.Abs(lastObserved - target) <= tolerance) return lastObserved;
+            if (current.State is PlaybackStateKind.Failed or PlaybackStateKind.Completed or PlaybackStateKind.Stopped)
+                break;
+            await Task.Delay(75, ct).ConfigureAwait(false);
+        }
+        if (lastObserved > 0)
+        {
+            _logger.Info("Playback",
+                $"Percentage seek reached {TimeSpan.FromTicks(lastObserved):hh\\:mm\\:ss} " +
+                $"(requested {TimeSpan.FromTicks(target):hh\\:mm\\:ss}); reporting the observed position.");
+        }
+        return lastObserved;
     }
 
     /// <summary>
@@ -343,10 +511,23 @@ public sealed class PlaybackManager : IDisposable
         {
             // Ignore exits of a player instance that was already replaced.
             if (!ReferenceEquals(_externalPlayer, adapter)) return;
-            _ = Session.PushStatusAsync(new PlaybackStatusSnapshot
+            _ = Task.Run(async () =>
             {
-                State = PlaybackStateKind.Stopped,
-                PositionTicks = Session.PositionTicks
+                var position = Session.PositionTicks;
+                try
+                {
+                    // Capture the external player's final observed position
+                    // rather than relying only on the last periodic poll.
+                    var snapshot = await PollExternalAsync(adapter).ConfigureAwait(false);
+                    if (snapshot is not null && snapshot.PositionTicks > position)
+                        position = snapshot.PositionTicks;
+                }
+                catch { /* keep last polled position */ }
+                await Session.PushStatusAsync(new PlaybackStatusSnapshot
+                {
+                    State = PlaybackStateKind.Stopped,
+                    PositionTicks = position
+                }).ConfigureAwait(false);
             });
         };
 
@@ -512,10 +693,14 @@ public sealed class PlaybackManager : IDisposable
 
     public async Task SeekAsync(long ticks, CancellationToken ct = default)
     {
-        if (_externalPlayer is not null) await _externalPlayer.SeekAsync(ticks, ct).ConfigureAwait(false);
-        else if (_engine is not null) await _engine.SeekAsync(ticks, ct).ConfigureAwait(false);
+        bool accepted;
+        if (_externalPlayer is not null)
+            accepted = await _externalPlayer.SeekAsync(ticks, ct).ConfigureAwait(false);
+        else if (_engine is not null)
+            accepted = await _engine.TrySeekAsync(ticks, ct).ConfigureAwait(false);
         else return;
-        await Session.SeekAsync(ticks, ct).ConfigureAwait(false);
+        // Only tell Emby about a seek the playback engine actually accepted.
+        if (accepted) await Session.SeekAsync(ticks, ct).ConfigureAwait(false);
     }
 
     public async Task SetPausedAsync(bool paused, CancellationToken ct = default)
@@ -715,8 +900,33 @@ public sealed class PlaybackManager : IDisposable
             case PlayerKind.Mpv: p.MpvExecutable = detected; break;
             case PlayerKind.PotPlayer: p.PotPlayerExecutable = detected; break;
         }
-        _settings.Save();
-        _logger.Info("Players", $"Auto-detected {PlayerFactory.DisplayName(kind)} at {detected}");
+        var saved = _settings.Save();
+        if (!saved.Success)
+            _logger.Warning("Players", "Auto-detected player could not be saved: " + saved.Error);
+        else
+            _logger.Info("Players", $"Auto-detected {PlayerFactory.DisplayName(kind)} at {detected}");
+    }
+
+    /// <summary>
+    /// Give queued playback reports a bounded opportunity to reach Emby
+    /// (typically during shutdown). Unacknowledged rows stay in SQLite.
+    /// </summary>
+    public async Task<bool> FlushPendingReportsAsync(TimeSpan timeout)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            return await Session.FlushPendingReportsAsync(dueOnly: false, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug("Playback", "Pending playback report flush was interrupted: " + ex.Message);
+            return false;
+        }
     }
 
     public void Dispose()

@@ -16,6 +16,16 @@ public sealed class InverseBoolConverter : IValueConverter
         value is Visibility visibility && visibility == Visibility.Visible ? false : true;
 }
 
+/// <summary>Visible when a string is null/whitespace; Collapsed otherwise (placeholders).</summary>
+public sealed class EmptyStringToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        string.IsNullOrWhiteSpace(value as string) ? Visibility.Visible : Visibility.Collapsed;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}
+
 public sealed class NullToVisibleConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>

@@ -164,7 +164,13 @@ public sealed class RemotePlayerSettingsService
         }
         if (changed)
         {
-            _settings.Save();
+            var save = _settings.Save();
+            if (!save.Success)
+            {
+                _logger.Warning("Remote", "Could not persist external player settings: " + save.Error);
+                return RemoteCommandResult.Fail("STORAGE_ERROR",
+                    "The player settings could not be saved: " + (save.Error ?? "storage error"));
+            }
             _logger.Info("Remote",
                 $"External player settings updated ({(desiredEnabled ? "enabled" : "disabled")}, {selectedKind}).");
         }

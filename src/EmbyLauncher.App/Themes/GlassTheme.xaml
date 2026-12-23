@@ -37,6 +37,22 @@
         <GradientStop Color="#33FFFFFF" Offset="1"/>
     </LinearGradientBrush>
 
+    <!-- Floating edge navigation (previous / next video) glass tokens.
+         Dark translucent surfaces keep the video visible; Emby green is used
+         only for the hover accent and glow. -->
+    <LinearGradientBrush x:Key="GlassNavEdgeBrush" StartPoint="0,0" EndPoint="0.25,1">
+        <GradientStop Color="#B80A0D12" Offset="0"/>
+        <GradientStop Color="#8C040609" Offset="0.55"/>
+        <GradientStop Color="#A6070A0D" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="GlassNavEdgeHoverBrush" StartPoint="0,0" EndPoint="0.25,1">
+        <GradientStop Color="#D9153A2A" Offset="0"/>
+        <GradientStop Color="#C00A1F16" Offset="0.55"/>
+        <GradientStop Color="#B308120E" Offset="1"/>
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="GlassNavEdgeBorderBrush" Color="#4DFFFFFF"/>
+    <SolidColorBrush x:Key="GlassNavEdgeGreenBrush" Color="#FF6CCF65"/>
+
     <Style x:Key="GlassPanel" TargetType="Border">
         <Setter Property="Background" Value="{StaticResource GlassPanelBrush}"/>
         <Setter Property="BorderBrush" Value="{StaticResource GlassBorderBrushKey}"/>
@@ -139,6 +155,50 @@
         <Setter Property="FontSize" Value="12"/>
     </Style>
 
+    <!-- Compact glass toggle for in-player preferences (Timeline Sync, Filter).
+         Emby green clearly lights the enabled state. -->
+    <Style x:Key="GlassToggleButton" TargetType="ToggleButton">
+        <Setter Property="Foreground" Value="#D9FFFFFF"/>
+        <Setter Property="Background" Value="#24FFFFFF"/>
+        <Setter Property="BorderBrush" Value="{StaticResource GlassBorderBrushKey}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="12,6"/>
+        <Setter Property="FontFamily" Value="Segoe UI"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="15" Padding="{TemplateBinding Padding}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="Dot" Width="7" Height="7" Fill="#66FFFFFF"
+                                     VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#33FFFFFF"/>
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#8CFFFFFF"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#2E6CCF65"/>
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#B36CCF65"/>
+                            <Setter TargetName="Dot" Property="Fill" Value="{StaticResource EmbyGreenBrush}"/>
+                            <Setter Property="Foreground" Value="#FFB9F2B4"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="GlassPlayButton" TargetType="Button">
         <Setter Property="Width" Value="82"/>
         <Setter Property="Height" Value="82"/>
@@ -167,6 +227,107 @@
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.4"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Large floating previous/next video buttons over the video edges.
+         Layered translucent dark glass + soft blurred halo + green hover glow. -->
+    <Style x:Key="GlassNavEdgeButton" TargetType="Button">
+        <Setter Property="Width" Value="56"/>
+        <Setter Property="Height" Value="100"/>
+        <Setter Property="Foreground" Value="#E6FFFFFF"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Focusable" Value="True"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FontFamily" Value="Segoe UI"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid Background="Transparent">
+                        <!-- Soft blurred dark halo gives the glass a frosted lift. -->
+                        <Border CornerRadius="28" Background="#80000000" Margin="6">
+                            <Border.Effect>
+                                <BlurEffect Radius="14" RenderingBias="Quality"/>
+                            </Border.Effect>
+                        </Border>
+                        <Border x:Name="HoverGlow" CornerRadius="28" Margin="2"
+                                Background="#006CCF65" BorderBrush="#006CCF65" BorderThickness="1.5"
+                                Opacity="0" IsHitTestVisible="False">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="22" ShadowDepth="0" Color="#FF6CCF65"
+                                                  Opacity="0.8"/>
+                            </Border.Effect>
+                        </Border>
+                        <Border x:Name="Bd" CornerRadius="28" Margin="4"
+                                Background="{StaticResource GlassNavEdgeBrush}"
+                                BorderBrush="{StaticResource GlassNavEdgeBorderBrush}"
+                                BorderThickness="1" RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="BdScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
+                            <Grid>
+                                <!-- Frosted top highlight and inner rim. -->
+                                <Border CornerRadius="28,28,18,18" VerticalAlignment="Top" Height="46"
+                                        IsHitTestVisible="False">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#2EFFFFFF" Offset="0"/>
+                                            <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <Border CornerRadius="28" BorderBrush="#1AFFFFFF" BorderThickness="1"
+                                        Margin="1" IsHitTestVisible="False"/>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{StaticResource GlassNavEdgeHoverBrush}"/>
+                            <Setter TargetName="Bd" Property="BorderBrush"
+                                    Value="{StaticResource GlassNavEdgeGreenBrush}"/>
+                            <Setter TargetName="HoverGlow" Property="Opacity" Value="1"/>
+                            <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale"
+                                                         Storyboard.TargetProperty="ScaleX" To="1.06"
+                                                         Duration="0:0:0.14"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale"
+                                                         Storyboard.TargetProperty="ScaleY" To="1.06"
+                                                         Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale"
+                                                         Storyboard.TargetProperty="ScaleX" To="1"
+                                                         Duration="0:0:0.18"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale"
+                                                         Storyboard.TargetProperty="ScaleY" To="1"
+                                                         Duration="0:0:0.18"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Opacity" Value="0.86"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush"
+                                    Value="{StaticResource GlassNavEdgeGreenBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.24"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

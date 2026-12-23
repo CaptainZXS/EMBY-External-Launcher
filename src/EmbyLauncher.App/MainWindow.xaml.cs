@@ -1,32 +1,48 @@
 ﻿using System.ComponentModel;
 using System.Windows;
-using System.Windows.Media.Animation;
-using System.Windows.Threading;
 using EmbyLauncher.App.Services;
 
 namespace EmbyLauncher.App;
 
 public partial class MainWindow : Window
 {
-    private const double ExpandedSidebarWidth = 224;
-    private const double CollapsedSidebarWidth = 64;
-
     private bool _enforcingFullscreen;
-    private bool _sidebarHooked;
     private IntPtr _hwnd;
-    private object? _hookedDataContext;
 
     public MainWindow()
     {
         InitializeComponent();
         WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
-        WindowState = WindowState.Maximized;
+        MinWidth = 960;
+        MinHeight = 600;
+        var savedWindow = App.Settings?.Current.Window;
+        var startMaximized = savedWindow?.IsMaximized ?? true;
+        ResizeMode = startMaximized ? ResizeMode.NoResize : ResizeMode.CanResize;
+        WindowState = startMaximized ? WindowState.Maximized : WindowState.Normal;
+        ApplySavedWindowBounds(savedWindow);
 
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
         StateChanged += OnStateChanged;
-        DataContextChanged += OnDataContextChanged;
+    }
+
+    private void ApplySavedWindowBounds(EmbyLauncher.Core.Models.WindowSettings? window)
+    {
+        if (window is null || window.IsMaximized) return;
+        if (window.Width is > 400 and < 10000) Width = window.Width.Value;
+        if (window.Height is > 300 and < 10000) Height = window.Height.Value;
+        var virtualLeft = SystemParameters.VirtualScreenLeft;
+        var virtualTop = SystemParameters.VirtualScreenTop;
+        var virtualRight = virtualLeft + SystemParameters.VirtualScreenWidth;
+        var virtualBottom = virtualTop + SystemParameters.VirtualScreenHeight;
+        if (window.Left is { } left && window.Top is { } top &&
+            left < virtualRight - 100 && left + Width > virtualLeft + 100 &&
+            top < virtualBottom - 100 && top + Height > virtualTop + 100)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = left;
+            Top = top;
+        }
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -38,77 +54,32 @@ public partial class MainWindow : Window
             source?.AddHook(MonitorService.WindowProc);
         }
 
-        // Restore the last used monitor where practical, then maximize to its
-        // full bounds (the WM_GETMINMAXINFO hook covers the taskbar area).
+        // Restore the last used monitor where practical. When the user chose a
+        // normal window in Settings, preserve the saved bounds; otherwise use
+        // the established fullscreen behavior.
         var preferred = App.Settings?.Current.General.PreferredMonitorDevice;
         MonitorService.MoveToMonitor(this, preferred);
-        WindowState = WindowState.Maximized;
+        var startMaximized = App.Settings?.Current.Window.IsMaximized ?? true;
+        if (startMaximized)
+            WindowState = WindowState.Maximized;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        WindowState = WindowState.Maximized;
-        HookDataContext();
-        SidebarPanel.Width = CurrentSidebarTarget();
+        var startMaximized = App.Settings?.Current.Window.IsMaximized ?? true;
+        ResizeMode = startMaximized ? ResizeMode.NoResize : ResizeMode.CanResize;
+        if (startMaximized) WindowState = WindowState.Maximized;
     }
 
     private void OnStateChanged(object? sender, EventArgs e)
     {
-        // The application is always fullscreen: never allow a restored/small
-        // window. Minimizing remains available as normal Windows behavior.
+        // Keep the fullscreen contract only while "Start maximized" is enabled;
+        // otherwise preserve resizable normal windows.
         if (_enforcingFullscreen || WindowState != WindowState.Normal) return;
+        if (App.Settings?.Current.Window.IsMaximized != true) return;
         _enforcingFullscreen = true;
         try { WindowState = WindowState.Maximized; }
         finally { _enforcingFullscreen = false; }
-    }
-
-    private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
-    {
-        HookDataContext();
-        if (IsLoaded) SidebarPanel.Width = CurrentSidebarTarget();
-    }
-
-    private void HookDataContext()
-    {
-        if (DataContext is INotifyPropertyChanged notify)
-        {
-            if (ReferenceEquals(_hookedDataContext, DataContext) && _sidebarHooked) return;
-            if (_hookedDataContext is INotifyPropertyChanged old && _sidebarHooked)
-                old.PropertyChanged -= OnViewModelPropertyChanged;
-            _hookedDataContext = DataContext;
-            notify.PropertyChanged += OnViewModelPropertyChanged;
-            _sidebarHooked = true;
-        }
-    }
-
-    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName != nameof(ViewModels.MainViewModel.IsSidebarCollapsed)) return;
-        if (Dispatcher.CheckAccess()) AnimateSidebar(CurrentSidebarTarget());
-        else Dispatcher.BeginInvoke(() => AnimateSidebar(CurrentSidebarTarget()));
-    }
-
-    private double CurrentSidebarTarget() =>
-        DataContext is ViewModels.MainViewModel vm && vm.IsSidebarCollapsed
-            ? CollapsedSidebarWidth
-            : ExpandedSidebarWidth;
-
-    private void AnimateSidebar(double targetWidth)
-    {
-        if (Math.Abs(SidebarPanel.Width - targetWidth) < 0.5) return;
-        var animationsEnabled = App.Settings?.Current.Display.AnimationsEnabled ?? true;
-        if (!animationsEnabled)
-        {
-            SidebarPanel.Width = targetWidth;
-            return;
-        }
-        var animation = new DoubleAnimation(SidebarPanel.Width, targetWidth, TimeSpan.FromMilliseconds(180))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
-        };
-        animation.Completed += (_, _) => SidebarPanel.Width = targetWidth;
-        SidebarPanel.BeginAnimation(WidthProperty, animation, HandoffBehavior.SnapshotAndReplace);
     }
 
     /// <summary>Applies the "confirm before closing" preference from Settings → General.</summary>
@@ -131,22 +102,59 @@ public partial class MainWindow : Window
             if (e.Cancel) return;
         }
 
-        // Remember the preferred monitor for the next fullscreen launch.
+        // Remember monitor and window layout for the next launch.
         try
         {
-            if (_hwnd != IntPtr.Zero && App.Settings is not null)
+            if (App.Settings is not null)
             {
-                var device = MonitorService.GetMonitorDevice(_hwnd);
-                if (!string.IsNullOrWhiteSpace(device) &&
-                    !string.Equals(App.Settings.Current.General.PreferredMonitorDevice, device,
-                        StringComparison.OrdinalIgnoreCase))
+                var windowSettings = App.Settings.Current.Window;
+                var changed = false;
+                if (_hwnd != IntPtr.Zero)
                 {
-                    App.Settings.Current.General.PreferredMonitorDevice = device;
-                    App.Settings.Save();
+                    var device = MonitorService.GetMonitorDevice(_hwnd);
+                    if (!string.IsNullOrWhiteSpace(device) &&
+                        !string.Equals(App.Settings.Current.General.PreferredMonitorDevice, device,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        App.Settings.Current.General.PreferredMonitorDevice = device;
+                        changed = true;
+                    }
+                }
+                if (WindowState == WindowState.Normal)
+                {
+                    if (!windowSettings.Left.HasValue || Math.Abs(windowSettings.Left.Value - Left) > 0.5)
+                    { windowSettings.Left = Left; changed = true; }
+                    if (!windowSettings.Top.HasValue || Math.Abs(windowSettings.Top.Value - Top) > 0.5)
+                    { windowSettings.Top = Top; changed = true; }
+                    if (Math.Abs((windowSettings.Width ?? 0) - ActualWidth) > 0.5)
+                    { windowSettings.Width = ActualWidth; changed = true; }
+                    if (Math.Abs((windowSettings.Height ?? 0) - ActualHeight) > 0.35)
+                    { windowSettings.Height = ActualHeight; changed = true; }
+                    if (windowSettings.IsMaximized) { windowSettings.IsMaximized = false; changed = true; }
+                }
+                else if (WindowState == WindowState.Maximized && !windowSettings.IsMaximized)
+                {
+                    // Keep an explicit "start normal" choice; save normal bounds
+                    // from the current restore rectangle for the next launch.
+                    var bounds = RestoreBounds;
+                    if (!bounds.IsEmpty && bounds.Width > 100 && bounds.Height > 100)
+                    {
+                        windowSettings.Left = bounds.Left;
+                        windowSettings.Top = bounds.Top;
+                        windowSettings.Width = bounds.Width;
+                        windowSettings.Height = bounds.Height;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                {
+                    var save = App.Settings.Save();
+                    if (!save.Success)
+                        App.Logger?.Warning("Window", "Could not save window layout: " + save.Error);
                 }
             }
         }
-        catch { /* monitor preference is best-effort */ }
+        catch { /* window layout preference is best-effort */ }
 
         // Best-effort clean playback stop report before the window disappears.
         try

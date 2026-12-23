@@ -17,19 +17,23 @@ public sealed class RemoteDiscoveryResponder : IDisposable
     private readonly string _instanceId;
     private readonly string _serviceName;
     private readonly AppLogger? _logger;
+    private readonly bool _tls;
+    private readonly string[] _authModes;
     private UdpClient? _udp;
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private bool _disposed;
 
     public RemoteDiscoveryResponder(IPAddress bindAddress, int port, string instanceId,
-        AppLogger? logger = null, string? serviceName = null)
+        AppLogger? logger = null, string? serviceName = null, bool tls = false, string[]? authModes = null)
     {
         _bindAddress = bindAddress;
         _port = port;
         _instanceId = instanceId;
         _logger = logger;
         _serviceName = string.IsNullOrWhiteSpace(serviceName) ? Environment.MachineName : serviceName!;
+        _tls = tls;
+        _authModes = authModes ?? new[] { "emby", "token", "pin" };
     }
 
     public int BoundPort => _port;
@@ -88,7 +92,8 @@ public sealed class RemoteDiscoveryResponder : IDisposable
                     name = _serviceName,
                     port = _port,
                     protocol = 2,
-                    auth = new[] { "emby", "token", "pin" }
+                    tls = _tls,
+                    auth = _authModes
                 });
                 await udp.SendAsync(payload, payload.Length, received.RemoteEndPoint).ConfigureAwait(false);
             }

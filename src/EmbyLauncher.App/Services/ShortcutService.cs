@@ -33,7 +33,7 @@ public static class ShortcutService
         "Go to libraries" => main.NavigateLibrariesCommand,
         "Open settings" => main.NavigateSettingsCommand,
         "Focus search" => main.NavigateSearchCommand,
-        "Back" => main.Library.BackCommand,
+        "Back" => main.BackCommand,
         _ => null
     };
 

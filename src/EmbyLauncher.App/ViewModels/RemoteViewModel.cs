@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -35,6 +37,8 @@ public sealed class RemoteViewModel : ObservableObject
 {
     private readonly MainViewModel _main;
     private readonly EmbyRemoteServer _server;
+    private RemoteServerOptions _serverOptions;
+    private X509Certificate2? _tlsCertificate;
     private readonly EmbyRemotePlaybackController _playbackController;
     private readonly LiveVideoPreviewService _livePreview;
     private readonly RemoteCommandRouter _commandRouter;
@@ -58,26 +62,38 @@ public sealed class RemoteViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(remote.InstanceId))
         {
             remote.InstanceId = Guid.NewGuid().ToString("N");
-            main.Settings.Save();
+            if (!main.Settings.Save().Success)
+                main.Logger.Warning("Remote", "Could not save the remote instance id.");
         }
 
-        var storePath = Path.Combine(main.Settings.DataDirectory, "remote_sessions.json");
+        var storePath = main.Settings.RemoteSessionsPath;
         _sessions = new RemoteSessionStore(storePath, main.Logger);
         var auth = new RemoteAuthService(main.Connection, main.Settings, main.Logger);
         _bindings = new RemoteKeyBindingStore(main.Settings.Current.Remote.KeyBindings);
         _playbackController = new EmbyRemotePlaybackController(main);
         _livePreview = new LiveVideoPreviewService(main);
         _commandRouter = new RemoteCommandRouter(main, _bindings, new WindowsInputInjector());
-        _server = new EmbyRemoteServer(new RemoteServerOptions
+        if (string.IsNullOrWhiteSpace(remote.Pin))
+        {
+            var pinSave = main.Settings.Save();
+            if (!pinSave.Success)
+                main.Logger.Warning("Remote", "Could not generate/save the remote pairing PIN: " + pinSave.Error);
+        }
+        EnsureTlsCertificate();
+        _serverOptions = new RemoteServerOptions
         {
             BindAddress = remote.BindAddress,
             Port = remote.Port,
             Pin = remote.Pin,
             InstanceId = remote.InstanceId,
             DiscoveryEnabled = remote.DiscoveryEnabled,
-            SessionStorePath = storePath
-        }, auth, _playbackController, _sessions, main.Logger, _commandRouter, _bindings,
-            new EmbyRemoteLibraryController(main), _livePreview);
+            SessionStorePath = storePath,
+            UseTls = remote.UseTls,
+            TlsCertificate = _tlsCertificate,
+            AllowLegacyPinAuth = remote.AllowLegacyPinAuth
+        };
+        _server = new EmbyRemoteServer(_serverOptions, auth, _playbackController, _sessions, main.Logger,
+            _commandRouter, _bindings, new EmbyRemoteLibraryController(main), _livePreview);
 
         _server.StatusChanged += (_, _) => OnUi(Refresh);
         _server.DevicesChanged += (_, _) => OnUi(Refresh);
@@ -93,6 +109,8 @@ public sealed class RemoteViewModel : ObservableObject
         {
             try { Clipboard.SetText(string.IsNullOrWhiteSpace(PrimaryUrl) ? ServerAddress : PrimaryUrl); } catch { /* ignore */ }
         });
+        RegeneratePinCommand = new RelayCommand(async _ => await RegeneratePinAsync(), _ => !_isBusy);
+        DisconnectDeviceCommand = new RelayCommand(async id => await DisconnectDevice(id as string), _ => !_isBusy);
         Refresh();
     }
 
@@ -105,6 +123,11 @@ public sealed class RemoteViewModel : ObservableObject
     public RelayCommand StopCommand { get; }
     public ICommand RefreshCommand { get; }
     public ICommand CopyAddressCommand { get; }
+    public RelayCommand RegeneratePinCommand { get; }
+    public RelayCommand DisconnectDeviceCommand { get; }
+
+    public string? PairingInfoJson { get; private set; }
+    public string QrPayload { get; private set; } = string.Empty;
 
     public bool IsEnabledSetting
     {
@@ -113,10 +136,43 @@ public sealed class RemoteViewModel : ObservableObject
         {
             if (_main.Settings.Current.Remote.Enabled == value) return;
             _main.Settings.Current.Remote.Enabled = value;
-            _main.Settings.Save();
+            if (!SaveRemoteSettings("remote enabled state"))
+            {
+                _main.Settings.Current.Remote.Enabled = !value;
+                OnPropertyChanged();
+                return;
+            }
             OnPropertyChanged();
             if (value) _ = StartAsync();
             else _ = StopAsync();
+        }
+    }
+
+    public bool AllowLanAccess
+    {
+        get => _main.Settings.Current.Remote.LanAccessEnabled;
+        set
+        {
+            var remote = _main.Settings.Current.Remote;
+            if (remote.LanAccessEnabled == value) return;
+            remote.LanAccessEnabled = value;
+            remote.BindAddress = value ? "0.0.0.0" : "127.0.0.1";
+            remote.UseTls = true;
+            if (!SaveRemoteSettings("remote network settings"))
+            {
+                remote.LanAccessEnabled = !value;
+                remote.BindAddress = value ? "127.0.0.1" : "0.0.0.0";
+                OnPropertyChanged();
+                return;
+            }
+            EnsureTlsCertificate();
+            _serverOptions.BindAddress = remote.BindAddress;
+            _serverOptions.UseTls = remote.UseTls;
+            _serverOptions.TlsCertificate = _tlsCertificate;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SecurityText));
+            OnPropertyChanged(nameof(ServerAddress));
+            if (_server.IsRunning) _ = RestartAsync();
         }
     }
 
@@ -146,7 +202,9 @@ public sealed class RemoteViewModel : ObservableObject
             return "LAN discovery disabled";
         }
     }
-    public string SecurityText => "Local network only (loopback + private LAN addresses). Never exposed to the internet; no port forwarding is configured.";
+    public string SecurityText => _main.Settings.Current.Remote.LanAccessEnabled
+        ? "LAN access enabled with TLS. Pairing uses a generated per-install PIN or your Emby account; never expose this port to the internet."
+        : "Loopback only (127.0.0.1). Enable LAN access to allow devices on your local network; LAN uses TLS with a protected self-signed certificate.";
     public string ConnectedDevicesSummary => ConnectedDevices.Count == 0
         ? "No devices connected"
         : ConnectedDevices.Count == 1 ? "1 device connected" : $"{ConnectedDevices.Count} devices connected";
@@ -181,7 +239,12 @@ public sealed class RemoteViewModel : ObservableObject
             if (!_main.Settings.Current.Remote.Enabled)
             {
                 _main.Settings.Current.Remote.Enabled = true;
-                _main.Settings.Save();
+                if (!SaveRemoteSettings("remote enabled state"))
+                {
+                    _main.Settings.Current.Remote.Enabled = false;
+                    OnPropertyChanged(nameof(IsEnabledSetting));
+                    return;
+                }
                 OnPropertyChanged(nameof(IsEnabledSetting));
             }
             await _server.StartAsync();
@@ -202,7 +265,8 @@ public sealed class RemoteViewModel : ObservableObject
             if (_main.Settings.Current.Remote.Enabled)
             {
                 _main.Settings.Current.Remote.Enabled = false;
-                _main.Settings.Save();
+                if (!SaveRemoteSettings("remote enabled state"))
+                    _main.Settings.Current.Remote.Enabled = true;
                 OnPropertyChanged(nameof(IsEnabledSetting));
             }
             await _server.StopAsync();
@@ -211,6 +275,111 @@ public sealed class RemoteViewModel : ObservableObject
         finally
         {
             SetBusy(false);
+            Refresh();
+        }
+    }
+
+    private bool SaveRemoteSettings(string what)
+    {
+        var result = _main.Settings.Save();
+        if (result.Success) return true;
+        var message = $"Could not save {what}: {result.Error}";
+        _main.Logger.Warning("Remote", message);
+        _main.ShowToast(message);
+        return false;
+    }
+
+    public async Task RegeneratePinAsync()
+    {
+        if (_isBusy) return;
+        SetBusy(true);
+        try
+        {
+            var result = _main.Settings.RegenerateRemotePin();
+            if (!result.Success)
+            {
+                _main.ShowToast(result.Error ?? "Could not regenerate the pairing PIN.");
+                return;
+            }
+            _serverOptions.Pin = _main.Settings.Current.Remote.Pin;
+            OnPropertyChanged(nameof(PinText));
+            _main.Logger.Info("Remote", "Pairing PIN regenerated via the Remote page.");
+            _main.ShowToast("Pairing PIN regenerated. Show the new QR code to the Android app.");
+        }
+        finally
+        {
+            SetBusy(false);
+            Refresh();
+        }
+    }
+
+    public async Task DisconnectDevice(string? connectionId)
+    {
+        if (string.IsNullOrWhiteSpace(connectionId) || _isBusy) return;
+        SetBusy(true);
+        try
+        {
+            var disconnected = await _server.DisconnectDeviceAsync(connectionId).ConfigureAwait(false);
+            if (disconnected)
+            {
+                _main.Logger.Info("Remote", $"Disconnected remote device {connectionId}.");
+                _main.ShowToast("Device disconnected.");
+            }
+        }
+        finally
+        {
+            SetBusy(false);
+            Refresh();
+        }
+    }
+
+    private void UpdatePairingInfo()
+    {
+        if (!IsRunning)
+        {
+            PairingInfoJson = null;
+            QrPayload = string.Empty;
+            return;
+        }
+        try
+        {
+            var info = _server.GetPairingInfo();
+            var options = new JsonSerializerOptions { WriteIndented = true };
+            PairingInfoJson = JsonSerializer.Serialize(info, options);
+            QrPayload = PairingInfoJson;
+        }
+        catch (Exception ex)
+        {
+            _main.Logger.Debug("Remote", $"Could not build pairing info: {ex.Message}");
+            PairingInfoJson = null;
+            QrPayload = string.Empty;
+        }
+    }
+
+    private void EnsureTlsCertificate()
+    {
+        if (!_main.Settings.Current.Remote.UseTls) return;
+        if (_tlsCertificate is { HasPrivateKey: true } && _tlsCertificate.NotAfter > DateTime.Now.AddDays(7)) return;
+        try
+        {
+            _tlsCertificate = RemoteTlsCertificateStore.GetOrCreate(
+                _main.Settings.CredentialsDirectory, _main.Logger);
+        }
+        catch (Exception ex)
+        {
+            _main.Logger.Warning("Remote", "Could not prepare remote TLS certificate: " + ex.Message);
+        }
+    }
+
+    private async Task RestartAsync()
+    {
+        try
+        {
+            await _server.StopAsync();
+            await _server.StartAsync();
+        }
+        finally
+        {
             Refresh();
         }
     }
@@ -253,33 +422,33 @@ public sealed class RemoteViewModel : ObservableObject
         OnPropertyChanged(nameof(ServerAddress));
         OnPropertyChanged(nameof(DiscoveryText));
         OnPropertyChanged(nameof(PinText));
+        OnPropertyChanged(nameof(AllowLanAccess));
+        OnPropertyChanged(nameof(SecurityText));
         OnPropertyChanged(nameof(UserNameHint));
+        OnPropertyChanged(nameof(QrPayload));
+        OnPropertyChanged(nameof(PairingInfoJson));
+        UpdatePairingInfo();
         UpdateQrCode();
         StartCommand.RaiseCanExecuteChanged();
         StopCommand.RaiseCanExecuteChanged();
+        RegeneratePinCommand.RaiseCanExecuteChanged();
+        DisconnectDeviceCommand.RaiseCanExecuteChanged();
     }
 
     private void UpdateQrCode()
     {
-        if (!IsRunning)
+        if (!IsRunning || string.IsNullOrWhiteSpace(QrPayload))
         {
             QrCodeImage = null;
-            QrCaption = "Start the remote server to show a connection QR code.";
-            return;
-        }
-        var payload = !string.IsNullOrWhiteSpace(PrimaryUrl)
-            ? PrimaryUrl
-            : $"http://127.0.0.1:{PortText}";
-        if (string.IsNullOrWhiteSpace(payload))
-        {
-            QrCodeImage = null;
-            QrCaption = "No LAN address is available.";
+            QrCaption = IsRunning
+                ? "Pairing information is not available yet."
+                : "Start the remote server to show a connection QR code.";
             return;
         }
         try
         {
             using var generator = new QRCodeGenerator();
-            using var data = generator.CreateQrCode(payload, QRCodeGenerator.ECCLevel.M);
+            using var data = generator.CreateQrCode(QrPayload, QRCodeGenerator.ECCLevel.M);
             var png = new PngByteQRCode(data).GetGraphic(8);
             using var stream = new MemoryStream(png);
             var image = new BitmapImage();
@@ -289,13 +458,8 @@ public sealed class RemoteViewModel : ObservableObject
             image.EndInit();
             image.Freeze();
             QrCodeImage = image;
-            QrCaption = LanUrls.Count > 0
-                ? $"QR contains {payload} (LAN connection address)"
-                : "No private LAN interface found; QR contains loopback address only";
-            if (LanUrls.Count == 0)
-            {
-                QrCaption = $"QR contains {payload} (local only)";
-            }
+            var address = _server.GetLanEndpoints().FirstOrDefault()?.Address ?? "127.0.0.1";
+            QrCaption = $"QR contains the receiver address, ID, protocol version and pairing PIN for {address}:{PortText}. Scan it with the Emby Remote Android app.";
         }
         catch (Exception ex)
         {

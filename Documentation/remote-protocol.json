@@ -1,0 +1,171 @@
+{
+  "protocol": "Emby External Launcher Remote Control",
+  "version": "1.0.0",
+  "service": "emby-launcher-remote",
+  "description": "Desktop receiver (Windows/.NET/WPF) + Android controller integration contract.",
+  "architecture": {
+    "desktop": "Remote Receiver - hosts the in-process TCP HTTP + WebSocket service, pairs Android controllers, authenticates input, translates commands into desktop playback/system actions.",
+    "android": "Remote Controller - discovers the desktop on the LAN, pairs via QR or manual address+PIN or Emby account sign-in, sends authenticated low-latency input over WebSocket.",
+    "direction": "Android discovers and pairs; Desktop hosts and receives. Desktop does not initiate connections to Android.",
+    "defaultPort": 8765,
+    "defaultBind": "127.0.0.1 (loopback only until LAN access is explicitly enabled with TLS)"
+  },
+  "endpoints": {
+    "http": [
+      { "path": "/", "method": "GET", "auth": "none", "description": "Service identity and version." },
+      { "path": "/api/health", "method": "GET", "auth": "none", "description": "Health, service name/version, platform, supported auth modes." },
+      { "path": "/api/pairing-info", "method": "GET", "auth": "none", "description": "Structured pairing payload: receiver address, port, id, protocol version, TLS flag, certificate fingerprint, auth modes, pairing PIN, LAN addresses. This is what the QR code encodes." },
+      { "path": "/api/auth", "method": "POST", "auth": "none", "description": "Emby account sign-in (username/password, optional serverUrl) issues an opaque remote session token; legacy pairing PIN and bearer token also accepted." },
+      { "path": "/api/logout", "method": "POST", "auth": "bearer|pin", "description": "Revoke a remote session token." },
+      { "path": "/api/status", "method": "GET", "auth": "bearer|pin", "description": "Playback/target status and command catalog for an authenticated session." },
+      { "path": "/api/command", "method": "POST", "auth": "bearer|pin", "description": "Execute one whitelisted logical command id." },
+      { "path": "/api/player", "method": "GET|POST", "auth": "bearer|pin", "description": "External player configuration (PotPlayer/VLC/mpv/MPC-HC/custom)." },
+      { "path": "/api/play", "method": "POST", "auth": "bearer|pin", "description": "Start playback of a library itemId on the PC (external player or in-app fallback)." },
+      { "path": "/api/live/info", "method": "GET", "auth": "bearer|pin", "description": "Low-resolution live video preview capability." },
+      { "path": "/api/live/frame", "method": "GET", "auth": "bearer|pin", "description": "Capture one tagged low-res JPEG preview frame from active desktop playback." }
+    ],
+    "websocket": [
+      { "path": "/ws", "transport": "RFC6455 WebSocket over TCP (TLS when enabled)", "auth": "hello then auth required before commands", "description": "Low-latency bidirectional channel for commands, mouse/touchpad, status streaming and binding updates." }
+    ],
+    "udpDiscovery": [
+      { "path": "UDP port 8765", "probe": "who is EmbyLauncherRemote?", "reply": "JSON service metadata (name, id, port, version, tls, auth modes)", "description": "Android broadcasts the probe on the LAN; the desktop replies non-secret metadata used for automatic discovery." }
+    ]
+  },
+  "pairingInfoPayload": {
+    "protocol": 2,
+    "service": "emby-launcher-remote",
+    "version": "1.0.0",
+    "id": "<stable per-install instance id>",
+    "name": "<Windows machine name>",
+    "address": "<preferred non-loopback LAN IPv4 or 127.0.0.1 fallback>",
+    "port": 8765,
+    "scheme": "http|https",
+    "url": "http://192.168.x.x:8765",
+    "tls": false,
+    "certificateFingerprint": "SHA-256 hex colon-separated (when TLS is enabled)",
+    "authModes": ["emby","token","pin"],
+    "pairing": { "pin": "<8-digit per-install PIN>", "pinRegenerable": true, "instructions": "Scan this code with the Emby Remote Android app, or enter the address and PIN manually." },
+    "lanAddresses": ["192.168.x.x", "..."]
+  },
+  "tls": {
+    "certificate": "Self-signed X.509 (CN=EMBY External Launcher Remote), RSA 2048, 2-year validity, SAN includes localhost + all local LAN IPv4 addresses.",
+    "storage": "PFX protected with Windows DPAPI CurrentUser under credentials/remote-tls.pfx.dat; never plaintext on disk.",
+    "protocols": "TLS 1.2 + TLS 1.3",
+    "clientAuth": false,
+    "enforcement": "LAN binding (0.0.0.0) requires TLS and refuses insecure startup; loopback-only remains available without TLS.",
+    "verification": "Android should display the SHA-256 certificate fingerprint from /api/pairing-info and let the user accept it on first connect (TOFU)."
+  },
+  "authentication": {
+    "modes": [
+      { "mode": "emby", "description": "Android sends Emby username + password; desktop validates against the configured Emby server via the official EmbyApiClient, requires the account to match the launcher's active user/server where known, issues an opaque remote session token, and returns the delegated Emby session (serverUrl + accessToken) for secure Android library access." },
+      { "mode": "pin", "description": "Legacy 8-digit per-install pairing PIN (Send X-Pairing-Pin header or WS auth {pin}). Only allowed over loopback or TLS, or when AllowInsecureLan is explicitly opted in." },
+      { "mode": "token", "description": "Opaque remote session token (SHA-256 hash persisted with 30-day expiry; bearer token never stored plaintext). Used for reconnect/persistence." }
+    ],
+    "bruteForce": "Max 10 auth failures per remote address per 5-minute window, then HTTP 429/RATE_LIMITED. WebSocket auth has a 6-second timeout before the server closes the connection.",
+    "session": "Opaque random 32-byte base64url token. Only SHA-256 hash persisted. Expires after 30 days. Revocable via /api/logout or WS logout. Invalidated when the PIN is regenerated."
+  },
+  "websocketMessages": {
+    "clientToServer": [
+      { "type": "auth", "fields": "{username, password, serverUrl?, client, deviceName} | {pin} | {token}", "description": "Authenticate the session before any other message." },
+      { "type": "status", "description": "Request current playback/target status." },
+      { "type": "ping", "description": "Liveness probe; server replies pong with unix ms." },
+      { "type": "bindings", "description": "Request current command shortcut catalog." },
+      { "type": "mouse", "fields": "{id, action, dx, dy, delta}", "actions": ["move","leftClick","rightClick","doubleClick","middleClick","leftDown","leftUp","rightDown","rightUp","wheel"], "description": "Trackpad/mouse input with separate high-frequency rate bucket." },
+      { "type": "command", "fields": "{id, command}", "description": "Execute one whitelisted logical command id." },
+      { "type": "playerSettings", "fields": "{id}", "description": "Request external player configuration." },
+      { "type": "setPlayerSettings", "fields": "{id, settings}", "description": "Update external player configuration." },
+      { "type": "playItem", "fields": "{id, itemId, queueItemIds?}", "description": "Start library item playback on the PC." },
+      { "type": "logout", "fields": "{token?}", "description": "Revoke session and close." }
+    ],
+    "serverToClient": [
+      { "type": "hello", "fields": "{service, version, pinRequired, tls, authModes, launcher}" },
+      { "type": "ready", "fields": "{authMode, target, playback, commands, launcher, token?, expiresAt?, user?, server?, emby?}" },
+      { "type": "error", "fields": "{code, message}", "codes": ["AUTH_REQUIRED","AUTH_FAILED","AUTH_EXPIRED","RATE_LIMITED","BAD_REQUEST","UNKNOWN_COMMAND","QUEUE_BUSY","SERVER_SHUTDOWN","DEVICE_DISCONNECTED"] },
+      { "type": "pong", "fields": "{time}" },
+      { "type": "bindings", "fields": "{commands}", "description": "Pushed to all authenticated clients when key bindings change." },
+      { "type": "result", "fields": "{id, ok, command, label, shortcut, target, playback, code?, message?}" },
+      { "type": "mouseResult", "fields": "{id, ok, action, code?, message?}" },
+      { "type": "playerSettings", "fields": "{id, ok, player, code?, message?}" },
+      { "type": "playItemResult", "fields": "{id, ok, itemId, target, playback, code?, message?}" },
+      { "type": "status", "fields": "{target, playback, launcher}", "description": "Periodic unsolicited status when playback changes." }
+    ]
+  },
+  "commands": {
+    "whitelist": "Android sends stable logical command IDs only; arbitrary key codes, text, URLs, shell commands or paths are never accepted. Uppercase aliases (e.g. PLAY_PAUSE, NEXT_CHAPTER) resolve to canonical IDs.",
+    "navigation": ["nav.back","nav.backAlt","nav.forward","nav.home","nav.scrollUp","nav.scrollDown","nav.end"],
+    "playback": ["play.toggle","play.toggleAlt","play.selected","play.stop","play.previous","play.next","play.rewind","play.fastForward","play.skipBackward","play.skipForward","play.rewindArrow","play.fastForwardArrow"],
+    "chapters": ["chapter.previous","chapter.next"],
+    "audio": ["volume.up","volume.down","volume.mute","volume.muteAlt","play.audio","play.subtitle"],
+    "display": ["play.fullscreen"]
+  },
+  "messageExamples": {
+    "pairingInfo": {
+      "protocol": 2,
+      "service": "emby-launcher-remote",
+      "version": "1.0.0",
+      "id": "a1b2c3d4...",
+      "name": "DESKTOP-PC",
+      "address": "192.168.1.42",
+      "port": 8765,
+      "scheme": "http",
+      "url": "http://192.168.1.42:8765",
+      "tls": false,
+      "authModes": ["emby","token","pin"],
+      "pairing": { "pin": "48291734", "pinRegenerable": true },
+      "lanAddresses": ["192.168.1.42"]
+    },
+    "discoveryReply": {
+      "service": "emby-launcher-remote",
+      "version": "1.0.0",
+      "id": "a1b2c3d4...",
+      "name": "DESKTOP-PC",
+      "port": 8765,
+      "protocol": 2,
+      "tls": false,
+      "auth": ["emby","token","pin"]
+    },
+    "wsAuthEmby": { "type": "auth", "username": "alice", "password": "secret", "client": "android-webview", "deviceName": "Pixel 7" },
+    "wsAuthPin": { "type": "auth", "pin": "48291734", "client": "android-webview", "deviceName": "Pixel 7" },
+    "wsCommand": { "type": "command", "id": "cmd-1", "command": "play.toggle" },
+    "wsMouseMove": { "type": "mouse", "id": "mv1", "action": "move", "dx": 12, "dy": -4 },
+    "wsMouseWheel": { "type": "mouse", "id": "mw1", "action": "wheel", "delta": -120 },
+    "wsResult": { "type": "result", "id": "cmd-1", "ok": true, "command": "play.toggle", "label": "Play / Pause", "shortcut": "Space", "target": { "detected": true, "title": "Emby External Launcher", "process": "EmbyLauncher.App.exe" }, "playback": { "hasMedia": true, "isPlaying": true, "title": "Movie", "positionSeconds": 120.5 } },
+    "httpAuth": { "method": "POST", "path": "/api/auth", "body": { "username": "alice", "password": "secret", "deviceName": "Pixel 7" } },
+    "httpCommand": { "method": "POST", "path": "/api/command", "headers": { "Authorization": "Bearer <token>" }, "body": { "command": "volume.up" } }
+  },
+  "kotlinDataModels": {
+    "pairingInfo": "data class RemotePairingInfo(val protocol: Int, val service: String, val version: String, val id: String, val name: String, val address: String, val port: Int, val scheme: String, val url: String, val tls: Boolean, val certificateFingerprint: String?, val authModes: List<String>, val pairing: RemotePairing, val lanAddresses: List<String>)\ndata class RemotePairing(val pin: String, val pinRegenerable: Boolean, val instructions: String)",
+    "discovery": "data class RemoteDiscovery(val service: String, val version: String, val id: String, val name: String, val port: Int, val protocol: Int, val tls: Boolean, val auth: List<String>)",
+    "authRequest": "data class RemoteAuthRequest(val username: String?, val password: String?, val serverUrl: String?, val client: String?, val deviceName: String?, val pin: String?, val token: String?)",
+    "authResponse": "data class RemoteAuthResponse(val ok: Boolean, val token: String?, val expiresAt: String?, val authMode: String?, val user: RemoteUser?, val server: RemoteServer?, val emby: RemoteEmbySession?, val commands: Map<String, RemoteCommandInfo>?, val target: RemoteTarget?, val playback: RemotePlayback?, val code: String?, val message: String?)",
+    "command": "data class RemoteCommand(val id: String, val command: String)\ndata class RemoteCommandResult(val id: String, val ok: Boolean, val command: String, val label: String, val shortcut: String, val target: RemoteTarget, val playback: RemotePlayback, val code: String?, val message: String?)",
+    "mouse": "data class RemoteMouse(val id: String, val action: String, val dx: Int, val dy: Int, val delta: Int)\nenum class RemoteMouseAction { MOVE, LEFT_CLICK, RIGHT_CLICK, DOUBLE_CLICK, MIDDLE_CLICK, LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP, WHEEL }",
+    "playback": "data class RemotePlayback(val hasMedia: Boolean, val isPlaying: Boolean, val isPaused: Boolean, val isAudio: Boolean, val canSeek: Boolean, val positionTicks: Long, val durationTicks: Long, val positionSeconds: Double, val durationSeconds: Double, val volume: Int, val isMuted: Boolean, val itemId: String?, val title: String, val subtitle: String, val mediaType: String?, val playbackState: String)",
+    "target": "data class RemoteTarget(val detected: Boolean, val title: String, val process: String, val minimized: Boolean, val focused: Boolean)"
+  },
+  "sessionManagement": {
+    "connect": "1. Discover via UDP probe or scan QR pairing-info. 2. Open WebSocket to ws://<address>:<port>/ws (wss:// if TLS). 3. Read hello. 4. Send auth {pin} or auth {username,password}. 5. On ready, persist token for reconnect. 6. Send commands/mouse as needed.",
+    "reconnect": "Resume with auth {token}. If AUTH_EXPIRED, re-authenticate with PIN or Emby credentials. On network interruption, reconnect WebSocket and re-send auth; the server releases held mouse inputs on disconnect.",
+    "staleSessions": "Server prunes expired (>30 day) tokens on each validation and on startup. Disconnected WebSockets are removed from the client registry and held inputs released.",
+    "errorHandling": "AUTH_REQUIRED (401) before auth; AUTH_FAILED/AUTH_EXPIRED for bad/expired credentials; RATE_LIMITED (429) after 10 failures/5min or too-fast commands; UNKNOWN_COMMAND for ids outside whitelist; QUEUE_BUSY when >30 concurrent commands; DEVICE_DISCONNECTED when the receiver force-disconnects the client."
+  },
+  "securityRequirements": {
+    "lanOnly": "Receiver rejects public/internet addresses; accepts only loopback and private/link-local LAN.",
+    "originGuard": "WebSocket/HTTP Origin header must be appassets.local, localhost, 127.0.0.1 or ::1.",
+    "tlsForLan": "Binding to all interfaces (0.0.0.0) requires TLS; insecure LAN startup is refused unless explicitly opted in.",
+    "pinBruteForce": "10 failures per address per 5 minutes; then 429 rate limit.",
+    "noSecretsInLogs": "Access tokens, passwords and PINs are never logged; only SHA-256 token hashes are persisted.",
+    "certificateTrust": "Android displays the SHA-256 fingerprint from /api/pairing-info on first connect and requires user acceptance (TOFU)."
+  },
+  "androidImplementationSequence": [
+    "1. Add a UDP discovery client that broadcasts \"who is EmbyLauncherRemote?\" on port 8765 and parses the JSON reply (service, id, name, port, tls, auth).",
+    "2. Add a QR scanner; the scanned payload is the /api/pairing-info JSON. Extract address, port, scheme, tls, certificateFingerprint, pairing.pin.",
+    "3. Present pairing options: (a) scan QR -> shows PIN, (b) manual address+port+PIN, (c) Emby username+password against the discovered server.",
+    "4. Open WebSocket ws://<address>:<port>/ws (wss:// if tls). On TLS, verify the certificate fingerprint against /api/pairing-info before trusting (TOFU).",
+    "5. Send auth message. On ready, store the opaque token in EncryptedSharedPreferences/Keystore for reconnect.",
+    "6. Build the remote UI from ready payload: command catalog shortcuts, playback state, target info.",
+    "7. Send command/mouse messages; rate-limit locally to match server buckets (45 general / 240 mouse per 30s refill).",
+    "8. On disconnect or AUTH_EXPIRED, clear transient state, offer re-pair via saved PIN or re-login via Emby credentials.",
+    "9. Never store the Emby password; store only the opaque remote token and, optionally, the Emby access token returned in the ready/emby payload."
+  ]
+}

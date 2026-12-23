@@ -24,7 +24,9 @@ public enum AuthIssue
     /// <summary>The TLS/HTTPS handshake or certificate validation failed.</summary>
     TlsError,
     /// <summary>The Emby Connect account is not linked to (or has no access to) this server.</summary>
-    ServerNotLinked
+    ServerNotLinked,
+    /// <summary>The endpoint answered as a different Emby server than the saved connection.</summary>
+    ServerIdentityMismatch
 }
 
 /// <summary>Outcome of verifying a saved API key or access token against a server.</summary>

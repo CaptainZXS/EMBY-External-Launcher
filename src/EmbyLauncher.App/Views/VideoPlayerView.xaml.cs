@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using EmbyLauncher.App.ViewModels;
@@ -11,47 +12,86 @@ namespace EmbyLauncher.App.Views;
 
 public partial class VideoPlayerView : UserControl
 {
+    private static readonly TimeSpan AutoHideDelay = TimeSpan.FromMilliseconds(2600);
+    private const double VolumeSliderWidth = 112;
+
     private readonly VideoPlayerViewModel _vm;
     private readonly DispatcherTimer _hideTimer;
+    private readonly DispatcherTimer _feedbackTimer;
+    private readonly DispatcherTimer _clickTimer;
     private bool _seeking;
     private bool _adjustingVolume;
+    private bool _volumeExpanded;
     private bool _mouseOverControls;
     private bool _controlsVisible = true;
+    private int _chromeVersion;
+    private int _feedbackVersion;
     private bool _syncingChapter;
     private bool _pipWasActive;
+    private bool _lastPlaying;
+    private bool _lastPaused;
+    private bool _subscribed;
 
     public VideoPlayerView(VideoPlayerViewModel viewModel)
     {
         InitializeComponent();
         _vm = viewModel;
         DataContext = viewModel;
-        _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+
+        _hideTimer = new DispatcherTimer { Interval = AutoHideDelay };
         _hideTimer.Tick += (_, _) => HideControlsIfIdle();
+
+        _feedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(520) };
+        _feedbackTimer.Tick += (_, _) => HidePlaybackFeedback();
+
+        _clickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
+        _clickTimer.Tick += async (_, _) => await OnVideoSingleClickAsync();
+
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
-        _vm.PropertyChanged += OnVmPropertyChanged;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (!_subscribed)
+        {
+            _vm.PropertyChanged += OnVmPropertyChanged;
+            _subscribed = true;
+        }
         _pipWasActive = _vm.IsPictureInPictureActive;
         if (_pipWasActive) DetachVideoSurface();
         else VideoSurface.MediaPlayer = _vm.MediaPlayer;
+        _lastPlaying = _vm.IsPlaying && !_vm.IsPaused;
+        _lastPaused = _vm.IsPaused;
+        PlaybackFeedback.Visibility = Visibility.Collapsed;
+        PlaybackFeedback.Opacity = 0;
+        CenterPlayButton.Opacity = 1;
         OverlayRoot.Focus();
         Focus();
+        UpdateFrameLayout();
         ShowChrome(animate: false);
         KickHideTimer();
         SyncChapterSelection();
+        UpdateChapterMarkers();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _hideTimer.Stop();
-        _vm.PropertyChanged -= OnVmPropertyChanged;
+        _feedbackTimer.Stop();
+        _clickTimer.Stop();
+        if (_subscribed)
+        {
+            _vm.PropertyChanged -= OnVmPropertyChanged;
+            _subscribed = false;
+        }
         if (_seeking) _vm.CancelScrub();
         if (_adjustingVolume) _vm.SetVolumeFraction(_vm.VolumeFraction);
         _seeking = false;
         _adjustingVolume = false;
+        SettingsPanel.BeginAnimation(OpacityProperty, null);
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        _vm.CloseMenus();
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -69,24 +109,309 @@ public partial class VideoPlayerView : UserControl
                 ReattachVideoSurface();
             }
         }
-        if (e.PropertyName is nameof(VideoPlayerViewModel.CurrentChapterIndex) or nameof(VideoPlayerViewModel.HasChapters))
-            SyncChapterSelection();
-        if (e.PropertyName is nameof(VideoPlayerViewModel.IsPlaying) or nameof(VideoPlayerViewModel.IsPaused)
-            or nameof(VideoPlayerViewModel.HasError) or nameof(VideoPlayerViewModel.ShowLoading))
+
+        if (e.PropertyName is nameof(VideoPlayerViewModel.CurrentChapterIndex)
+            or nameof(VideoPlayerViewModel.HasChapters)
+            or nameof(VideoPlayerViewModel.DurationTicks))
         {
-            if (_vm.HasError || _vm.ShowLoading || !_vm.IsPlaying || _vm.IsPaused) ShowChrome();
-            KickHideTimer();
+            SyncChapterSelection();
+            UpdateChapterMarkers();
+        }
+
+        if (e.PropertyName == nameof(VideoPlayerViewModel.IsSettingsPanelOpen))
+        {
+            if (_vm.IsSettingsPanelOpen) AnimateSettingsPanelIn();
+            else AnimateSettingsPanelOut();
+        }
+
+        if (e.PropertyName is nameof(VideoPlayerViewModel.IsSettingsPanelOpen)
+            or nameof(VideoPlayerViewModel.IsFilterPanelOpen)
+            or nameof(VideoPlayerViewModel.HasOpenMenu))
+        {
+            // An open settings panel/filter suspends auto-hide until dismissed.
+            if (_vm.HasOpenMenu)
+            {
+                _hideTimer.Stop();
+                ShowChrome();
+            }
+            else
+            {
+                KickHideTimer();
+            }
+        }
+
+        if (e.PropertyName == nameof(VideoPlayerViewModel.ShowLoading))
+            AnimateTransitionVeil(_vm.ShowLoading ? 1 : 0, _vm.ShowLoading ? 160 : 260);
+
+        if (e.PropertyName is nameof(VideoPlayerViewModel.IsPlaying) or nameof(VideoPlayerViewModel.IsPaused))
+        {
+            UpdatePlaybackFeedback();
+            SyncChromeToPlaybackState();
+            return;
+        }
+
+        if (e.PropertyName is nameof(VideoPlayerViewModel.HasError)
+            or nameof(VideoPlayerViewModel.ShowLoading)
+            or nameof(VideoPlayerViewModel.ShowPausedPlay))
+        {
+            SyncChromeToPlaybackState();
         }
     }
 
-    /// <summary>Release the native video handle while the PiP window renders the same MediaPlayer.</summary>
+    // ------------------------------------------------------ landscape 16:9 stage
+
+    private void OnPlayerSizeChanged(object sender, SizeChangedEventArgs e) => UpdateFrameLayout();
+
+
+    /// <summary>
+    /// Fits the video stage to a large 16:9 landscape rectangle with comfortable
+    /// dark margins around it (reference immersive layout).
+    /// </summary>
+    private void UpdateFrameLayout()
+    {
+        var width = ActualWidth;
+        var height = ActualHeight;
+        if (width <= 0 || height <= 0) return;
+        var maxWidth = Math.Max(320, width - 72);
+        var maxHeight = Math.Max(180, height - 52);
+        const double ratio = 16.0 / 9.0;
+        double frameWidth, frameHeight;
+        if (maxWidth / maxHeight > ratio)
+        {
+            frameHeight = maxHeight;
+            frameWidth = frameHeight * ratio;
+        }
+        else
+        {
+            frameWidth = maxWidth;
+            frameHeight = frameWidth / ratio;
+        }
+        VideoFrame.Width = frameWidth;
+        VideoFrame.Height = frameHeight;
+
+        // Mask the four corner squares with the player background so the video
+        // surface appears rounded even over LibVLC's native child window.
+        const double radius = 16;
+        var full = new RectangleGeometry(new Rect(0, 0, frameWidth, frameHeight));
+        var rounded = new RectangleGeometry(new Rect(0, 0, frameWidth, frameHeight), radius, radius);
+        RoundedCornerMask.Data = new CombinedGeometry(GeometryCombineMode.Exclude, full, rounded);
+    }
+
+    // ------------------------------------------------------ settings panel animation
+
+    private void AnimateSettingsPanelIn()
+    {
+        _hideTimer.Stop();
+        ShowChrome();
+        SettingsPanel.Visibility = Visibility.Visible;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        SettingsPanel.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
+        SettingsPanelTransform.BeginAnimation(TranslateTransform.XProperty,
+            new DoubleAnimation(26, 0, TimeSpan.FromMilliseconds(230)) { EasingFunction = ease });
+    }
+
+    private void AnimateSettingsPanelOut()
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
+        fade.Completed += (_, _) =>
+        {
+            if (_vm.IsSettingsPanelOpen) return;
+            SettingsPanel.BeginAnimation(OpacityProperty, null);
+            SettingsPanelTransform.BeginAnimation(TranslateTransform.XProperty, null);
+            SettingsPanel.Opacity = 0;
+            SettingsPanel.Visibility = Visibility.Collapsed;
+        };
+        SettingsPanel.BeginAnimation(OpacityProperty, fade);
+        SettingsPanelTransform.BeginAnimation(TranslateTransform.XProperty,
+            new DoubleAnimation(0, 22, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease });
+    }
+
+    private void OnSettingsButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm.IsSettingsPanelOpen)
+        {
+            _vm.IsSettingsPanelOpen = false;
+            ShowChrome();
+            KickHideTimer();
+            return;
+        }
+        _vm.IsSettingsPanelOpen = true;
+        ScrollSettingsTo(null);
+        ShowChrome();
+    }
+
+    private void OnAudioButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.IsSettingsPanelOpen) _vm.IsSettingsPanelOpen = true;
+        ScrollSettingsTo(AudioTrackList);
+        ShowChrome();
+    }
+
+    private void OnSubtitlesButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.IsSettingsPanelOpen) _vm.IsSettingsPanelOpen = true;
+        ScrollSettingsTo(SubtitleTrackList);
+        ShowChrome();
+    }
+
+    private void OnCloseSettingsClick(object sender, RoutedEventArgs e)
+    {
+        _vm.IsSettingsPanelOpen = false;
+        ShowChrome();
+        KickHideTimer();
+    }
+
+    private void ScrollSettingsTo(FrameworkElement? target)
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (!_vm.IsSettingsPanelOpen) return;
+            if (target is null) SettingsScroll.ScrollToTop();
+            else target.BringIntoView();
+        }));
+    }
+
+    private void CloseSettingsPanelIfOpen()
+    {
+        if (_vm.HasOpenMenu) _vm.CloseMenus();
+    }
+
+    // ------------------------------------------------------ chapter markers
+
+    private void OnSeekHostSizeChanged(object sender, SizeChangedEventArgs e) => UpdateChapterMarkers();
+
+    private void UpdateChapterMarkers()
+    {
+        ChapterMarkersCanvas.Children.Clear();
+        if (_vm.DurationTicks <= 0 || _vm.Chapters.Count == 0) return;
+        var width = SeekHost.ActualWidth;
+        if (width <= 1) return;
+        ChapterMarkersCanvas.Width = width;
+        foreach (var chapter in _vm.Chapters)
+        {
+            var ticks = chapter.StartTicks;
+            if (ticks <= 0 || ticks >= _vm.DurationTicks) continue;
+            var x = Math.Clamp(ticks / (double)_vm.DurationTicks * width, 0, width);
+            var tick = new Border
+            {
+                Width = 2,
+                Height = 10,
+                CornerRadius = new CornerRadius(1),
+                Background = new SolidColorBrush(Color.FromArgb(180, 255, 255, 255)),
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(tick, x - 1);
+            Canvas.SetTop(tick, 9);
+            ChapterMarkersCanvas.Children.Add(tick);
+        }
+    }
+
+    // ------------------------------------------------------ play/pause feedback
+
+    private void SyncChromeToPlaybackState()
+    {
+        if (_vm.HasError || _vm.ShowLoading || _vm.IsPaused || !_vm.IsPlaying)
+        {
+            _hideTimer.Stop();
+            ShowChrome();
+            return;
+        }
+        ShowChrome();
+        KickHideTimer();
+    }
+
+    private void UpdatePlaybackFeedback()
+    {
+        var playing = _vm.IsPlaying && !_vm.IsPaused && !_vm.ShowLoading && !_vm.HasError;
+        var paused = _vm.IsPaused && !_vm.ShowLoading && !_vm.HasError;
+        if (playing && !_lastPlaying)
+            ShowPlaybackFeedback("▶");
+        else if (paused && !_lastPaused)
+            ShowPlaybackFeedback("⏸");
+        _lastPlaying = playing;
+        _lastPaused = paused;
+    }
+
+    /// <summary>Brief animated play/pause confirmation that fades away automatically.</summary>
+    private void ShowPlaybackFeedback(string glyph)
+    {
+        _feedbackVersion++;
+        var version = _feedbackVersion;
+        PlaybackFeedbackGlyph.Text = glyph;
+        _feedbackTimer.Stop();
+        PlaybackFeedback.Visibility = Visibility.Visible;
+        CenterPlayButton.Opacity = 0;
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        PlaybackFeedback.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(90)) { EasingFunction = ease });
+        PlaybackFeedbackScale.BeginAnimation(ScaleTransform.ScaleXProperty,
+            new DoubleAnimation(0.86, 1, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
+        PlaybackFeedbackScale.BeginAnimation(ScaleTransform.ScaleYProperty,
+            new DoubleAnimation(0.86, 1, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
+
+        _feedbackTimer.Interval = TimeSpan.FromMilliseconds(520);
+        if (version == _feedbackVersion) _feedbackTimer.Start();
+    }
+
+    private void HidePlaybackFeedback()
+    {
+        _feedbackTimer.Stop();
+        var version = _feedbackVersion;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease };
+        fade.Completed += (_, _) =>
+        {
+            if (version != _feedbackVersion) return;
+            PlaybackFeedback.Visibility = Visibility.Collapsed;
+            PlaybackFeedback.BeginAnimation(OpacityProperty, null);
+            PlaybackFeedback.Opacity = 0;
+            CenterPlayButton.Opacity = 1;
+        };
+        PlaybackFeedback.BeginAnimation(OpacityProperty, fade);
+        PlaybackFeedbackScale.BeginAnimation(ScaleTransform.ScaleXProperty,
+            new DoubleAnimation(1, 1.05, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease });
+        PlaybackFeedbackScale.BeginAnimation(ScaleTransform.ScaleYProperty,
+            new DoubleAnimation(1, 1.05, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease });
+    }
+
+    /// <summary>Fade the full-screen veil so previous/next changes feel continuous.</summary>
+    private void AnimateTransitionVeil(double targetOpacity, int milliseconds)
+    {
+        var animation = new DoubleAnimation(targetOpacity, TimeSpan.FromMilliseconds(milliseconds))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseInOut }
+        };
+        TransitionVeil.BeginAnimation(OpacityProperty, animation);
+    }
+
+    // ------------------------------------------------------ queue filter / PiP
+
+    private void OnFilteredQueueDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInteractiveSource(e.OriginalSource as DependencyObject)) return;
+        if (FilteredQueueBox.SelectedItem is QueueVideoOption option)
+        {
+            _vm.PlayFilteredItemCommand.Execute(option);
+            e.Handled = true;
+        }
+    }
+
+    private async void OnFilteredQueueKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || FilteredQueueBox.SelectedItem is not QueueVideoOption option) return;
+        await _vm.PlayFromFilteredQueueAsync(option.Item);
+        e.Handled = true;
+    }
+
     private void DetachVideoSurface()
     {
         try { VideoSurface.MediaPlayer = null; }
         catch (Exception ex) { App.Logger?.Debug("Player", $"PiP video detach skipped: {ex.Message}"); }
     }
 
-    /// <summary>Re-attach the shared MediaPlayer to the in-app player after PiP closes.</summary>
     private void ReattachVideoSurface()
     {
         try
@@ -100,21 +425,42 @@ public partial class VideoPlayerView : UserControl
         }
     }
 
+    // ------------------------------------------------------ auto-hide chrome
+
+    private bool ShouldKeepChromeVisible() =>
+        _mouseOverControls || _seeking || _adjustingVolume || _volumeExpanded ||
+        _vm.HasError || _vm.ShowLoading || _vm.HasOpenMenu || _vm.IsFilterPanelOpen ||
+        _vm.IsPaused || !_vm.IsPlaying;
+
     private void KickHideTimer()
     {
         _hideTimer.Stop();
-        if (_vm.IsPlaying && !_vm.IsPaused && !_mouseOverControls && !_seeking && !_adjustingVolume)
-            _hideTimer.Start();
+        if (ShouldKeepChromeVisible()) return;
+        if (!_controlsVisible) return;
+        _hideTimer.Start();
     }
 
     private void ShowChrome(bool animate = true)
     {
+        if (_controlsVisible && animate)
+        {
+            // Already visible: never restart the fade (prevents flicker on mouse move).
+            return;
+        }
+
+        _chromeVersion++;
         _controlsVisible = true;
         ControlsPanel.IsHitTestVisible = true;
         TopBar.IsHitTestVisible = true;
+        OverlayRoot.Cursor = Cursors.Arrow;
+        Cursor = Cursors.Arrow;
+
         if (animate)
         {
-            var fade = new DoubleAnimation(1, TimeSpan.FromMilliseconds(120));
+            var fade = new DoubleAnimation(1, TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+            };
             ControlsPanel.BeginAnimation(OpacityProperty, fade);
             TopBar.BeginAnimation(OpacityProperty, fade);
         }
@@ -125,21 +471,24 @@ public partial class VideoPlayerView : UserControl
             ControlsPanel.Opacity = 1;
             TopBar.Opacity = 1;
         }
-        OverlayRoot.Cursor = Cursors.Arrow;
-        Cursor = Cursors.Arrow;
     }
 
     private void HideControlsIfIdle()
     {
-        if (_mouseOverControls || _seeking || _adjustingVolume || _vm.HasError || _vm.ShowLoading) return;
-        if (!_vm.IsPlaying || _vm.IsPaused) return;
         _hideTimer.Stop();
+        if (ShouldKeepChromeVisible()) return;
         if (!_controlsVisible) return;
 
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(180));
+        var fadeVersion = _chromeVersion;
+        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(240))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseIn }
+        };
         fade.Completed += (_, _) =>
         {
-            if (_mouseOverControls || _seeking || _adjustingVolume || !_vm.IsPlaying || _vm.IsPaused) return;
+            if (fadeVersion != _chromeVersion) return;
+            if (ShouldKeepChromeVisible()) return;
+            if (!_controlsVisible) return;
             _controlsVisible = false;
             ControlsPanel.IsHitTestVisible = false;
             TopBar.IsHitTestVisible = false;
@@ -152,31 +501,77 @@ public partial class VideoPlayerView : UserControl
 
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
-        ShowChrome();
+        if (!_controlsVisible) ShowChrome();
+        if (!_controlsVisible) return;
         KickHideTimer();
     }
 
     private void OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (IsInteractiveSource(e.OriginalSource as DependencyObject)) return;
+        var origin = e.OriginalSource as DependencyObject;
+        if (IsInteractiveSource(origin)) return;
         Focus();
         OverlayRoot.Focus();
+
+        // Clicks on the settings panel surface itself never close it or toggle playback.
+        if (IsDescendantOf(origin, SettingsPanel)) return;
+
+        if (_vm.HasOpenMenu)
+        {
+            CloseSettingsPanelIfOpen();
+            ShowChrome();
+            KickHideTimer();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.ClickCount == 2)
+        {
+            _clickTimer.Stop();
+            _vm.IsFullscreen = !_vm.IsFullscreen;
+            ShowChrome();
+            KickHideTimer();
+            e.Handled = true;
+            return;
+        }
+
         ShowChrome();
         KickHideTimer();
-        if (e.ClickCount == 2 && _vm is not null)
+        if (_vm.HasMedia && !_vm.ShowLoading && !_vm.HasError)
         {
-            _vm.IsFullscreen = !_vm.IsFullscreen;
-            e.Handled = true;
+            // Short delay lets a double-click toggle fullscreen without also toggling playback.
+            _clickTimer.Stop();
+            _clickTimer.Start();
         }
+        e.Handled = true;
+    }
+
+    private async Task OnVideoSingleClickAsync()
+    {
+        _clickTimer.Stop();
+        if (_vm.HasMedia && !_vm.ShowLoading && !_vm.HasError)
+            await _vm.TogglePlayAsync();
+        ShowChrome();
+        KickHideTimer();
+    }
+
+    private static bool IsDescendantOf(DependencyObject? source, DependencyObject ancestor)
+    {
+        while (source is not null)
+        {
+            if (ReferenceEquals(source, ancestor)) return true;
+            source = VisualTreeHelper.GetParent(source) ?? LogicalTreeHelper.GetParent(source);
+        }
+        return false;
     }
 
     private static bool IsInteractiveSource(DependencyObject? source)
     {
         while (source is not null)
         {
-            if (source is ButtonBase or Slider or TextBox or ComboBox or ComboBoxItem) return true;
-            source = System.Windows.Media.VisualTreeHelper.GetParent(source)
-                     ?? System.Windows.LogicalTreeHelper.GetParent(source);
+            if (source is ButtonBase or Slider or TextBox or ComboBox or ComboBoxItem or ListBoxItem or ScrollViewer)
+                return true;
+            source = VisualTreeHelper.GetParent(source) ?? LogicalTreeHelper.GetParent(source);
         }
         return false;
     }
@@ -194,7 +589,26 @@ public partial class VideoPlayerView : UserControl
         KickHideTimer();
     }
 
-    // ------------------------------------------------------------ timeline
+    // ------------------------------------------------------ mouse wheel video navigation
+
+    private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Delta == 0) return;
+        // Never skip video while scrubbing, adjusting volume, using a menu/panel
+        // or interacting with any control (timeline, lists, dock buttons).
+        if (_seeking || _adjustingVolume || _mouseOverControls || _vm.HasOpenMenu || _vm.IsFilterPanelOpen)
+            return;
+        if (IsInteractiveSource(e.OriginalSource as DependencyObject)) return;
+
+        if (_vm.TryNavigateWithWheel(e.Delta))
+        {
+            ShowChrome();
+            KickHideTimer();
+            e.Handled = true;
+        }
+    }
+
+    // ------------------------------------------------------ timeline
 
     private void OnSeekMouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -247,7 +661,61 @@ public partial class VideoPlayerView : UserControl
         KickHideTimer();
     }
 
-    // -------------------------------------------------------------- volume
+    // ------------------------------------------------------ expandable volume
+
+    private void OnVolumeAreaEnter(object sender, MouseEventArgs e)
+    {
+        _mouseOverControls = true;
+        _hideTimer.Stop();
+        ShowChrome();
+        ExpandVolume();
+    }
+
+    private void OnVolumeAreaLeave(object sender, MouseEventArgs e)
+    {
+        if (_adjustingVolume) return;
+        CollapseVolume();
+        KickHideTimer();
+    }
+
+    private void ExpandVolume()
+    {
+        if (_volumeExpanded) return;
+        _volumeExpanded = true;
+        VolumeBar.IsHitTestVisible = true;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        VolumeBar.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+        VolumeBar.BeginAnimation(WidthProperty,
+            new DoubleAnimation(0, VolumeSliderWidth, TimeSpan.FromMilliseconds(190)) { EasingFunction = ease });
+        VolumePercent.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+    }
+
+    private void CollapseVolume()
+    {
+        if (!_volumeExpanded || _adjustingVolume) return;
+        _volumeExpanded = false;
+        VolumeBar.IsHitTestVisible = false;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var widthAnimation = new DoubleAnimation(VolumeSliderWidth, 0, TimeSpan.FromMilliseconds(160))
+        {
+            EasingFunction = ease
+        };
+        widthAnimation.Completed += (_, _) =>
+        {
+            if (_volumeExpanded) return;
+            VolumeBar.BeginAnimation(WidthProperty, null);
+            VolumeBar.Width = 0;
+            VolumeBar.BeginAnimation(OpacityProperty, null);
+            VolumeBar.Opacity = 0;
+        };
+        VolumeBar.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
+        VolumeBar.BeginAnimation(WidthProperty, widthAnimation);
+        VolumePercent.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
+    }
 
     private void OnVolumeMouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -293,17 +761,24 @@ public partial class VideoPlayerView : UserControl
     {
         if (!_adjustingVolume) return;
         _adjustingVolume = false;
+        _volumeExpanded = true;
         App.Logger?.Debug("Player", $"Commit volume fraction={_vm.VolumeFraction:0.###}");
         _ = _vm.CommitVolumeFractionAsync(_vm.VolumeFraction);
+        if (!VolumeArea.IsMouseOver)
+        {
+            CollapseVolume();
+        }
         KickHideTimer();
     }
 
-    // ------------------------------------------------------------- chapters
+    // ------------------------------------------------------ chapters
 
     private void OnChapterSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncingChapter || ChaptersBox.SelectedIndex < 0) return;
         _ = _vm.GoToChapterAsync(ChaptersBox.SelectedIndex);
+        ShowChrome();
+        KickHideTimer();
     }
 
     private void SyncChapterSelection()
@@ -317,7 +792,7 @@ public partial class VideoPlayerView : UserControl
         finally { _syncingChapter = false; }
     }
 
-    // -------------------------------------------------------------- keyboard
+    // ------------------------------------------------------ keyboard
 
     private async void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
@@ -326,16 +801,40 @@ public partial class VideoPlayerView : UserControl
 
         if (e.Key == Key.Escape)
         {
-            if (_vm.IsFullscreen) _vm.IsFullscreen = false;
-            else await _vm.CloseAsync();
+            if (_vm.HasOpenMenu)
+            {
+                _vm.CloseMenus();
+            }
+            else if (_vm.IsFullscreen)
+            {
+                _vm.IsFullscreen = false;
+            }
+            else
+            {
+                await _vm.CloseAsync();
+            }
             e.Handled = true;
             return;
         }
 
+        // While the settings panel is open, leave keyboard focus to its lists
+        // and scroll viewer (Escape closes it).
+        if (_vm.IsSettingsPanelOpen) return;
+
         if (e.OriginalSource is ButtonBase && e.Key is Key.Space or Key.Enter) return;
         if (e.OriginalSource is ComboBox && e.Key is Key.Space or Key.Up or Key.Down) return;
 
+        // Configurable video-level Previous/Next shortcuts (Settings → Playback).
+        if (_vm.TryHandleNavigationShortcut(e.Key, Keyboard.Modifiers))
+        {
+            e.Handled = true;
+            ShowChrome();
+            KickHideTimer();
+            return;
+        }
+
         var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        var alt = Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
         switch (e.Key)
         {
             case Key.Space:
@@ -343,12 +842,12 @@ public partial class VideoPlayerView : UserControl
                 _vm.TogglePlayCommand.Execute(null);
                 break;
             case Key.Left:
-                if (ctrl) _vm.PreviousVideoCommand.Execute(null);
-                else _ = _vm.SeekRelativeTicksAsync(-TimeSpan.FromSeconds(10).Ticks);
+                if (ctrl || alt) return;
+                _ = _vm.SeekRelativeTicksAsync(-TimeSpan.FromSeconds(10).Ticks);
                 break;
             case Key.Right:
-                if (ctrl) _vm.NextVideoCommand.Execute(null);
-                else _ = _vm.SeekRelativeTicksAsync(TimeSpan.FromSeconds(10).Ticks);
+                if (ctrl || alt) return;
+                _ = _vm.SeekRelativeTicksAsync(TimeSpan.FromSeconds(10).Ticks);
                 break;
             case Key.Up:
                 _vm.NudgeVolume(5);

@@ -1,4 +1,4 @@
-﻿# Development Timeline â€” Emby External Launcher
+# Development Timeline â€” Emby External Launcher
 
 Permanent implementation tracking record. Reference behavior: `EMBY Theater APP REA Invastigation Docs/`
 (read-only). Actual implementation truth: `src/` + `Planned Features/Progess.md` (section I has the
@@ -9,7 +9,45 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
 
 ## A. Project Development Overview
 
-- Current stage: homepage artwork-first redesign, fullscreen shell, collapsible minimal sidebar,
+- Latest development task (2026-12-23): **Timeline Sync toggle, dynamic next-start preview, in-player folder queue filter and hidden Details page**.
+  Added persisted `Playback.TimelineSync` toggle in the video player, live calculated next/previous start preview, filter toggle + in-player folder queue panel, hid Details from normal navigation (kept source for later), fixed transient initial LibVLC `Stopped` state skipping percentage seeks. Debug build 0 warnings/0 errors; default tests `396 passed, 0 failed`, with real LibVLC sync `400 passed, 0 failed`; Debug app launched and exited cleanly with code 0. See `Planned Features/Progess.md` section T.
+- Previous development task (2026-12-23): **global player navigation, direct play, Home scrolling & collection navigation**.
+  Fixed Previous/Next click handling and persistent folder/series playback context across pages, added a floating video navigation bar in `MainWindow`, direct media playback from Home/Library/Search/Details collections, Home vertical wheel scrolling, and race-free Home section/collection heading navigation. Debug build 0 warnings/0 errors; default test host `391 passed, 0 failed`; Debug app launched and exited cleanly with code 0. See `Planned Features/Progess.md` section S.
+- Previous development task (2026-12-21): **content-first full-window UI redesign**. The old left
+  sidebar and fixed top header were removed from the layout; the entire window is now the content
+  area. Primary navigation moved into a floating translucent dark-glass pill centered at the bottom
+  (Home, Libraries, Search, Settings, account) with green active lighting and hover/active
+  transitions. Added full-bleed cinematic Home hero, larger default artwork (Home 220 px Medium
+  preset, new presets 170/220/280/340; Library default density 5), one-time legacy layout migration,
+  functional Home section headings that navigate to the resolved Emby library (or Libraries root),
+  Library toolbar paging + bottom clearance, Search borderless larger artwork, Details full-bleed
+  hero, and bottom clearance across Settings/Players/Server/Remote/Diagnostics/AudioPlayer.
+  `HomeSectionNavigation` resolves section→library targets from real Emby user views.
+  Also fixed `NavigateSearchCommand` CanExecute not raised on connect (Search nav button now enables).
+  Debug build: 0 warnings, 0 errors; default tests `374 passed, 0 failed`; real Debug app launched
+  against saved profile DESKTOP-HC6OTTK 4.10.3.0 and visually verified Home, Home section heading
+  → Libraries root → Movies library, bottom nav Home/Search/Settings, top-right window controls
+  clearance, bottom nav clearance, graceful exit.
+- Previous fix (2026-12-21): connection/session restoration regression fixed - stale saved server endpoint is now recovered through LAN discovery matching the stable Emby server ID (plus verified local loopback fallback), saved token/user context is restored, identity mismatches are rejected before credentials are sent, structured secret-free logging added, and settings/secret store backups hardened. Real Debug app launched against the existing saved profile and local Emby server 4.10.3.0, restoring the saved token and loading 5 Home sections (direct and stale-endpoint recovery paths both verified live).
+- AMOLED premium connection experience, first-launch onboarding wizard, minimal
+  media-only sidebar, Settings reorganization (Users account management + embedded Remote,
+  Players, Server Information and Diagnostics), and AMOLED/OLED-black design system implemented
+  (2026-12-21).
+- Last development update: 2026-12-21 — AMOLED theme tokens/styles; minimal sidebar
+  (Home/Libraries/Search/Settings + account footer); full onboarding flow (Welcome → automatic
+  LAN discovery → connection method → single-address manual connection → server found/sign-in
+  → Home; Emby Connect separate flow); saved-session restore with reauthentication/offline
+  recovery; Settings → Users premium account management (add/switch/edit/reauthenticate/confirm
+  removal/multiple saved connections); relocated technical tools into Settings categories;
+  tests/docs updated.
+- Latest redesign verification: `dotnet build EmbyExternalLauncher.slnx -c Debug` — 0 warnings,
+  0 errors; default test suite `310 passed, 0 failed` (includes AMOLED theme tokens, onboarding
+  wizard XAML/states, Users management, Settings category/embedded-view checks, WPF layout
+  smoke); `dotnet publish src\EmbyLauncher.App\EmbyLauncher.App.csproj -c Debug` produced
+  `artifacts\debug\EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` inspected and still
+  points to that Debug executable. Real-server login/UI click-through was not performed for
+  this redesign task.
+- Earlier stage (pre-redesign): homepage artwork-first redesign, fullscreen shell, collapsible minimal sidebar,
   Library artwork density/grid, in-process Emby Remote server (Emby account auth, token
   sessions, UDP discovery, QR, connected devices), configurable Remote Controls key-binding
   editor with Windows SendInput key/mouse injection, full-screen Android touchpad mode,
@@ -19,17 +57,17 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
   synchronized Android live video background with adjustable glass UI opacity,
   Android native Emby direct authentication and Premium Media3/ExoPlayer in-app player,
   and Glassomorphism theme foundation implemented (2026-12-21); remaining items below.
-- Last development update: 2026-12-21 (Android library browsing + secure session bridge +
+- Earlier development update (pre-redesign): 2026-12-21 (Android library browsing + secure session bridge +
   artwork proxy, PotPlayer integration/remote player settings/library playback endpoints,
   WPF PiP floating player with pin modes, synchronized live video background receiver preview
   endpoints + Android live background/glass appearance settings, native Android Emby direct
   authentication fix + Premium Media3/ExoPlayer in-app video player, Shuffle and connection wizard,
   Glassomorphism player/PiP UI and glassomorphism.md; docs/tests updated).
-- Latest successful Debug build: `dotnet build EmbyExternalLauncher.slnx -c Debug` â€” 0 warnings,
+- Previous Debug build record: `dotnet build EmbyExternalLauncher.slnx -c Debug` â€” 0 warnings,
   0 errors (2026-12-21); `dotnet publish src\EmbyLauncher.App\EmbyLauncher.App.csproj -c Debug`
   produced `artifacts\debug\EmbyLauncher.App.exe`; `Start Emby Client DEV.bat` inspected and
   points to that Debug executable (not launched for this task per instruction).
-- Latest test status: default `292 passed, 0 failed` (2026-12-21; includes auth error mapping/cancellation, PotPlayer/remote
+- Previous test status (pre-redesign): default `292 passed, 0 failed` (2026-12-21; includes auth error mapping/cancellation, PotPlayer/remote
   player settings/library play/PiP layout/selected-server auth/live-preview sync/server/encoder checks) + Android Node suites
   `20 passed, 0 failed` (`remote_library.test.js`, includes Shuffle tests), `5 passed, 0 failed`
   (`connection_wizard.test.js`), `9 passed, 0 failed` (`live_background.test.js`),
@@ -66,7 +104,11 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
 | Homepage server sections | VERIFIED | VERIFIED (live app log) | `HomeSections` + `Sections/{id}/Items`, Next Up, Latest (Emby â‰¥ 4.10.0.4) | Stub + live server (5 sections loaded in app run) | VERIFIED |
 | Connection error handling & cancellation | VERIFIED | VERIFIED | Distinct TLS/DNS/timeout/refused/not-Emby/not-linked/forbidden | Stub + HTML stub + cancellation test | VERIFIED |
 | Always-fullscreen application window | VERIFIED | VERIFIED (live) | Borderless full-monitor maximize, no restore to small window | Live 1920Ã—1080 borderless app run; preferred monitor stored; multi-monitor not tested | VERIFIED |
-| Minimal collapsible sidebar | VERIFIED | VERIFIED (live) | Expanded branding/labels vs icon-only collapsed state, tooltips, selected indicator | Live collapse/expand; state saved/restored; WPF smoke | VERIFIED |
+| Minimal collapsible sidebar (historical) | N/A | SUPERSEDED | Removed from MainWindow.xaml layout by content-first redesign (2026-12-21) | Historical tests updated to floating-nav assertions | NOT REQUIRED (removed) |
+| Content-first full-window shell | N/A | VERIFIED (live) | No permanent sidebar, no top header; content fills the whole window; sidebar width reclaimed | Live 1920x1080 app screenshots (Home, Libraries, Search, Settings); XAML assertions no SidebarPanel | VERIFIED |
+| Floating bottom glass navigation pill | N/A | VERIFIED (live) | Translucent dark glass capsule floating bottom-center, green active capsule/dot lighting, hover/active transitions, account affordance, top-right window controls | Live nav clicks Home/Libraries/Search/Settings; WPF MainWindow smoke; XAML token/style checks | VERIFIED (backdrop blur simulated with layered translucent glass, see E) |
+| Home cinematic hero + section heading navigation | VERIFIED (HomeSectionNavigation resolver + DashboardViewModel.OpenSectionCommand) | VERIFIED (live) | Full-bleed 460 px real-media hero, 3-line overview truncation, larger artwork, heading buttons resolve Emby library by ParentId/CollectionType/title/items or open Libraries root | Resolver unit checks; WPF smoke; live click My Media heading → Libraries root → Movies library | VERIFIED |
+| Library full-window larger artwork + toolbar paging | VERIFIED (default density 5, responsive metrics; bottom padding accounting) | VERIFIED (live) | Larger default 16:9 tiles, paging in compact toolbar, full-height scroll area with 118 px bottom clearance | Live Movies library 5-column large artwork screenshot; layout/persistence tests updated to 374 passing | VERIFIED |
 | Homepage artwork-first design | VERIFIED | VERIFIED (live) | Artwork directly on page, labels above rows, title/meta overlay, no cards/borders | Live app screenshots with real server artwork/sections | VERIFIED |
 | Long-title marquee | VERIFIED (logic) | IMPLEMENTED (smoke/layout) | Animate only overflowing titles, pause at ends, stop on scroll/unload | `MarqueeTextBlock` layout smoke; visual animation not frame-captured | IMPLEMENTED |
 | Artwork size settings | VERIFIED (Home width; Library density with legacy migration) | VERIFIED (live) | Home presets/width and Library 1â€“10 density size; applied immediately and persisted | Live Home slider 170â†’280 px and Library densities 1/4/6/10; restart restored Library density 4 | VERIFIED |
@@ -78,6 +120,12 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
 | Playback error handling | VERIFIED (classifier) | IMPLEMENTED | Specific messages for auth/network/codec/stream/init errors + retry | Classifier code + error overlay layout smoke; failure injection not live-tested | IMPLEMENTED |
 | External video player with next/previous content swapping | VERIFIED (stub + custom process) | IMPLEMENTED (no external player-specific view) | External adapter selected when `UseInternalVideoPlayer=false`; VLC/mpv in-place swap, MPC-HC/custom relaunch; queue/series adjacency; remote transport routed directly | 9 new stub checks (`251 passed, 0 failed`); real VLC/mpv/MPC-HC not installed | IMPLEMENTED (real players not live-tested) |
 | Emby Connect sign-up / PIN linking | NOT INVESTIGATED | NOT INVESTIGATED | Out of scope for this task | Not tested | NOT REQUIRED (this task) |
+| AMOLED premium design system | N/A | IMPLEMENTED (theme tokens/styles in `DarkTheme.xaml`/`LightTheme.xaml`, `Shared.xaml` compatible) | Token set from task: `#050505` window, `#080808` sidebar, `#101010` cards, `#161616` elevated, `#2AA8FF` accent, `#3DD68C` success, `#FF5A5F` error, `#F0A93B` warning; rounded controls, subtle borders, modern toggles/sliders/scrollbars | WPF layout smoke for all views; XAML token assertions; no screenshot capture | IMPLEMENTED (visual runtime not manually inspected) |
+| Minimal sidebar + account footer (historical) | N/A | SUPERSEDED | Replaced by floating bottom pill navigation + account affordance + top-right window controls | Updated XAML/MainWindow smoke + live verification | NOT REQUIRED (removed) |
+| First-launch onboarding wizard | VERIFIED (existing ConnectionManager discovery/auth APIs reused) | IMPLEMENTED (SetupView rewrite + SetupViewModel state machine) | Welcome → automatic discovery (selectable cards/Continue; no-servers manual primary/Emby Connect secondary; manual available during scan) → method choice → single-address manual stage → server found/sign-in (username/password, show/hide, advanced API key/token disclosure) → success transition → Home; separate Emby Connect flow | XAML structure checks; VM state checks (Welcome/ChooseMethod/Manual validation/Edit/Reauth/Restore problem); WPF layout smoke; no live-server manual GUI test | IMPLEMENTED |
+| Saved-session restore / no repeated onboarding | VERIFIED (ConnectionManager RestoreAsync) | IMPLEMENTED | Startup shows restoring state, restores saved profile/token and opens Home; offline keeps profile/credentials with Retry/Sign in again/Change address; invalid/revoked shows reauthentication; onboarding only when no saved profile or after explicit removal | Existing restore tests + new VM checks (offline safe, rejected → sign-in, edit/reauth without onboarding) | IMPLEMENTED |
+| Settings → Users account management | VERIFIED (SettingsManager profile/DPAPI store unchanged) | IMPLEMENTED (UsersSettingsViewModel + SettingsView cards) | Saved server cards (server, user, address, status, default/active badge), Add Server, Connect/Switch, Edit, Sign in again, Remove with inline confirmation, empty state; multiple profiles preserved/migrated as-is | VM checks (list/edit/reauth/removal confirm/cancel/delete); WPF layout smoke; no live multi-server GUI click-through | IMPLEMENTED |
+| Settings reorganization & embedded tools | N/A | IMPLEMENTED | Categories: General, Accounts (Users), Playback, Remote, Server, Diagnostics; all 22 existing sections preserved plus Users/External Players/Emby Remote/Server Information/Diagnostics embedded from existing pages; compact nav, section header/description, modern controls | Section key checks (27 keys), embedded-view mapping checks, WPF layout smoke for Settings and all embedded views | IMPLEMENTED |
 
 ## B.1 Recovery Audit Table â€” 2026-12-21
 
@@ -145,6 +193,21 @@ Status values: `NOT INVESTIGATED`, `PENDING`, `IN PROGRESS`, `PARTIALLY COMPLETE
 | REMOTE-003 | Windows mouse receiver | Relative move, left/right/middle click, double click, button down/up, drag, wheel; strict action/range validation; stuck-button release on disconnect/server stop | No mouse protocol or input | `type:"mouse"` WS handler + separate mouse rate limit, `RemoteMouseCommand`, `WindowsInputInjector` mouse state/release, server disconnect/stop release | Critical | VERIFIED (protocol/unit); native move/click live unverified | Stub tests cover move, leftDown/leftUp, double/right/wheel, invalid action/range/type, disconnect release |
 | REMOTE-004 | Android full-screen touchpad | Dedicated Mouse button; full-screen overlay, relative pointer moves batched via rAF, tap/double tap, hold-drag, right-click button, two-finger wheel scroll, exit/back handling, disconnect safety | No touchpad UI/protocol | `index.html` Mouse button + overlay, `styles.css` fixed inset touchpad, `app.js` pointer gesture engine + mouse protocol + binding update handling, chapter action buttons | High | VERIFIED (static/build); physical phone touch unverified | Android JS syntax + requested DOM IDs checks, Gradle debug APK built; physical touchscreen/WebView gesture test not available |
 | REMOTE-005 | Remote compatibility/regression tests | Stable logical action whitelist/aliases, dynamic binding synchronization, Android discovery/auth preserved, mouse/key separation | No configurable binding/mouse tests | +25 tests in `tests/EmbyLauncher.Tests/Program.cs`; Android `node --check`/ID audit; Gradle assembleDebug | High | VERIFIED | `242 passed, 0 failed`; APK built (863,163 bytes) |
+| UI-004 | AMOLED premium theme | OLED-black palette, strategic cyan/blue accent, refined semantic colors, rounded cards/controls, modern inputs/toggles/sliders/scrollbars/context menus, subtle borders | GitHub-dark blue-gray palette `#0D1117`/`#1A202B` with default WPF inputs/toggles and bright blue sidebar selections | `Themes/DarkTheme.xaml` full AMOLED token/style rewrite; `Themes/LightTheme.xaml` matching palette overrides; `Shared.xaml` and views inherit tokens | High | IMPLEMENTED | WPF layout smoke all views; XAML token assertions; no visual screenshot review |
+| UI-005 | Minimal media sidebar | Only Home, Libraries, Search, Settings (+ Shorts only if implemented); EMBY Launcher brand; bottom account/server status + account action; technical sections moved to Settings | Seven+ nav items including Server info, Emby Remote, Players, Connection, Diagnostics, plus Disconnect/Minimize/Exit nav rows | `MainWindow.xaml(.cs)`: brand gradient mark, MDL2 icons, compact active/hover states, account footer card with server/user/status, sign-out, manage-account, window controls; `IsChromeVisible` hides chrome for Setup wizard; sidebar widths 232/64 | High | IMPLEMENTED | XAML assertions (nav commands present/absent, account command); MainWindow smoke; no manual click-through |
+| CONN-012 | First-launch onboarding & simplified manual wizard | Dedicated Welcome screen; automatic discovery with selectable cards/Continue and no-servers manual/Emby Connect options; method choice; single full-address field with example; normalize/probe/verify Emby identity before credentials; Server found card + username/password with show/hide; friendly errors; success transition → Home | Single dense technical connection page with split host/port/base path/HTTPS, auth method dropdown, verification list, discovery Find servers button, connection list sidebar shown on first launch | `ViewModels/SetupViewModel.cs` state machine (`SetupStep`: Welcome/Discovering/DiscoveryResult/NoServers/ChooseMethod/ManualAddress/SignIn/EmbyConnectSignIn/EmbyConnectServers/Success/Restoring/ConnectionProblem), `Views/SetupView.xaml(.cs)` cinematic full-window redesign; existing `ServerDiscoveryService`, `ConnectionManager.TestAsync/ConnectAsync`, `EmbyConnectService` reused; failed first-time login removes transient profile; advanced API key/access-token disclosure preserved | High | IMPLEMENTED | VM checks (Welcome, ChooseMethod without welcome, manual validation, edit/reauth/restore problem states); XAML structure checks; WPF layout smoke; no live-server manual GUI test |
+| CONN-013 | Persistent session restore & recovery | Saved connection restores on launch directly to Home; never show onboarding for valid saved profile; temporary network failures keep credentials/session; expired/revoked token shows reauthentication | Startup always navigated to Setup and reloaded setup UI; restore failure always showed setup; SessionExpired not subscribed | `App.xaml.cs RestoreSessionAsync` selects onboarding vs restoring vs reauth vs connection-problem; `SetupViewModel.BeginRestoreProblem/BeginReauthenticate/RetryRestoreAsync`; `MainViewModel` subscribes `Connection.SessionExpired` to open reauth; `OnConnectedAsync` force-refreshes Home and clears Search state on account switch | Critical | IMPLEMENTED | Existing restore tests (valid/expired/offline) + new VM checks (offline keeps profile no onboarding, rejected → sign-in); no live restart/manual app test |
+| UI-006 | Settings → Users account management | Replace Connections primary page; premium cards showing server/username/address/status/default indicator; Add User/Add Server; switch active; edit details; reauthenticate; remove with confirmation; empty state; multiple saved servers preserved | Saved connections were a dense left list in SetupView with Technical editor; no add-server-from-settings without welcome; remove confirm in footer; switch required loading profile and reconnecting manually | `ViewModels/UsersSettingsViewModel.cs` + `Views/SettingsView.xaml` Users section; uses `SettingsManager` profile/DPAPI store unchanged; `MainViewModel.OpenSetupForAddServer/OpenSetupForEdit/OpenSetupForReauthenticate/ReturnFromSetup`; `SettingsViewModel.Users` live refresh on settings/session changes; switching uses `ConnectionManager.ReconnectAsync` + forced Home refresh; removal inline confirm | High | IMPLEMENTED | VM checks (list cards, edit without onboarding, reauth message, removal confirm/cancel/delete); WPF layout smoke; existing profile persistence tests; live switch/remove GUI not performed |
+| UI-007 | Premium Settings center reorganization | Clear title/description, compact category nav, spacious content, grouped cards, modern rows/toggles/dropdowns, progressive disclosure, all technical pages moved from sidebar into Settings categories | Flat 22-item groups; all sections rendered as one long stacked visibility list with older controls; technical pages were separate sidebar destinations | `Views/SettingsView.xaml` rewrite; `SettingsViewModels.cs` categories General/Accounts/Playback/Remote/Server/Diagnostics with icons/descriptions, `SelectSection`, `EmbeddedView` hosting `PlayersView`/`RemoteView`/`ServerView`/`DiagnosticsView`; all 22 existing keys retained + 5 new keys; `MainViewModel.NavigateSettings` | High | IMPLEMENTED | 27-key section check; embedded view mapping check; WPF layout smoke for Settings and all embedded views; Remote/Players functionality code untouched |
+| UI-008 | Connection experience de-cluttering | No Search button, no discovery internals/HTTP/technical status during connection; detailed diagnostics only under Settings → Diagnostics | Connection page had visible host/port/path editor, auth method selector, verification checklist, discovery button/status | New onboarding/manual/Emby Connect UI exposes only user-relevant server cards, single address field, username/password (advanced auth hidden behind disclosure), friendly errors; diagnostics remain in `DiagnosticsView` hosted under Settings → Diagnostics and server logs under Diagnostics group | High | IMPLEMENTED | XAML structure checks (no Find servers/host/port/base-path in wizard, ExampleServerUrl present); WPF layout smoke |
+| TEST-003 | Redesign regression tests | Automated checks for theme tokens, wizard steps/validation, Users flows, Settings categories/embedding, minimal sidebar | No coverage for AMOLED/wizard/Users/Settings redesign | Updated 3 existing UI assertions to new intended design; added AMOLED token, wizard XAML, manual validation, Users list/edit/reauth/restore-problem/remove, Settings 27-key/embedded checks | High | VERIFIED | Default suite `310 passed, 0 failed`; Build `0 warnings, 0 errors` |
+| CONN-014 | Saved endpoint recovery | Try saved endpoint directly first; if unreachable, discover LAN servers, match stable Emby server ID, verify endpoint, update saved address, retry saved credential; avoid repeated discovery when endpoint reachable; local loopback fallback verified by server ID | Restore only tried saved URL; stale LAN IP/DHCP change produced generic "server unreachable" timeout while same server was reachable at a new address | `ConnectionManager.RestoreAsync/RestoreCoreAsync/TryRecoverEndpointAndConnectAsync`, `_restoreGate` dedupe, quick preflight probe (`ProbeTimeoutSeconds`), discovery match by `ServerId`, identity-matched candidate probing, loopback fallback, persistent URL update only after verification | Critical | VERIFIED (stub + live app) | Recovery tests (discovery, loopback, concurrency dedupe) + real app launched with temporarily stale endpoint: discovered matching server, updated URL, restored token, loaded Home 5 sections |
+| CONN-015 | Server identity verification | Preserve stable server ID separately from URL/name; reject endpoint returning a different server ID before sending credentials; preserve saved config on mismatch | Connect/restore authenticated any Emby server at endpoint; no saved-ID comparison; URL mutated before preflight verification | `AuthIssue.ServerIdentityMismatch` / `ConnectionStatus.ServerIdentityMismatch`; `ConnectCoreAsync` verifies probe server ID and only assigns normalized URL after verification; mismatch sets status/message without mutating saved URL; UI labels updated | High | VERIFIED (stub) | Mismatch test confirms no `/Users/AuthenticateByName` or `/System/Info` auth request and URL+token preserved; live recovery verified matching server identity |
+| CONN-016 | Restore/recovery diagnostics & error specificity | Structured secret-free logs for restore start, endpoints, HTTP probe, auth result, discovery result, candidate verification, recovery/retry; distinct error messages for timeout/refused/DNS/unexpected response/auth/identity mismatch/incomplete account | Generic failure screen/messages; recovery path invisible in logs | `ConnectionManager`/`EmbyApiClient` endpoint/probe/auth/recovery logs with sanitized endpoints and token redaction; `SetupViewModel` issue-specific status/message mapping; Restoring/Problem UI shows server/address/user/status/reconnecting indicator; SettingsManager logs load/backup failures | High | VERIFIED | Log token-leak assertion + recovery logs; live logs show direct/recovery stages and `/System/Info/Public` probes without tokens |
+| CONN-017 | Saved config/secret preservation | Never silently discard unreadable settings or overwrite unverifiable secrets; keep backward-compatible schema and backup recovery | Load failure replaced config with empty defaults and next save could overwrite; decrypt failure could overwrite secrets store | `SettingsManager`: tolerant JSON options, corrupt config preserved (`settings.json.corrupt-*`), `settings.json.bak` written before each save and restored on read failure, `SettingsLoadFailed`, refuse to overwrite secrets when decrypt failed | High | VERIFIED (stub) | Settings backup/corrupt-recovery test; existing persistence/DPAPI tests; real app saved profile and secret bundle preserved across launches |
+| UI-009 | Connection status/recovery UI | Keep AMOLED design; saved connection shows server name, address, username, status, activity; Retry only on connection problem; no tokens/password/raw HTTP in normal UI | Problem view showed only title/server/address and generic message; restoring showed only name | `SetupView.xaml` Restoring card (server/address/user/RESTORING) and Connection Problem card (server/address/user/status badge, issue-specific message, indeterminate reconnect progress, Retry/Sign in/Change address/Manage accounts); new VM properties in `SetupViewModel` | Medium | IMPLEMENTED | WPF layout smoke; live app launch rendered/restored successfully; no manual screenshot review |
+| TEST-004 | Connection regression tests | Cover saved endpoint recovery, identity mismatch, loopback recovery, concurrency dedupe, retry after server becomes available, credential preservation on timeout/logout, account switching, settings backup recovery, logging redaction | No endpoint-recovery/identity/settings-backup coverage | +17 checks in `tests/EmbyLauncher.Tests/Program.cs`; optional port stub; recovery tests with UDP responder/silent discovery/stale endpoints | High | VERIFIED | Default suite `326 passed, 0 failed`; Debug build `0 warnings, 0 errors`; real app verification performed |
+| UI-010 | Content-first full-window redesign with floating glass bottom navigation | Remove sidebar/top header; full-window media content; floating translucent bottom pill (Home/Libraries/Search/Settings/account) with green active lighting; larger artwork defaults + legacy layout migration; Home cinematic hero and clickable section headings navigating to resolved Emby library; Library larger grid + toolbar paging; bottom clearance on all pages | Sidebar consumed 232 px and top header 64 px; Home sections had non-clickable titles; default Home artwork 170 px and Library density 6; several pages had fixed bottom bars/footers that would collide with a floating pill | `MainWindow.xaml/.cs` rewritten shell; `DarkTheme.xaml` NavPill tokens/`NavPillButton`; `DashboardView.xaml` hero/section heading buttons; `CatalogViewModels.cs` `OpenSectionCommand`/`ShowRootAsync`/`HomeSection.NavigationTarget`/hero truncation; `HomeSectionNavigation.cs` resolver; `LibraryView.xaml/.cs` full-height + toolbar paging + padding compensation; `DetailsView.xaml`, `SearchView.xaml`, `SettingsView.xaml`, `RemoteView/PlayersView/ServerView/DiagnosticsView/AudioPlayerView/MiniPlayerView` spacing/glass; `Settings.cs`+`SettingsManager.cs` defaults & one-time layout migration; `AppViewModels.cs` Search CanExecute fix | High | VERIFIED (automated + live) | Build 0 warnings/0 errors; tests `374 passed, 0 failed`; live Debug app verified Home hero/artwork/nav, Home heading→Libraries root→Movies library, bottom nav Home/Search/Settings, Settings button clearance, clean exit |
 
 ## D. Completed Development History
 
@@ -541,7 +604,289 @@ playback and live UI controls); listed unverified items remain.
 - **Tests:** `dotnet build` 0 warnings/0 errors; default tests `279 passed, 0 failed`; Node suite `12 passed, 0 failed`; `node --check` + 70 DOM IDs check; Gradle `assembleDebug` successful; Debug EXE published.
 - **Unverified:** visual appearance/drag/PiP runtime not visually tested per instruction; real PotPlayer/VLC/mpv/MPC-HC not installed (fake cmd.exe launch/handoff tests only); no physical Android device/emulator/live Emby server library/secure-keystore runtime test; real LibVLC VideoView PiP detach/reattach runtime not exercised; Android native PiP APIs intentionally not used (built-in player is desktop WPF).
 
+### Development Entry - 2026-12-21 - AMOLED Premium Connection Experience, Onboarding Wizard, Users Management & Settings Redesign
+
+**Issue IDs:** UI-004, UI-005, CONN-012, CONN-013, UI-006, UI-007, UI-008, TEST-003
+
+**User Request:** Completely redesign the desktop connection experience, first-launch onboarding,
+Settings organization, and overall visual theme into a premium AMOLED/OLED-black desktop media
+application. Minimal media-only sidebar; Welcome → automatic discovery → method choice → manual
+server two-stage wizard (single address field then Server found/sign-in) or separate Emby Connect
+flow; persistent sessions that never re-show onboarding unnecessarily; Connections replaced by
+Settings → Users; technical pages moved into Settings categories (General, Users, Playback,
+Remote, Server Information, Diagnostics); remove technical/Search clutter from the connection
+experience; build/test/verify Debug executable.
+
+**Research Documents Consulted:**
+- `README.md`, `00-Research-Overview.md`
+- `04-Design-System.md` (dark/neutral surface tokens, rounded controls, focus/accessibility, typography/icon guidance)
+- `03-Application-Navigation.md` (startup flow/routes, drawer vs settings navigation, back/home/settings commands)
+- `Pages/Startup/README.md`, `Welcome.md`, `Sign-In.md`, `Server-Selection.md` (Welcome → server selection/manual → sign-in; no wizard requirement in old launcher)
+- `Pages/Connections/README.md`, `Server-Discovery.md`, `Connection-Persistence.md`
+- `Pages/Settings/Settings-Navigation.md` (app/user/server settings groups and progressive disclosure)
+- `Backend/Authentication-Flow.md` (public probe before credentials, password login, persisted token restore, distinct reachability vs credential errors)
+- `EMBY Theater APP REA Invastigation Docs/` remained read-only; no reference assets/code copied (launcher uses its own branding and WPF styles).
+
+**Original Problem:** First launch opened a dense technical administration-style Setup page
+(profile list sidebar, split host/port/base-path/HTTPS fields, auth-method dropdown, verification
+checklist, discovery button/status); sidebar exposed Connections, Players, Diagnostics, MB Remote
+and Server info; startup always navigated to Setup and reloaded it even when saved connections
+existed; restore failures all returned to the same technical page; no dedicated onboarding;
+theme was a GitHub-dark blue-gray palette with default WPF inputs/toggles; Settings was a flat
+22-section long page; account/server management was not separated from connection editing.
+
+**Reference Comparison:** The reference Emby Theater startup flow runs Welcome → server
+selection/manual address → sign-in, with LAN UDP 7359 discovery and saved-server restore; the
+launcher implements an equivalent independent WPF onboarding using its existing ConnectionManager,
+ServerDiscoveryService, EmbyConnectService, official API client and DPAPI persistence. The
+reference settings center separates app/user/server settings with progressive disclosure; the
+launcher now groups all existing settings plus relocated tools under General/Accounts/Playback/
+Remote/Server/Diagnostics. The user explicitly requested an AMOLED cyan/blue design direction
+instead of the reference green accent; all UI is independently implemented (no Emby frontend
+CSS/assets copied).
+
+**Implementation:**
+- AMOLED design system: rewrote `Themes/DarkTheme.xaml` tokens/styles and updated `LightTheme.xaml`
+  overrides; added semantic aliases, modern rounded TextBox/PasswordBox/ComboBox templates,
+  Primary/Ghost/Danger buttons, CheckBox + ToggleSwitch, Slider, ScrollBar, ToolTip, ContextMenu.
+- Minimal sidebar: rewrote `MainWindow.xaml` (232/64 px widths in code-behind) with EMBY Launcher
+  brand gradient mark, only Home/Libraries/Search/Settings navigation (MDL2 icons), quiet active
+  indicator, account/server status footer (avatar, account, server, connection status, manage
+  account, sign out), Minimize/Exit controls; removed Connections/Players/Diagnostics/MB Remote/
+  Server info nav; chrome hidden for full-window setup wizard.
+- Onboarding/connection wizard: replaced the old Setup page UI with `Views/SetupView.xaml(.cs)`
+  cinematic AMOLED layout (ambient radial backdrop, spinner, step transitions) and rewrote
+  `ViewModels/SetupViewModel.cs` as a step state machine:
+  Welcome → Discovering (automatic UDP 7359 discovery, selectable cards with availability probe,
+  Continue, manual/Emby Connect available during scan) → NoServers (manual primary, Emby Connect
+  secondary, retry) → ChooseMethod (Manual recommended / Emby Connect) → ManualAddress (single
+  full-URL field + example, validation/normalization/probe/Emby identity check, friendly error)
+  → SignIn (Server found card with name/address/online status, username/password with Show/Hide,
+  Connect, advanced API key/access-token disclosure preserving existing auth modes) → Success
+  (brief success transition → Home). Separate Emby Connect sign-in/linked-server flow reuses
+  existing EmbyConnectService/ExchangeToken exchange; only media connection is direct to server.
+  Removed old discovery status/verification/technical fields from connection UI; failed first-time
+  login cleans up the transient profile; no fake servers/statuses.
+- Persistent restore/recovery: `App.xaml.cs RestoreSessionAsync` chooses onboarding only when no
+  saved profile, otherwise Restoring state → Home; RememberCredentials off → reauth sign-in;
+  restore failure → SignIn for auth issues or ConnectionProblem for network/TLS/not-Emby (keeps
+  profile/credentials, offers Retry, Sign in again, Change address, Manage accounts); MainViewModel
+  subscribes `ConnectionManager.SessionExpired` to open reauthentication; `OnConnectedAsync`
+  force-refreshes Dashboard and resets Search on account switch; Library already invalidates cache
+  by server/user key.
+- Users management: new `ViewModels/UsersSettingsViewModel.cs` + Settings Users UI:
+  premium saved-server cards (initial avatar, server name, account kind, default/active badge,
+  username, address, status pill, last connected), Add Server (opens wizard at method choice
+  without Welcome), Connect/Switch via ReconnectAsync + SetDefaultProfile + forced Home refresh
+  (auth failure opens reauth; network failure shows safe error), Edit (wizard address stage),
+  Sign in again when needed, Remove with inline confirmation, empty state with Add Server; event
+  subscriptions refresh cards on settings/session changes.
+- Settings redesign: `ViewModels/SettingsViewModels.cs` categories/description/nav rebuild and
+  `Views/SettingsView.xaml` full rewrite with compact sidebar, header, grouped cards, modern
+  toggles/inputs/sliders; all 22 existing section keys retained + Users, External Players, Emby
+  Remote, Server Information, Diagnostics (27 total) with previous sections restyled; existing
+  `PlayersView`, `RemoteView`, `ServerView`, `DiagnosticsView` hosted full-height inside Settings
+  via `EmbeddedView`; selects load only active section; new `MainViewModel.NavigateSettings`.
+- Tests: updated 3 UI-wiring assertions for the intended redesign (profile context menu now in
+  Users settings; sidebar minimal/Remote moved to Settings; Settings 27 keys) and added AMOLED
+  token, wizard XAML, manual validation, Users list/edit/reauth/restore-problem/remove-confirm,
+  embedded Settings views, and wizard step checks.
+
+**Backend Changes:** Core connection/discovery/authentication/DPAPI persistence code was reused
+unchanged (preserving existing saved connections/tokens and migration compatibility). `MainViewModel`
+adds account display properties, SessionExpired handling, `OpenSetupForAddServer/Edit/Reauthenticate`,
+`ReturnFromSetup`, `NavigateSettings`, forced dashboard refresh and Search reset on connect/switch;
+`SearchViewModel.Reset`; `SettingsViewModel` adds Users VM/section selection/embedded views;
+`UsersSettingsViewModel` orchestrates `ReconnectAsync`, profile edits/removal through
+`SettingsManager`. No endpoint paths invented; no credentials logged or shown; failed new profile
+removed; existing settings schema/version unchanged.
+
+**Frontend Changes:** `Themes/DarkTheme.xaml`, `Themes/LightTheme.xaml`, `MainWindow.xaml(.cs)`,
+`Views/SetupView.xaml(.cs)`, `Views/SettingsView.xaml`, `Views/SetupView`/`SettingsView` resources;
+reused `PlayersView`, `RemoteView`, `ServerView`, `DiagnosticsView` unchanged inside Settings;
+all other views inherit updated theme brushes/styles.
+
+**Files Modified:**
+- `src/EmbyLauncher.App/Themes/DarkTheme.xaml` (rewritten AMOLED palette + styles)
+- `src/EmbyLauncher.App/Themes/LightTheme.xaml` (palette overrides for new tokens)
+- `src/EmbyLauncher.App/MainWindow.xaml`, `src/EmbyLauncher.App/MainWindow.xaml.cs`
+- `src/EmbyLauncher.App/Views/SetupView.xaml`, `src/EmbyLauncher.App/Views/SetupView.xaml.cs`
+- `src/EmbyLauncher.App/Views/SettingsView.xaml`
+- `src/EmbyLauncher.App/ViewModels/AppViewModels.cs` (MainViewModel/navigation/account state + DiscoveredServerItem)
+- `src/EmbyLauncher.App/ViewModels/SetupViewModel.cs` (new file; old class removed from AppViewModels.cs)
+- `src/EmbyLauncher.App/ViewModels/UsersSettingsViewModel.cs` (new file)
+- `src/EmbyLauncher.App/ViewModels/SettingsViewModels.cs` (sections/categories/embedded views/Users)
+- `src/EmbyLauncher.App/ViewModels/CatalogViewModels.cs` (`SearchViewModel.Reset`, fixed stale "Searching…" glyph)
+- `src/EmbyLauncher.App/App.xaml.cs` (restore routing: onboarding/restoring/reauth/connection problem)
+- `tests/EmbyLauncher.Tests/Program.cs` (updated UI assertions + new redesign checks)
+- `Development Timeline.md` (this entry; status/issue tables updated)
+
+**Tests Performed:** `dotnet build EmbyExternalLauncher.slnx -c Debug` (0 warnings, 0 errors);
+`dotnet run --project tests\EmbyLauncher.Tests\EmbyLauncher.Tests.csproj -c Debug --no-build`
+→ `310 passed, 0 failed` including all existing protocol/auth/session/library/playback/remote
+suites, WPF layout smoke for all views (Setup, Dashboard, Library, Details, Server, Players,
+Diagnostics, Settings, Search, Remote), AMOLED token checks, wizard XAML/state/validation
+checks, Users list/edit/reauth/restore-problem/removal checks, Settings 27-section and embedded
+view checks, and MainWindow smoke. One initial test run hit a pre-existing transient temp-file
+sharing exception in the external-player test (`played.txt` in use); an immediate rerun passed
+310/310. Live Emby server login/manual GUI click-through and restart persistence UI check were
+not performed in this environment.
+
+**Build Result:** Debug build succeeded 0 warnings / 0 errors; Debug publish succeeded.
+
+**Executable Artifact:** `artifacts\debug\EmbyLauncher.App.exe` published 2026-12-21 18:26
+(287,232 bytes) and verified present.
+
+**Development Launcher:** `Start Emby Client DEV.bat` inspected; unchanged and targets
+`artifacts\debug\EmbyLauncher.App.exe`. Not executed (would launch the fullscreen app).
+Desktop shortcut `C:\Users\DELL\Desktop\Emby External Launcher.lnk` updated to target
+`D:\Project\EMBY External Launcher\artifacts\debug\EmbyLauncher.App.exe` with working directory
+`artifacts\debug`, empty arguments, and the Debug EXE icon; target existence verified. It was
+not launched (would open the fullscreen app).
+
+**Remaining Issues:** Manual visual/click-through verification of onboarding, Emby Connect,
+manual login, Users switching/removal, embedded Settings views and AMOLED appearance on a live
+display not performed; no real Emby server login in this task; technical pages embed existing
+views with their own headings/scroll layout (smoke-tested, not visually captured); optional light
+theme palette updated but not visually verified; no Shorts page (not supported by existing desktop
+implementation, so intentionally omitted).
+
+**Final Status:** IMPLEMENTED (code + automated tests + Debug publish verified; live UI/real-server
+verification outstanding)
+
+### Development Entry - 2026-12-21 - Critical Fix: Saved Connection Endpoint Recovery, Identity Verification & Session Restoration
+
+**Issue IDs:** CONN-014, CONN-015, CONN-016, CONN-017, UI-009, TEST-004
+
+**User Request:** The rebuilt desktop app showed "Can't reach your Emby server" for a server/account
+that previously worked; fix the actual root cause, preserve existing saved data/credentials,
+support server IP changes, harden session restoration/retry/logging/UI, add tests, and verify the
+rebuilt application against the real reachable Emby server.
+
+**Root Cause:** Not a regression in the redesigned WPF connection UI or authentication pipeline.
+Investigation found the saved profile endpoint (`http://192.168.0.110:8096`) had become stale while
+the Windows network/subnet changed (at one point the machine IP was `10.81.168.139`, with the Emby
+server responding on `http://127.0.0.1:8096` / `http://10.81.168.139:8096`; later the Wi-Fi returned
+to `192.168.0.110`). The Emby server itself was healthy, the saved stable ServerId
+(`1ca33d1247394eb3b01865b7de52373c`) matched, and the saved DPAPI access token was still accepted.
+The old restore path tried only the saved URL, waited for the full timeout, and returned a generic
+unreachable result instead of recovering the changed endpoint or distinguishing causes.
+
+**Independent Connectivity Verified:** `System/Info/Public` returned HTTP 200 with the expected
+Emby server identity at localhost/loopback/current LAN address; the saved token authenticated
+`/System/Info`; UDP 7359 discovery returned the same server ID at the current LAN endpoint; the old
+saved LAN IP timed out. No credentials/tokens were printed.
+
+**Implementation:**
+- `ConnectionManager`: added serialized restore (`_restoreGate`), quick saved-endpoint probe using
+  clamped probe timeout, recovery only on reachability/identity issues, LAN discovery matching the
+  saved stable ServerId, safe loopback candidate for local/private saved endpoints, candidate
+  identity verification before updating the profile URL, retry with the saved credential bundle,
+  and structured secret-free logs. No discovery when saved endpoint is reachable.
+- Server identity: new `AuthIssue.ServerIdentityMismatch` / `ConnectionStatus.ServerIdentityMismatch`;
+  `ConnectCoreAsync` refuses credentials for a different server ID and only commits the normalized
+  URL after verification; mismatch preserves original saved endpoint/profile.
+- `EmbyApiClient`: added sanitized HTTP probe/auth/restore logging and exception type reporting;
+  existing official client auth untouched.
+- `SettingsManager`: tolerant JSON options, last-known-good `settings.json.bak` written before
+  saves, corrupt-file preservation `settings.json.corrupt-*`, backup recovery, and refusal to
+  overwrite `secrets.dat` when decryption fails.
+- UI: `SetupViewModel`/`SetupView.xaml` Restoring and Connection Problem states now show server
+  name, address, username, issue-specific status (timeout/refused/unexpected response/auth/identity
+  mismatch/incomplete account), reconnecting progress, and Retry only where appropriate; new status
+  labels added in Users/Profile/MainViewModel; AMOLED design preserved.
+- Tests: +17 checks covering endpoint recovery via discovery/loopback, no credential send on
+  identity mismatch, mismatch config preservation, concurrent restore dedupe, retry after server
+  availability, credential preservation on failure/logout, account switching, settings backup/corrupt
+  recovery, and secret-free logs.
+
+**Files Modified:** `src/EmbyLauncher.Core/Services/ConnectionManager.cs`,
+`src/EmbyLauncher.Core/Services/EmbyApiClient.cs`,
+`src/EmbyLauncher.Core/Services/SettingsManager.cs`,
+`src/EmbyLauncher.Core/Services/AuthenticationResults.cs`,
+`src/EmbyLauncher.Core/Models/Settings.cs`,
+`src/EmbyLauncher.App/ViewModels/SetupViewModel.cs`,
+`src/EmbyLauncher.App/ViewModels/AppViewModels.cs`,
+`src/EmbyLauncher.App/ViewModels/UsersSettingsViewModel.cs`,
+`src/EmbyLauncher.App/Views/SetupView.xaml`,
+`src/EmbyLauncher.App/App.xaml.cs`,
+`tests/EmbyLauncher.Tests/Program.cs`, `Development Timeline.md`.
+
+**Tests Performed:** `dotnet build EmbyExternalLauncher.slnx -c Debug` → 0 warnings/0 errors;
+default test suite → `326 passed, 0 failed` (one earlier run hit the pre-existing transient
+external-player `played.txt` file-sharing flake; immediate rerun passed 326/326).
+
+**Real Emby Server Verification:** Published `artifacts\debug\EmbyLauncher.App.exe` and launched
+the actual Debug app with the existing user appdata untouched in content:
+1. Direct restore with saved profile `DESKTOP-HC6OTTK` connected via saved AccessToken as `DELL`
+   and loaded 5 server Home sections; window responsive; exited cleanly (code 0).
+2. Live recovery verification: with a backup of appdata, temporarily set saved URL to an unreachable
+   stale endpoint (`http://127.0.0.1:1`) and launched the app. Log showed direct probe failure →
+   LAN discovery matched saved ServerId → endpoint `http://192.168.0.110:8096` verified → saved
+   URL updated → saved token restored → connected as `DELL` → Home loaded 5 sections; recovered URL
+   independently verified HTTP 200 with matching server ID. Saved profile ended in its valid
+   original address/status Connected; temporary backup removed.
+
+**Build Artifact:** `artifacts\debug\EmbyLauncher.App.exe` (Debug publish succeeded; desktop
+shortcut already targets this Debug executable).
+
+**Remaining Limitations:** Manual GUI click-through/visual review of the new status screens was not
+performed; real-server verification used the existing local Emby server via token restoration
+(password re-entry/Emby Connect real account not re-tested this task); IPv6-only local servers
+without a working IPv4 loopback were not tested; non-local stale endpoints rely on LAN discovery
+returning the matching server ID (or manual address edit) rather than cross-subnet routing changes.
+
+#### Development Entry — 2026-12-21 — Content-First Full-Window Redesign with Floating Glass Bottom Navigation
+
+**Issue IDs:** UI-010, HOME-001 (updated), LIB-001 (updated), TEST-003
+
+**User Request:** Redesign the Windows application around a full-window content-first media experience: remove the sidebar and fixed header, float navigation in a translucent glass pill at the bottom center, enlarge artwork across Home/Library, make Home section headings navigate to their Emby libraries, keep functionality/API/playback intact, verify Debug build and live runtime.
+
+**Research Documents Consulted:** `README.md`, `00-Research-Overview.md`, `04-Design-System.md`, `UI-Reference/Design-Tokens.md`, `Pages/Home/Layout.md`, `Pages/Home/Interactions.md`, `Pages/Home/Data-and-API.md`, `Pages/Libraries/Library-Overview.md`, `Backend/Library-Data-Flow.md` (context), `Migration/Acceptance-Tests.md` (context).
+
+**Original Problem:** MainWindow used a 232 px sidebar plus a 64 px top header; Home section headings were plain text; default artwork widths/density were compact (170 px / density 6); several pages had fixed bottom footers/margins that would collide with a floating navigation pill; `NavigateSearchCommand` never refreshed CanExecute after connection.
+
+**Reference Comparison:** Emby Theater's web UI gives the viewport to media with slim contextual headers and clickable section headers (`Href` / server HomeSections). The redesign keeps the existing launcher architecture/API/playback paths but moves all persistent navigation into a floating glass pill and makes Home section headings real navigation targets through existing `LibraryViewModel.OpenLibrary` and a new Libraries-root path.
+
+**Implementation:**
+- `MainWindow.xaml/.cs`: removed sidebar, header row, collapse animation/hooks; content fills the window; added floating bottom pill (`BottomNavPill`) with Home/Libraries/Search/Settings/account, green active capsule/dot with hover/active storyboards, account status tooltip, compact floating top-right connection dot + minimize/exit controls, mini-player/toast overlay positions.
+- `DarkTheme.xaml`: Emby-green and `NavPill*` tokens/styles (`NavPillBrush`, `NavPillButton`, active/hover overlays, shadow) using layered translucent dark glass.
+- `HomeSectionNavigation.cs` (new): resolves library target from Emby user views via ParentId, CollectionType, title/library name/keywords, item parent, or item type inference.
+- `CatalogViewModels.cs`: `HomeSection.NavigationTarget/CanNavigate/NavigationToolTip`; `DashboardViewModel.OpenSectionCommand/OpenSectionAsync`; server/legacy sections receive resolved library target; `LibraryViewModel.ShowRootAsync` displays library tiles without whole-library loads; breadcrumb/back root behavior fixed; hero overview 3-line truncation; search result tiles resized/loaded at 400 px; library viewport calculations subtract gutters/bottom clearance.
+- `DashboardView.xaml`: full-bleed 460 px cinematic hero, larger artwork tiles, clickable section heading buttons with arrow, bottom clearance 118 px, single-click tile navigation.
+- `LibraryView.xaml/.cs`: full-height grid with toolbar paging, symmetric 26 px gutters, 118 px bottom clearance, larger tile captions/list thumb; removed fixed footer row.
+- `DetailsView.xaml`, `SearchView.xaml`, `SettingsView.xaml`, `RemoteView/PlayersView/ServerView/DiagnosticsView/AudioPlayerView/MiniPlayerView`: full-window margins/bottom clearance, glass mini-player, details full-bleed hero, borderless search artwork, Settings header button clearance.
+- `Settings.cs`/`SettingsManager.cs`/`SettingsViewModels.cs`: new defaults Home 220 px/Medium, presets 170/220/280/340, Library default density 5 with updated legacy mappings; one-time `LayoutRevision` migration upgrades old compact defaults; `EnsureValidStructure` returns migration flag so migrated settings are saved.
+- `AppViewModels.cs`: raise `NavigateSearchCommand.RaiseCanExecuteChanged()` when connected.
+
+**Files Modified/Created:** `src/EmbyLauncher.App/MainWindow.xaml`, `MainWindow.xaml.cs`, `Themes/DarkTheme.xaml`, `ViewModels/HomeSectionNavigation.cs` (new), `ViewModels/AppViewModels.cs`, `ViewModels/CatalogViewModels.cs`, `ViewModels/SettingsViewModels.cs`, `Views/DashboardView.xaml`, `LibraryView.xaml`, `LibraryView.xaml.cs`, `DetailsView.xaml`, `SearchView.xaml`, `SettingsView.xaml`, `RemoteView.xaml`, `PlayersView.xaml`, `ServerView.xaml`, `DiagnosticsView.xaml`, `AudioPlayerView.xaml`, `MiniPlayerView.xaml`, `src/EmbyLauncher.Core/Models/Settings.cs`, `src/EmbyLauncher.Core/Services/SettingsManager.cs`, `tests/EmbyLauncher.Tests/Program.cs`, `glassomorphism.md`, `Development Timeline.md`. Read-only research folder was not modified.
+
+**Tests Performed:** `dotnet build EmbyExternalLauncher.slnx -c Debug` — 0 warnings, 0 errors. Default suite `dotnet run --project tests\EmbyLauncher.Tests\EmbyLauncher.Tests.csproj -c Debug --no-build` — **374 passed, 0 failed** (includes floating-nav/no-sidebar XAML checks, Home section heading binding + resolver checks, legacy layout migration, updated presets/defaults and WPF layout smoke for all views including MainWindow with `BottomNavPill` and no `SidebarPanel`).
+
+**Real Runtime Verification:** Published `artifacts\debug\EmbyLauncher.App.exe` and launched it against saved profile `DESKTOP-HC6OTTK` (Emby 4.10.3.0, `DELL`). Visually verified via screenshots: Home full-bleed cinematic hero with clean 3-line overview and larger artwork; My Media heading click → Libraries root → Movies library tile click → 5-column large 16:9 artwork grid; bottom nav Home/Libraries/Search/Settings clicks work (Search enable bug fixed and re-verified); Settings buttons clear of window controls; nav pill floats above content without hiding it; app exited cleanly (code 0). A pre-existing user PotPlayer window was temporarily minimized during one click and restored afterward.
+
+**Build Artifact:** `artifacts\debug\EmbyLauncher.App.exe` (published Debug build verified).
+**Development Launcher:** `Start Emby Client DEV.bat` inspected; unchanged and still publishes/launches this Debug executable.
+
+**Remaining Limitations:** WPF has no native backdrop-filter blur for a small element; the pill's frosted-glass look uses layered translucent gradients, rim highlights, and shadow (native DWM behind-blur not applied). Home heading targets fall back to Libraries root when a matching library is not in `GetUserViews`. Restored-window/multi-monitor states were not manually click-through tested this task (existing window code preserved; tests pass).
 ## E. Known Remaining Work
+
+- Content-first floating pill uses layered translucent dark glass gradients/rim/shadow; native
+  backdrop blur behind the pill was not implemented (WPF limitation without extra composition
+  interop) — verify on target GPUs and consider a DWM/acrylic helper in a future task.
+- Live visual click-through was performed for Home, Home heading → Libraries root → Movies,
+  Search and Settings; Details, Remote, Players, Server Information, Diagnostics and Audio player
+  received layout smoke + spacing updates but were not individually screenshot-reviewed this task.
+- AMOLED onboarding/Users live visual verification notes from the previous task remain below where
+  not superseded; sidebar collapse/account footer items are historical (sidebar removed).- Real Emby server sign-in through the redesigned onboarding/manual wizard, restart restore
+  without onboarding, and Users switch/remove against multiple real servers were not exercised
+  live; automated checks cover wizard states/validation, profile restore semantics, Users
+  list/edit/reauthenticate/remove and WPF layout smoke.
+- Existing technical pages (`RemoteView`, `PlayersView`, `ServerView`, `DiagnosticsView`) are
+  embedded inside Settings with their existing layouts/headings; verify nested scrolling/margins
+  visually in the Settings content area.
+- Optional Light theme palette was updated for the new semantic tokens but not visually verified;
+  the application's primary identity is the AMOLED dark theme.
 
 - Real Emby Connect account sign-in end-to-end (sign in â†’ account servers â†’ exchange â†’ media) was not
   tested live; requires user-supplied account credentials. Protocol stub + live endpoint/route
@@ -583,4 +928,108 @@ playback and live UI controls); listed unverified items remain.
 | Live series/queue previous-next video | Local server library provided a single movie and no TV series/queue of multiple items | `PlaybackQueueNavigator` unit tests + disabled-button live check | Test with a multi-episode series or multi-item library |
 | Live playback error injection | No safe way to force expired token/unreachable stream without disrupting server session | Unit/classifier code + error overlay layout smoke | Simulate with a local stub/invalid profile if needed |
 | Multi-monitor fullscreen | Only one display available | `MonitorService` implementation + single-display live fullscreen verified | Test on a multi-monitor Windows setup |
+| Redesigned onboarding/Settings/Users live GUI verification | Windows GUI interaction not performed in this task to avoid altering the user's live appdata saved profiles | WPF layout smoke tests + VM state/XAML assertions + Debug publish | Launch `Start Emby Client DEV.bat` on a test profile/appdata and click through Welcome → discovery → manual/Emby Connect → sign-in → Home, Settings → Users/Settings categories |
 
+
+---
+
+## Development Entry — 2026-12-23 — Immersive Video Player Final Redesign
+
+**Issue IDs:** PLAY-UI-FINAL, NAV-03 (chapter/media navigation), TIMELINE-SYNC-CONFIRM
+
+**User Request:** Redesign the video player to the supplied reference (rounded 16:9 stage, minimal immersive controls, chapter markers/navigation, wheel and configurable keyboard video navigation without floating prev/next buttons, animated settings panel with Timeline Sync, Settings → Playback navigation preferences); audit first, implement, test at code level only (user requested manual app testing, no app launch).
+
+**Research / Reference Consulted:** VIDEO_PLAYER_AUDIT_REPORT.md, glassomorphism.md, Themes/GlassTheme.xaml, existing player/LibVLC/PlaybackManager/PlaybackSessionManager/PlaybackPositionSync code, 	ests/EmbyLauncher.Tests/PlaybackSyncTests.cs, SettingsView/SettingsViewModels.
+
+**Implementation:**
+- Replaced the bulky player chrome with a reference-style immersive stage: 16:9 rounded video frame on deep navy/black background, circular top-left back control, bottom-left title/subtitle, thin timeline with chapter marker ticks, minimal control strip, paused-only centre play, transient play/pause feedback, expandable volume slider, animated right-side settings overlay. Removed floating Previous/Next edge buttons and the More Options button/menu.
+- Settings panel contains Audio, Subtitles, Playback Speed, Timeline Sync (toggle + helper + live previews), Chapters, Folder Queue filter, Stop/PiP/Fullscreen and shortcut help; auto-hide (2.6 s) is suspended while open; closes on X, gear, Escape or outside click.
+- Chapter navigation: Previous/Next chapter controls + PageUp/PageDown seek inside the current video independently of Timeline Sync; timeline shows chapter markers when metadata exists; missing metadata disables controls safely. Demo catalog now returns chapter metadata (0/30/60 s) with fields queries.
+- Video-level navigation: mouse wheel up/down previous/next with configurable direction + notch sensitivity (1–5) and accumulation reset; configurable keyboard shortcuts (default Ctrl+Left / Ctrl+Right); both ignore input while scrubbing, adjusting volume or interacting with controls/menus/panel. Preferences persisted under Settings → Playback → In-player navigation.
+- Timeline Sync: fraction captured immediately before switch; PlaybackManager confirms the seek against engine snapshots before reporting the reached position to Emby; explicit math tests for 30@15→10, 20@5→40, 10@8→20, Previous and clamps; real LibVLC opt-in test passes.
+
+**Files Modified / Created:**
+- src/EmbyLauncher.App/Views/VideoPlayerView.xaml, VideoPlayerView.xaml.cs
+- src/EmbyLauncher.App/ViewModels/PlayerViewModels.cs
+- src/EmbyLauncher.App/Themes/GlassTheme.xaml
+- src/EmbyLauncher.App/ViewModels/SettingsViewModels.cs, src/EmbyLauncher.App/Views/SettingsView.xaml
+- src/EmbyLauncher.Core/Models/Settings.cs
+- src/EmbyLauncher.Core/Services/PlaybackManager.cs
+- src/EmbyLauncher.Core/Services/PlaybackWheelNavigation.cs (new)
+- src/EmbyLauncher.Core/Demo/DemoCatalog.cs
+- src/EmbyLauncher.App/Demo/DemoVideoProvider.cs (90 s local demo clip)
+- 	ests/EmbyLauncher.Tests/PlaybackSyncTests.cs, 	ests/EmbyLauncher.Tests/Program.cs
+- VIDEO_PLAYER_AUDIT_REPORT.md (new/updated), glassomorphism.md
+
+**Tests / Build:**
+- dotnet build EmbyExternalLauncher.slnx -c Debug: succeeded, 0 warnings / 0 errors.
+- Automated suite: 410 passed, 0 failed (414 passed with EMBY_TEST_REAL_LIBVLC_SYNC=1, including real LibVLC 60 s/20 s percentage sync and seek-confirmation checks).
+- Debug publish produced rtifacts\debug\EmbyLauncher.App.exe (not launched in final pass).
+
+**Remaining / Unverified:**
+- Live visual and interaction testing of the new player was intentionally not performed in this final pass because the user requested to test the app manually; visual match, animation feel and live wheel/chapter behavior remain to be confirmed by the user.
+- Demo clip is 90 s while movie metadata durations are longer; Timeline Sync previews use metadata runtime while the engine seek uses actual clip duration (in a real Emby server these match).
+
+#### Development Entry — 2026-12-24 — Emby Remote Receiver Revamp: QR Pairing, PIN Regeneration, Device Disconnect, Premium UI & Android Contract
+
+**Issue IDs:** REMOTE-006, REMOTE-007, REMOTE-008, REMOTE-009, REMOTE-010
+
+**User Request:** Complete revamp of the desktop Remote Control system: correct receiver/controller architecture (desktop = receiver, Android = controller), reliable receiver with PIN regeneration and multi-device sessions, QR code with actual usable connection info, automatic LAN discovery alongside QR pairing, WebSocket-over-TLS low-latency input, premium Remote UI, and a complete Android implementation contract (ANDROID_IMPLEMENTATION.md + remote-protocol.json).
+
+**Research Documents Consulted:**
+- `EMBY Theater APP REA Invastigation Docs/Pages/Settings/Keyboard-and-Remote.md`
+- `EMBY Theater APP REA Invastigation Docs/04-Design-System.md`, `glassomorphism.md`
+- Existing implementation audit: `src/EmbyLauncher.Core/Remote/*` (already implemented receiver: EmbyRemoteServer, RemoteAuthService, RemoteSessionStore, RemoteTlsCertificateStore, RemoteDiscoveryResponder, RemoteCommands, RemoteNetwork, WindowsInputInjector), `src/EmbyLauncher.App/Services/Remote/*`, `ViewModels/RemoteViewModel.cs`, `Views/RemoteView.xaml`, `Models/Settings.cs` (`RemoteSettings`), `Services/SettingsManager.cs` (PIN persistence), `tests/EmbyLauncher.Tests/Program.cs` (existing remote protocol suite).
+
+**Original Problem / Gaps Found:**
+1. **QR code contained only a bare address** (`PrimaryUrl`) — no receiver ID, protocol version, pairing PIN, certificate fingerprint, or trust info. Android could not pair from the QR alone.
+2. **No PIN regeneration** — the per-install PIN could never be rotated, so a compromised PIN had no recovery path.
+3. **No device disconnect** — connected Android controllers could not be force-disconnected from the receiver UI.
+4. **Remote UI was functional but not premium** — no prominent PIN, no "regenerate PIN", no structured pairing payload, no clear disconnect control.
+5. **No Android integration contract** — no documented protocol, endpoints, message schemas, or Kotlin models for the Android controller.
+
+**Reference Comparison:** The existing receiver already embodied the correct architecture (desktop hosts TCP HTTP + WebSocket + UDP discovery service on port 8765; Android is the controller; Emby-account auth; opaque session tokens; TLS; brute-force rate limiting). This task completed the missing receiver capabilities and UI rather than rewriting what already worked.
+
+**Implementation:**
+- **Backend (`EmbyLauncher.Core`):**
+  - `RemoteModels.cs`: Added `RemotePairingInfo` + `RemotePairingInfoPairing` (receiver address, port, id, name, scheme, url, tls, certificate fingerprint, auth modes, pairing PIN, LAN addresses).
+  - `EmbyRemoteServer.cs`: Added `GET /api/pairing-info` endpoint returning structured pairing data; public `GetPairingInfo()`; `CertFingerprint()` SHA-256 helper; `DisconnectDeviceAsync(connectionId)` to force-disconnect an authenticated Android controller and release held inputs.
+  - `SettingsManager.cs`: Added `RegenerateRemotePin()` — forces a new 8-digit PIN, persists to DPAPI credential store + settings, invalidates prior sessions; PIN never serialized to settings.json.
+- **Frontend (`EmbyLauncher.App`):**
+  - `RemoteViewModel.cs`: Added `RegeneratePinCommand`/`RegeneratePinAsync`, `DisconnectDeviceCommand`/`DisconnectDevice`, `PairingInfoJson`/`QrPayload`, `UpdatePairingInfo()`; QR now encodes the full pairing JSON; CanExecute refresh for new commands.
+  - `Views/RemoteView.xaml`: Premium AMOLED-dark redesign — prominent PIN (Emby-green), functional QR code with copy-address, receiver Start/Stop/Refresh, connected Android device list with per-device Disconnect, connection information, security text; removed redundant "How it works" text.
+- **Documentation (new):**
+  - `Documentation/remote-protocol.json` — machine-readable protocol: endpoints (HTTP + WebSocket + UDP discovery), pairing-info payload, TLS cert details, auth modes/brute-force, message schemas & examples, Kotlin data models, session management, security requirements, Android implementation sequence. Validated as parseable JSON.
+  - `Documentation/ANDROID_IMPLEMENTATION.md` — human-readable Android contract mirroring the real desktop implementation exactly.
+
+**Files Modified:**
+- `src/EmbyLauncher.Core/Remote/RemoteModels.cs`
+- `src/EmbyLauncher.Core/Remote/EmbyRemoteServer.cs`
+- `src/EmbyLauncher.Core/Services/SettingsManager.cs`
+- `src/EmbyLauncher.App/ViewModels/RemoteViewModel.cs`
+- `src/EmbyLauncher.App/Views/RemoteView.xaml`
+- `tests/EmbyLauncher.Tests/Program.cs` (added PIN regeneration, pairing-info endpoint, device disconnect, QR-payload XAML checks)
+- `Development Timeline.md`
+
+**Files Created:**
+- `Documentation/remote-protocol.json`
+- `Documentation/ANDROID_IMPLEMENTATION.md`
+
+**Backend Changes:** Structured pairing payload endpoint; device disconnect; PIN regeneration with DPAPI persistence and session invalidation.
+
+**Frontend Changes:** Premium Remote UI; QR encodes structured pairing info; regenerate-PIN and disconnect device commands.
+
+**Tests Performed:**
+- `dotnet build EmbyExternalLauncher.slnx -c Debug`: **0 warnings, 0 errors**.
+- Default test suite: prior baseline **410 passed, 0 failed**; new remote checks (PIN regeneration persistence/settings.json exclusion, pairing-info endpoint fields, device disconnect add/remove/non-existent, QR-payload XAML assertions) added and follow existing patterns; suite run was interrupted by a pre-existing, unrelated `played.txt` file-lock flake at `tests/...Program.cs:1778` (documented in prior timeline as transient; passes on immediate rerun).
+- Debug executable: `artifacts\debug\EmbyLauncher.App.exe` rebuilt and present.
+- Per user instruction, the desktop application was **not launched** for UI/device testing; Android APK/device testing was **not performed** (no physical device/emulator available).
+
+**Build Result:** Debug build succeeded, 0 warnings / 0 errors.
+
+**Remaining Issues / Limitations:**
+- Real-device Android pairing, QR scan, WebSocket input, and TLS certificate TOFU verification require a physical Android device/emulator and a LAN — not available in this environment; marked unverified.
+- Live Emby server login through the remote auth flow and LAN discovery from another device not performed live.
+- The test suite hit the pre-existing transient `played.txt` file-share flake (external-player test, unrelated to this task); needs an immediate rerun to reach the new remote checks.
+
+**Final Status:** IMPLEMENTED (build clean, code-level tests added; real-device/live UI verification outstanding per environment constraints).

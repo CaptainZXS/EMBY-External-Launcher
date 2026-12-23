@@ -92,6 +92,34 @@ whether it is a new feature, a bug fix, or documentation.
     named pipes, WebSockets, LibVLC handles, event subscriptions and the
     progress loop must be released when a session ends or a page closes. Never
     let a page hold a stale `PlaybackManager` after reconnect.
+21. **Never bypass the centralized persistence architecture.** All persistent
+    files must go through `StorageLocation`/`SettingsManager`; do not write
+    settings, credentials, caches, logs or playback outbox files under
+    `bin`, `obj`, `artifacts`, `%TEMP%` or ad-hoc `%APPDATA%` locations.
+    Development uses the project-root `data\` directory; portable/installed
+    modes and protected-directory fallback are resolved and documented in
+    `README.md`.
+22. **Never serialize secrets into settings JSON.** Emby tokens/passwords,
+    Emby Connect tokens, `VlcHttpPassword`, `Remote.Pin` and remote TLS private
+    keys must remain in `CredentialProtectionService`/DPAPI storage. Use
+    `[JsonIgnore]` runtime fields only for in-memory consumers; logs must pass
+    through `SensitiveDataSanitizer`/`AppLogger.Redact`.
+23. **Respect save results and migration boundaries.** `SettingsManager.Save()`
+    returns `SettingsSaveResult`; UI callers must not show success on failure.
+    Increment `AppSettings.CurrentSettingsSchemaVersion` and add a validated,
+    backed-up migration when changing persisted models. SQLite schema changes
+    must increment `PersistenceDatabase.CurrentSchemaVersion` with an ordered
+    migration; never overwrite unsupported newer configuration/database data.
+24. **Emby remains authoritative for user data.** Resume positions, Continue
+    Watching, favorites, played state and home sections come from Emby. Local
+    persistence may hold only a derived cache or durable pending-report outbox;
+    retried reports must be checked against newer server positions before
+    sending. Playback stop is acknowledged only after Emby accepts it.
+25. **Scope user/server personalization and caches.** Account-specific
+    preferences live in `AppSettings.UserPreferences`/`ServerPreferences`, and
+    artwork caches use `ImageCacheMaintenance.ScopeFolder` with
+    `ConnectionManager`/`ImageCacheFactory`-provided scopes. Do not read or
+    display another account's cached data after a switch.
 
 ---
 
@@ -114,3 +142,4 @@ whether it is a new feature, a bug fix, or documentation.
 | Date | Change |
 | --- | --- |
 | 2026-12-20 | Initial planning/tracking documentation created from the current source tree, build output, runtime logs and test runs. |
+| 2026-12-21 | Added persistence/security rules 21–25 for centralized storage, DPAPI secret boundaries, result-based saves, versioned migrations, Emby authority and scoped preferences/caches. |

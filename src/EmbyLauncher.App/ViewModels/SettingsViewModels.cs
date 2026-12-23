@@ -13,6 +13,11 @@ public static class SettingsSections
     public const string PlaybackApp = "app-playback";
     public const string Keyboard = "app-keyboard";
     public const string RemoteControls = "app-remote-controls";
+    public const string UsersApp = "app-users";
+    public const string PlayersApp = "app-players";
+    public const string RemoteApp = "app-remote";
+    public const string ServerInfo = "app-server-info";
+    public const string DiagnosticsApp = "app-diagnostics";
     public const string Display = "user-display";
     public const string HomeScreen = "user-home";
     public const string PlaybackUser = "user-playback";
@@ -35,13 +40,15 @@ public static class SettingsSections
 
 public sealed class SettingsNavItem
 {
-    public SettingsNavItem(string key, string label, string icon, string group, bool showGroup)
+    public SettingsNavItem(string key, string label, string icon, string group, bool showGroup,
+        string description = "")
     {
         Key = key;
         Label = label;
         Icon = icon;
         Group = group;
         ShowGroup = showGroup;
+        Description = description;
     }
 
     public string Key { get; }
@@ -49,6 +56,7 @@ public sealed class SettingsNavItem
     public string Icon { get; }
     public string Group { get; }
     public bool ShowGroup { get; }
+    public string Description { get; }
 }
 
 public sealed class ServerUserRow
@@ -192,6 +200,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public SettingsViewModel(MainViewModel main)
     {
         _main = main;
+        Users = new UsersSettingsViewModel(main);
         Navigation = BuildNavigation();
         _selectedNav = Navigation.FirstOrDefault();
         SectionOrder = new ObservableCollection<string>(
@@ -220,6 +229,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     // ----------------------------------------------------------- navigation
 
+    public UsersSettingsViewModel Users { get; }
     public ObservableCollection<SettingsNavItem> Navigation { get; }
 
     public SettingsNavItem? SelectedNav
@@ -228,51 +238,100 @@ public sealed partial class SettingsViewModel : ObservableObject
         set
         {
             if (!Set(ref _selectedNav, value) || value is null) return;
-            OnPropertyChanged(nameof(SelectedSectionKey));
-            OnPropertyChanged(nameof(SelectedSectionTitle));
-            OnPropertyChanged(nameof(IsServerSectionSelected));
-            _ = LoadSectionAsync(value.Key);
+            NotifySelectionChanged();
+            if (_main.CurrentPage == AppPage.Settings)
+                _ = LoadSectionAsync(value.Key);
         }
+    }
+
+    public void SelectSection(string key)
+    {
+        var item = Navigation.FirstOrDefault(n => string.Equals(n.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (item is not null) SelectedNav = item;
+    }
+
+    private void NotifySelectionChanged()
+    {
+        OnPropertyChanged(nameof(SelectedSectionKey));
+        OnPropertyChanged(nameof(SelectedSectionTitle));
+        OnPropertyChanged(nameof(SelectedSectionDescription));
+        OnPropertyChanged(nameof(IsServerSectionSelected));
+        OnPropertyChanged(nameof(EmbeddedView));
+        OnPropertyChanged(nameof(IsEmbeddedSection));
+        OnPropertyChanged(nameof(ShowSettingsHeader));
+        OnPropertyChanged(nameof(CanSaveLocally));
+        OnPropertyChanged(nameof(CanRefreshSection));
     }
 
     public string SelectedSectionKey => SelectedNav?.Key ?? SettingsSections.General;
     public string SelectedSectionTitle => SelectedNav?.Label ?? "Settings";
+    public string SelectedSectionDescription => SelectedNav?.Description ?? string.Empty;
     public bool IsServerSectionSelected => SelectedSectionKey.StartsWith("server-", StringComparison.Ordinal);
+
+    /// <summary>Existing pages hosted inside Settings (Remote, Players, Server info, Diagnostics).</summary>
+    public object? EmbeddedView => SelectedSectionKey switch
+    {
+        SettingsSections.RemoteApp => _main.RemotePage,
+        SettingsSections.PlayersApp => _main.PlayersPage,
+        SettingsSections.ServerInfo => _main.ServerPage,
+        SettingsSections.DiagnosticsApp => _main.DiagnosticsPage,
+        _ => null
+    };
+
+    public bool IsEmbeddedSection => EmbeddedView is not null;
+    public bool ShowSettingsHeader => !IsEmbeddedSection;
+
+    public bool CanSaveLocally => SelectedSectionKey is
+        SettingsSections.General or SettingsSections.PlaybackApp or SettingsSections.Keyboard or
+        SettingsSections.RemoteControls or SettingsSections.Display or SettingsSections.HomeScreen or
+        SettingsSections.PlaybackUser or SettingsSections.Subtitles or
+        SettingsSections.Notifications;
+
+    public bool CanRefreshSection => !IsEmbeddedSection && IsServerSectionSelected;
 
     private static ObservableCollection<SettingsNavItem> BuildNavigation()
     {
         var items = new List<SettingsNavItem>();
-        void Add(string group, params (string Key, string Label, string Icon)[] entries)
+        void Add(string group, params (string Key, string Label, string Icon, string Description)[] entries)
         {
             for (var i = 0; i < entries.Length; i++)
-                items.Add(new SettingsNavItem(entries[i].Key, entries[i].Label, entries[i].Icon, group, i == 0));
+                items.Add(new SettingsNavItem(entries[i].Key, entries[i].Label, entries[i].Icon, group,
+                    i == 0, entries[i].Description));
         }
 
-        Add("EMBY WEB SETTINGS",
-            (SettingsSections.General, "General", "⚙"),
-            (SettingsSections.PlaybackApp, "Playback", "▶"),
-            (SettingsSections.Keyboard, "Keyboard & Remote", "⌨"),
-            (SettingsSections.RemoteControls, "Remote Controls", "🎮"));
-        Add("USER PREFERENCES",
-            (SettingsSections.Display, "Display", "▦"),
-            (SettingsSections.HomeScreen, "Home Screen", "⌂"),
-            (SettingsSections.PlaybackUser, "Playback", "▶"),
-            (SettingsSections.Subtitles, "Subtitles", "CC"),
-            (SettingsSections.Profile, "Profile", "◉"),
-            (SettingsSections.Notifications, "Notifications", "🔔"));
-        Add("EMBY SERVER SETTINGS",
-            (SettingsSections.Dashboard, "Dashboard", "◈"),
-            (SettingsSections.ServerGeneral, "General", "⚙"),
-            (SettingsSections.Users, "Users", "👥"),
-            (SettingsSections.Premiere, "Emby Premiere", "★"),
-            (SettingsSections.Library, "Library", "▤"),
-            (SettingsSections.LiveTv, "Live TV", "📺"),
-            (SettingsSections.Network, "Network", "⇄"),
-            (SettingsSections.Transcoding, "Transcoding", "⧉"),
-            (SettingsSections.Database, "Database", "▣"),
-            (SettingsSections.Conversions, "Conversions", "↻"),
-            (SettingsSections.Tasks, "Scheduled Tasks", "⏱"),
-            (SettingsSections.Logs, "Logs", "≡"));
+        Add("General",
+            (SettingsSections.General, "General", "\uE713", "Application preferences, startup behavior and local storage."),
+            (SettingsSections.Display, "Display", "\uE7F4", "Homepage and library artwork, appearance and animation."),
+            (SettingsSections.HomeScreen, "Home Screen", "\uE80F", "Choose what appears on the home screen and in which order."),
+            (SettingsSections.Profile, "Profile", "\uE77B", "Your signed-in Emby account details."),
+            (SettingsSections.Notifications, "Notifications", "\uEA8F", "Control notifications for connection, playback and server events."));
+        Add("Accounts",
+            (SettingsSections.UsersApp, "Users", "\uE77B", "Manage saved Emby servers and accounts. Add, switch, edit or remove connections."));
+        Add("Playback",
+            (SettingsSections.PlaybackApp, "Playback", "\uE768", "Player preference, transcoding behavior and internal LibVLC playback."),
+            (SettingsSections.PlaybackUser, "Audio & Resume", "\uE8D6", "Resume behavior, audio, shuffle and repeat preferences."),
+            (SettingsSections.Subtitles, "Subtitles", "\uE8D2", "Subtitle language, styling, position and source."),
+            (SettingsSections.PlayersApp, "External Players", "\uE7FC", "Configure external players and network path mappings."));
+        Add("Remote",
+            (SettingsSections.RemoteApp, "Emby Remote", "\uE8EA", "Emby Remote server, Android pairing and connected devices."),
+            (SettingsSections.RemoteControls, "Remote Controls", "\uE962", "Customize the keyboard shortcuts used by the Android remote."),
+            (SettingsSections.Keyboard, "Keyboard", "\uE765", "Keyboard shortcuts for navigation and playback."));
+        Add("Server",
+            (SettingsSections.ServerInfo, "Server Information", "\uE774", "Live server identity, connection and API information."),
+            (SettingsSections.Dashboard, "Dashboard", "\uE80F", "Server status, activity and session overview."),
+            (SettingsSections.ServerGeneral, "Server General", "\uE713", "Server identity and read-only configuration."),
+            (SettingsSections.Users, "Server Users", "\uE716", "Emby server user accounts and permissions."),
+            (SettingsSections.Premiere, "Emby Premiere", "\uE735", "Emby Premiere information reported by the server."),
+            (SettingsSections.Library, "Library", "\uE8B7", "Manage the libraries configured on the Emby server."),
+            (SettingsSections.LiveTv, "Live TV", "\uE7F4", "Live TV status and tuner information."),
+            (SettingsSections.Network, "Network", "\uE774", "Server network configuration (read-only)."),
+            (SettingsSections.Transcoding, "Transcoding", "\uE8B5", "Transcoding and hardware acceleration information."),
+            (SettingsSections.Database, "Database", "\uE8F1", "Database settings reported by the server (read-only)."),
+            (SettingsSections.Conversions, "Conversions", "\uE895", "Conversion and sync jobs on the server."),
+            (SettingsSections.Tasks, "Scheduled Tasks", "\uE823", "Scheduled tasks on the Emby server."));
+        Add("Diagnostics",
+            (SettingsSections.DiagnosticsApp, "Diagnostics", "\uE9D9", "Connection diagnostics, live status and the application event log."),
+            (SettingsSections.Logs, "Server Logs", "\uE8A5", "Read server log files with credential redaction."));
         return new ObservableCollection<SettingsNavItem>(items);
     }
 
@@ -280,6 +339,46 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public AppSettings Settings => _main.Settings.Current;
     public GeneralSettings General => _main.Settings.Current.General;
+    public bool StartMaximized
+    {
+        get => _main.Settings.Current.Window.IsMaximized;
+        set
+        {
+            if (_main.Settings.Current.Window.IsMaximized == value) return;
+            _main.Settings.Current.Window.IsMaximized = value;
+            if (System.Windows.Application.Current?.MainWindow is { } window)
+            {
+                window.ResizeMode = value ? System.Windows.ResizeMode.NoResize : System.Windows.ResizeMode.CanResize;
+                window.WindowState = value ? System.Windows.WindowState.Maximized : System.Windows.WindowState.Normal;
+            }
+            OnPropertyChanged();
+            PersistLocalSettings();
+        }
+    }
+
+    public bool RememberCredentials
+    {
+        get => _main.Settings.Current.RememberCredentials;
+        set
+        {
+            if (_main.Settings.Current.RememberCredentials == value) return;
+            _main.Settings.Current.RememberCredentials = value;
+            if (!value)
+            {
+                // Honor the opt-out immediately: remove stored profile and
+                // Connect credentials rather than merely skipping restore.
+                _main.Settings.ClearAllProfileCredentials();
+                _main.Settings.ClearConnectSession();
+            }
+            if (!PersistLocalSettings())
+            {
+                _main.Settings.Current.RememberCredentials = !value;
+                OnPropertyChanged();
+                return;
+            }
+            OnPropertyChanged();
+        }
+    }
     public DisplaySettings Display => _main.Settings.Current.Display;
     public HomeScreenSettings HomeScreen => _main.Settings.Current.HomeScreen;
     public PlaybackPreferences PlaybackPrefs => _main.Settings.Current.Playback;
@@ -302,7 +401,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.UseInternalVideoPlayer == value) return;
             PlaybackPrefs.UseInternalVideoPlayer = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -314,7 +413,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.UseInternalAudioPlayer == value) return;
             PlaybackPrefs.UseInternalAudioPlayer = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -327,7 +426,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Math.Abs(PlaybackPrefs.DefaultVolume - volume) < 0.0001f) return;
             PlaybackPrefs.DefaultVolume = volume;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -339,7 +438,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.Shuffle == value) return;
             PlaybackPrefs.Shuffle = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -354,7 +453,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (!Enum.TryParse<RepeatMode>(value, true, out var mode) || mode == PlaybackPrefs.Repeat) return;
             PlaybackPrefs.Repeat = mode;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -366,7 +465,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.ContinueAudioWhileNavigating == value) return;
             PlaybackPrefs.ContinueAudioWhileNavigating = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -378,7 +477,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.ShowMiniPlayer == value) return;
             PlaybackPrefs.ShowMiniPlayer = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -390,7 +489,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.HardwareAcceleration == value) return;
             PlaybackPrefs.HardwareAcceleration = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -402,7 +501,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.InternalAudioLanguage == value) return;
             PlaybackPrefs.InternalAudioLanguage = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -414,7 +513,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.InternalSubtitleLanguage == value) return;
             PlaybackPrefs.InternalSubtitleLanguage = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -426,7 +525,96 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (PlaybackPrefs.ShowPlayerControlsInfo == value) return;
             PlaybackPrefs.ShowPlayerControlsInfo = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
+        }
+    }
+
+    // ---- in-player navigation preferences (wheel + keyboard video skipping) ----
+
+    public bool PlaybackWheelNavigationEnabled
+    {
+        get => PlaybackPrefs.WheelNavigationEnabled;
+        set
+        {
+            if (PlaybackPrefs.WheelNavigationEnabled == value) return;
+            PlaybackPrefs.WheelNavigationEnabled = value;
+            OnPropertyChanged();
+            PersistLocalSettings();
+        }
+    }
+
+    public string[] WheelDirectionOptions => new[]
+    {
+        "Wheel up: previous video",
+        "Wheel up: next video"
+    };
+
+    public string PlaybackWheelDirection
+    {
+        get => string.Equals(PlaybackPrefs.WheelDirection, "UpNext", StringComparison.OrdinalIgnoreCase)
+            ? WheelDirectionOptions[1]
+            : WheelDirectionOptions[0];
+        set
+        {
+            var direction = string.Equals(value, WheelDirectionOptions[1], StringComparison.OrdinalIgnoreCase)
+                ? "UpNext" : "UpPrevious";
+            if (string.Equals(PlaybackPrefs.WheelDirection, direction, StringComparison.OrdinalIgnoreCase)) return;
+            PlaybackPrefs.WheelDirection = direction;
+            OnPropertyChanged();
+            PersistLocalSettings();
+        }
+    }
+
+    public int[] WheelSensitivityOptions => new[] { 1, 2, 3, 4, 5 };
+
+    public int PlaybackWheelSensitivity
+    {
+        get => Math.Clamp(PlaybackPrefs.WheelSensitivity, 1, 5);
+        set
+        {
+            var clamped = Math.Clamp(value, 1, 5);
+            if (PlaybackPrefs.WheelSensitivity == clamped) return;
+            PlaybackPrefs.WheelSensitivity = clamped;
+            OnPropertyChanged();
+            PersistLocalSettings();
+        }
+    }
+
+    public bool PlaybackKeyboardNavigationEnabled
+    {
+        get => PlaybackPrefs.PlayerKeyboardNavigationEnabled;
+        set
+        {
+            if (PlaybackPrefs.PlayerKeyboardNavigationEnabled == value) return;
+            PlaybackPrefs.PlayerKeyboardNavigationEnabled = value;
+            OnPropertyChanged();
+            PersistLocalSettings();
+        }
+    }
+
+    public string PlaybackPreviousVideoShortcut
+    {
+        get => PlaybackPrefs.PreviousVideoShortcut;
+        set
+        {
+            var text = (value ?? string.Empty).Trim();
+            if (PlaybackPrefs.PreviousVideoShortcut == text) return;
+            PlaybackPrefs.PreviousVideoShortcut = text;
+            OnPropertyChanged();
+            PersistLocalSettings();
+        }
+    }
+
+    public string PlaybackNextVideoShortcut
+    {
+        get => PlaybackPrefs.NextVideoShortcut;
+        set
+        {
+            var text = (value ?? string.Empty).Trim();
+            if (PlaybackPrefs.NextVideoShortcut == text) return;
+            PlaybackPrefs.NextVideoShortcut = text;
+            OnPropertyChanged();
+            PersistLocalSettings();
         }
     }
 
@@ -438,7 +626,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Performance.HomeCacheSeconds == value) return;
             Performance.HomeCacheSeconds = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -450,7 +638,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Performance.LibraryPageSize == value) return;
             Performance.LibraryPageSize = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -462,7 +650,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Performance.ConcurrentImageRequests == value) return;
             Performance.ConcurrentImageRequests = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -474,7 +662,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Performance.PosterRequestWidth == value) return;
             Performance.PosterRequestWidth = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -486,7 +674,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Performance.BackdropRequestWidth == value) return;
             Performance.BackdropRequestWidth = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -498,7 +686,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Performance.BackgroundRefresh == value) return;
             Performance.BackgroundRefresh = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -510,21 +698,23 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Performance.ImageCacheLimitMb == value) return;
             Performance.ImageCacheLimitMb = value;
             OnPropertyChanged();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
     // ------------------------------------------- homepage artwork size (live)
     public string[] HomeArtworkSizePresets => new[] { "Small", "Medium", "Large", "ExtraLarge", "Custom" };
     public double HomeArtworkWidthMin => 96;
-    public double HomeArtworkWidthMax => 360;
+    public double HomeArtworkWidthMax => 420;
 
+    // Content-first artwork presets: larger tiles than the compact sidebar-era
+    // layout so the artwork dominates the window.
     public static double ArtworkWidthForPreset(string? preset) => preset?.ToLowerInvariant() switch
     {
-        "small" => 125,
-        "large" => 220,
-        "extralarge" => 280,
-        _ => 170
+        "small" => 170,
+        "large" => 280,
+        "extralarge" => 340,
+        _ => 220
     };
 
     /// <summary>Preset selector for homepage artwork size; updates the exact width too.</summary>
@@ -546,7 +736,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             Display.HomeArtworkSize = value;
             Display.HomeArtworkWidth = width;
             RaiseHomeArtworkProxyChanges();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -562,7 +752,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             Display.HomeArtworkSize = HomeArtworkSizePresets.FirstOrDefault(p =>
                 Math.Abs(ArtworkWidthForPreset(p) - width) < 0.5) ?? "Custom";
             RaiseHomeArtworkProxyChanges();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -587,7 +777,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Display.LibraryDensity > 0 && Math.Abs(Display.LibraryDensity - density) < 0.01) return;
             Display.LibraryDensity = density;
             RaiseLibraryDensityProxyChanges();
-            _main.Settings.Save();
+            PersistLocalSettings();
         }
     }
 
@@ -630,6 +820,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(PlaybackInternalAudioLanguage));
         OnPropertyChanged(nameof(PlaybackInternalSubtitleLanguage));
         OnPropertyChanged(nameof(PlaybackShowPlayerControlsInfo));
+        OnPropertyChanged(nameof(PlaybackWheelNavigationEnabled));
+        OnPropertyChanged(nameof(PlaybackWheelDirection));
+        OnPropertyChanged(nameof(PlaybackWheelSensitivity));
+        OnPropertyChanged(nameof(PlaybackKeyboardNavigationEnabled));
+        OnPropertyChanged(nameof(PlaybackPreviousVideoShortcut));
+        OnPropertyChanged(nameof(PlaybackNextVideoShortcut));
     }
 
     private void RaisePerformanceProxyChanges()
@@ -658,8 +854,28 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public void Save()
     {
-        _main.Settings.Save();
-        LocalSaveStatus = "Saved " + DateTime.Now.ToString("HH:mm:ss") + " · local preferences";
+        PersistLocalSettings("Saved " + DateTime.Now.ToString("HH:mm:ss") + " · local preferences");
+    }
+
+    /// <summary>
+    /// Persists local settings and reports the real write outcome. Used by both
+    /// explicit Save and auto-saving setters so the UI never claims success
+    /// after a failed disk write.
+    /// </summary>
+    private bool PersistLocalSettings(string? successMessage = null)
+    {
+        var result = _main.Settings.Save();
+        if (!result.Success)
+        {
+            var message = "Could not save local preferences: " + (result.Error ?? "unknown storage error");
+            LocalSaveStatus = message;
+            _main.Logger.Warning("Settings", message);
+            _main.ShowToast(message);
+            return false;
+        }
+        LocalSaveStatus = successMessage ??
+                          "Saved " + DateTime.Now.ToString("HH:mm:ss") + " · local preferences";
+        return true;
     }
 
     private void ResetCurrentSection()
@@ -706,12 +922,15 @@ public sealed partial class SettingsViewModel : ObservableObject
                 _main.Settings.Current.Notifications = defaults.Notifications;
                 OnPropertyChanged(nameof(NotificationPrefs));
                 break;
+            case SettingsSections.Profile:
+                LocalSaveStatus = "Account profile details are managed by Emby and cannot be reset locally.";
+                return;
             default:
                 LocalSaveStatus = "This section is served by Emby and cannot be reset locally.";
                 return;
         }
-        Save();
-        LocalSaveStatus = "Section reset to defaults.";
+        if (PersistLocalSettings())
+            LocalSaveStatus = "Section reset to defaults and saved.";
     }
 
     // ------------------------------------------------------- server state
@@ -782,7 +1001,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (index < 0 || target < 0 || target >= SectionOrder.Count) return;
         SectionOrder.Move(index, target);
         HomeScreen.SectionOrder = SectionOrder.ToList();
-        _main.Settings.Save();
+        PersistLocalSettings();
     }
 
     public async Task LoadHomeLibraryOptionsAsync()
@@ -828,6 +1047,27 @@ public sealed partial class SettingsViewModel : ObservableObject
     public async Task LoadSectionAsync(string key)
     {
         ServerError = string.Empty;
+        // The active Emby user/server preference scope may have changed during
+        // account switching; re-expose the current local objects.
+        OnPropertyChanged(nameof(Settings));
+        OnPropertyChanged(nameof(General));
+        OnPropertyChanged(nameof(Display));
+        OnPropertyChanged(nameof(HomeScreen));
+        OnPropertyChanged(nameof(PlaybackPrefs));
+        OnPropertyChanged(nameof(SubtitlePrefs));
+        OnPropertyChanged(nameof(NotificationPrefs));
+        OnPropertyChanged(nameof(KeyboardPrefs));
+        OnPropertyChanged(nameof(Players));
+        OnPropertyChanged(nameof(Performance));
+        OnPropertyChanged(nameof(RememberCredentials));
+        OnPropertyChanged(nameof(StartMaximized));
+        RaisePlaybackProxyChanges();
+        RaisePerformanceProxyChanges();
+        RaiseHomeArtworkProxyChanges();
+        RaiseLibraryDensityProxyChanges();
+        SectionOrder.Clear();
+        foreach (var section in _main.Settings.Current.HomeScreen.SectionOrder ?? new List<string>())
+            SectionOrder.Add(section);
         try
         {
             switch (key)
@@ -850,6 +1090,10 @@ public sealed partial class SettingsViewModel : ObservableObject
                 case SettingsSections.Conversions: await LoadConversionsAsync(); break;
                 case SettingsSections.LiveTv: await LoadLiveTvAsync(); break;
                 case SettingsSections.Premiere: await LoadPremiereAsync(); break;
+                case SettingsSections.UsersApp: Users.Refresh(); break;
+                case SettingsSections.RemoteApp: _main.Remote.Refresh(); break;
+                case SettingsSections.ServerInfo: _main.Server.Refresh(); break;
+                case SettingsSections.DiagnosticsApp: _main.Diagnostics.RefreshCommand.Execute(null); break;
             }
         }
         catch (Exception ex)

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "figma": {
+        "type": "remote",
+        "url": "https://mcp.figma.com/mcp"
+      },
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp"
+      },
+      "github": {
+        "type": "remote",
+        "url": "https://api.githubcopilot.com/mcp/"
+      },
+      "windows-mcp": {
+        "protocol": "legacy",
+        "type": "local",
+        "command": [
+          "C:\\Users\\DELL\\AppData\\Roaming\\Python\\Python312\\Scripts\\uvx.exe",
+          "windows-mcp",
+          "serve",
+          "--transport",
+          "stdio",
+          "--tools",
+          "Snapshot,Screenshot,Click,Type,Scroll,Move,Shortcut,Wait,WaitFor,App,DisplayInventory,ControlStatus,MultiSelect,MultiEdit"
+        ],
+        "environment": {
+          "ANONYMIZED_TELEMETRY": "false",
+          "WINDOWS_MCP_DISABLE_FLASH": "1"
+        },
+        "timeout": {
+          "startup": 60000
+        }
+      }
+    }
+  }
+}

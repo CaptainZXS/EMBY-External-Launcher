@@ -97,6 +97,12 @@ public interface IPlaybackEngine
     Task ResumeAsync(CancellationToken ct = default);
     Task StopAsync(CancellationToken ct = default);
     Task SeekAsync(long ticks, CancellationToken ct = default);
+    /// <summary>Seek and report whether the engine accepted the request.</summary>
+    async Task<bool> TrySeekAsync(long ticks, CancellationToken ct = default)
+    {
+        await SeekAsync(ticks, ct).ConfigureAwait(false);
+        return true;
+    }
     Task SetVolumeAsync(int level, bool muted, CancellationToken ct = default);
     Task SelectAudioTrackAsync(int index, CancellationToken ct = default);
     Task SelectSubtitleTrackAsync(int index, CancellationToken ct = default);

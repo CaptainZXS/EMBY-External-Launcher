@@ -37,7 +37,7 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6"
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="14"
                                     Padding="{TemplateBinding Padding}">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
@@ -73,6 +73,7 @@
             <DataTemplate x:Key="LibraryArtworkTile" DataType="{x:Type vm:ItemTile}">
                 <Grid x:Name="TileRoot" Width="{Binding ArtworkWidth}" Margin="0,0,16,18"
                       Background="Transparent" Cursor="Hand" ToolTip="{Binding Name}"
+                      AutomationProperties.Name="{Binding Name}"
                       ctx:ContextMenuBehavior.Kind="MediaItem">
                     <Grid.InputBindings>
                         <MouseBinding MouseAction="LeftClick"
@@ -107,17 +108,17 @@
                         </Border>
                         <ProgressBar Value="{Binding ProgressPercent, Mode=OneWay}" Maximum="100" Height="3"
                                      VerticalAlignment="Bottom" Background="#66000000"
-                                     Foreground="{StaticResource AccentBrush}" BorderThickness="0"
+                                     Foreground="{StaticResource EmbyGreenBrush}" BorderThickness="0"
                                      Visibility="{Binding HasProgress, Converter={StaticResource BoolToVis}}"/>
                     </Grid>
 
                     <TextBlock Grid.Row="1" Text="{Binding Name}" Foreground="{StaticResource TextBrush}"
-                               FontWeight="SemiBold" FontSize="13" Margin="0,7,0,0"
+                               FontWeight="SemiBold" FontSize="14" Margin="0,8,0,0"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
                     <TextBlock Grid.Row="2" Text="{Binding Subtitle}" Style="{StaticResource Muted}"
                                FontSize="11.5" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"
                                Visibility="{DynamicResource MediaMetadataVisibility}"/>
-                    <Border Grid.Row="3" Height="2" Margin="0,5,0,0" Background="{StaticResource AccentBrush}"
+                    <Border Grid.Row="3" Height="2" Margin="0,6,0,0" Background="{StaticResource EmbyGreenBrush}"
                             IsHitTestVisible="False">
                         <Border.Style>
                             <Style TargetType="Border">
@@ -135,17 +136,18 @@
 
             <DataTemplate x:Key="LibraryListTile" DataType="{x:Type vm:ItemTile}">
                 <Grid x:Name="ListTileRoot" Margin="0,0,0,12" Background="Transparent" Cursor="Hand"
-                      ToolTip="{Binding Name}" ctx:ContextMenuBehavior.Kind="MediaItem">
+                      ToolTip="{Binding Name}" AutomationProperties.Name="{Binding Name}"
+                      ctx:ContextMenuBehavior.Kind="MediaItem">
                     <Grid.InputBindings>
                         <MouseBinding MouseAction="LeftClick"
                                       Command="{Binding DataContext.OpenItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                       CommandParameter="{Binding}"/>
                     </Grid.InputBindings>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="144"/>
+                        <ColumnDefinition Width="200"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <Grid Width="144" Height="81" ClipToBounds="True" Background="Transparent">
+                    <Grid Width="200" Height="112" ClipToBounds="True" Background="Transparent">
                         <Image Source="{Binding ImagePath}" Stretch="UniformToFill"
                                RenderOptions.BitmapScalingMode="HighQuality"/>
                         <TextBlock Text="⋯" Style="{StaticResource LibraryPlaceholder}" FontSize="20"
@@ -155,16 +157,16 @@
                                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="8"/>
                         <ProgressBar Value="{Binding ProgressPercent, Mode=OneWay}" Maximum="100" Height="3"
                                      VerticalAlignment="Bottom" Background="#66000000"
-                                     Foreground="{StaticResource AccentBrush}" BorderThickness="0"
+                                     Foreground="{StaticResource EmbyGreenBrush}" BorderThickness="0"
                                      Visibility="{Binding HasProgress, Converter={StaticResource BoolToVis}}"/>
                     </Grid>
-                    <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Margin="18,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}"
-                                   FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                   FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis"/>
                         <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" Margin="0,3,0,0"
                                    TextTrimming="CharacterEllipsis"/>
                         <TextBlock Text="{Binding ProgressText}" FontSize="10.5" Margin="0,3,0,0"
-                                   Foreground="{StaticResource AccentBrush}"
+                                   Foreground="{StaticResource EmbyGreenBrush}"
                                    Visibility="{Binding ProgressText, Converter={StaticResource StrToVis}}"/>
                     </StackPanel>
                 </Grid>
@@ -172,40 +174,50 @@
         </ResourceDictionary>
     </UserControl.Resources>
 
-    <Grid Margin="16,18,16,12">
+    <Grid Background="{StaticResource WindowBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Minimal header: clickable breadcrumb + flat actions -->
-        <Grid Grid.Row="0">
-            <ItemsControl ItemsSource="{Binding Breadcrumbs}" VerticalAlignment="Center">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Separator}" Style="{StaticResource Muted}"
-                                       FontSize="19" VerticalAlignment="Center" Margin="7,0"/>
-                            <Button Style="{StaticResource CrumbButton}" Content="{Binding Title}"
-                                    Command="{Binding DataContext.NavigateBreadcrumbCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                    CommandParameter="{Binding}"
-                                    Visibility="{Binding IsCurrent, Converter={StaticResource InverseBool}}"/>
-                            <TextBlock Text="{Binding Title}" Style="{StaticResource Heading}" FontSize="21"
-                                       VerticalAlignment="Center"
-                                       Visibility="{Binding IsCurrent, Converter={StaticResource BoolToVis}}"/>
-                        </StackPanel>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <!-- Compact contextual header: clickable breadcrumb + status + flat actions -->
+        <Grid Grid.Row="0" Margin="26,16,26,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center">
+                <ItemsControl ItemsSource="{Binding Breadcrumbs}" VerticalAlignment="Center">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Separator}" Style="{StaticResource Muted}"
+                                           FontSize="19" VerticalAlignment="Center" Margin="7,0"/>
+                                <Button Style="{StaticResource CrumbButton}" Content="{Binding Title}"
+                                        Command="{Binding DataContext.NavigateBreadcrumbCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}"
+                                        Visibility="{Binding IsCurrent, Converter={StaticResource InverseBool}}"/>
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource Heading}" FontSize="23"
+                                           VerticalAlignment="Center"
+                                           Visibility="{Binding IsCurrent, Converter={StaticResource BoolToVis}}"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="{Binding Status}" Style="{StaticResource Muted}" FontSize="11.5"
+                           Margin="2,2,0,0" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                        Margin="0,0,112,0">
                 <Button Content="← Back" Style="{StaticResource FlatToolbarButton}" Command="{Binding BackCommand}"
-                        IsEnabled="{Binding CanGoBack}"/>
+                        IsEnabled="{Binding CanNavigateBack}"
+                        ToolTip="{Binding BackTargetTitle, StringFormat=Back to {0}}"
+                        AutomationProperties.Name="Back"/>
                 <Button Content="Libraries" Style="{StaticResource FlatToolbarButton}" Margin="4,0,0,0"
                         Command="{Binding HomeCommand}"/>
                 <Button Content="Refresh" Style="{StaticResource FlatToolbarButton}" Margin="4,0,0,0"
@@ -215,8 +227,8 @@
             </StackPanel>
         </Grid>
 
-        <!-- Flat filter/sort toolbar (no card or border container) -->
-        <WrapPanel Grid.Row="1" Margin="0,12,0,8">
+        <!-- Compact filtering / sorting / paging toolbar (no card container) -->
+        <WrapPanel Grid.Row="1" Margin="26,10,26,6">
             <ComboBox ItemsSource="{Binding Libraries}" SelectedItem="{Binding SelectedLibrary}"
                       Height="32" MinWidth="180" Margin="0,0,8,6" ToolTip="Library">
                 <ComboBox.ItemTemplate>
@@ -226,33 +238,39 @@
                 </ComboBox.ItemTemplate>
             </ComboBox>
             <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Height="32"
-                     Width="210" Margin="0,0,8,6" ToolTip="Search this library">
+                     Width="200" Margin="0,0,8,6" ToolTip="Search this library">
                 <TextBox.InputBindings>
                     <KeyBinding Key="Enter" Command="{Binding SearchCommand}"/>
                 </TextBox.InputBindings>
             </TextBox>
             <ComboBox ItemsSource="{Binding FilterTypes}" SelectedItem="{Binding SelectedFilterType}"
-                      Height="32" Width="120" Margin="0,0,8,6" ToolTip="Media type"/>
+                      Height="32" Width="116" Margin="0,0,8,6" ToolTip="Media type"/>
             <ComboBox ItemsSource="{Binding PlayedFilters}" SelectedItem="{Binding SelectedPlayedFilter}"
-                      Height="32" Width="110" Margin="0,0,8,6" ToolTip="Played / favorite filter"/>
-            <TextBox Text="{Binding GenreFilter, UpdateSourceTrigger=PropertyChanged}" Height="32" Width="110"
+                      Height="32" Width="106" Margin="0,0,8,6" ToolTip="Played / favorite filter"/>
+            <TextBox Text="{Binding GenreFilter, UpdateSourceTrigger=PropertyChanged}" Height="32" Width="104"
                      Margin="0,0,8,6" ToolTip="Genre"/>
-            <TextBox Text="{Binding YearFilter, UpdateSourceTrigger=PropertyChanged}" Height="32" Width="80"
+            <TextBox Text="{Binding YearFilter, UpdateSourceTrigger=PropertyChanged}" Height="32" Width="76"
                      Margin="0,0,8,6" ToolTip="Year"/>
             <Button Content="Apply" Style="{StaticResource FlatToolbarButton}" Height="32" Margin="0,0,4,6"
                     Command="{Binding ApplyFiltersCommand}"/>
-            <Button Content="Clear" Style="{StaticResource FlatToolbarButton}" Height="32" Margin="0,0,12,6"
+            <Button Content="Clear" Style="{StaticResource FlatToolbarButton}" Height="32" Margin="0,0,10,6"
                     Command="{Binding ClearFiltersCommand}"/>
             <ComboBox ItemsSource="{Binding SortOptions}" SelectedItem="{Binding SortBy}"
-                      Height="32" Width="170" Margin="0,0,8,6" ToolTip="Sort field"/>
+                      Height="32" Width="164" Margin="0,0,8,6" ToolTip="Sort field"/>
             <ComboBox ItemsSource="{Binding SortOrders}" SelectedItem="{Binding SortOrder}"
-                      Height="32" Width="110" Margin="0,0,8,6" ToolTip="Sort direction"/>
+                      Height="32" Width="106" Margin="0,0,8,6" ToolTip="Sort direction"/>
             <Button Content="{Binding ViewModeLabel}" Style="{StaticResource FlatToolbarButton}" Height="32"
-                    Margin="0,0,0,6" Command="{Binding ToggleViewCommand}" ToolTip="Toggle grid / list view"/>
+                    Margin="0,0,8,6" Command="{Binding ToggleViewCommand}" ToolTip="Toggle grid / list view"/>
+            <Border Width="1" Height="20" Background="{StaticResource BorderBrushKey}"
+                    Margin="2,0,8,6" VerticalAlignment="Center"/>
+            <Button Content="‹ Previous" Style="{StaticResource FlatToolbarButton}" Height="32" Margin="0,0,2,6"
+                    Command="{Binding PrevPageCommand}" IsEnabled="{Binding CanGoPrev}"/>
+            <Button Content="Next ›" Style="{StaticResource FlatToolbarButton}" Height="32" Margin="0,0,0,6"
+                    Command="{Binding NextPageCommand}" IsEnabled="{Binding CanGoNext}"/>
         </WrapPanel>
 
         <!-- Compact error state -->
-        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,8"
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="26,0,26,6"
                     Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
             <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource ErrorBrush}"
                        TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" MaxWidth="1000"/>
@@ -260,12 +278,14 @@
                     Command="{Binding RefreshCommand}"/>
         </StackPanel>
 
-        <!-- Single vertical scroll owner, hidden scrollbar, no horizontal scrolling -->
+        <!-- Single vertical scroll owner, hidden scrollbar, no horizontal scrolling.
+             Bottom padding lets the last artwork row scroll clear of the floating nav pill. -->
         <ScrollViewer x:Name="LibraryScrollViewer" Grid.Row="3"
                       Style="{StaticResource HiddenScrollViewer}"
                       VerticalScrollBarVisibility="Hidden"
                       HorizontalScrollBarVisibility="Disabled"
                       CanContentScroll="False" Focusable="False" Background="Transparent"
+                      Padding="26,2,26,118"
                       SizeChanged="OnLibraryScrollViewerSizeChanged"
                       PreviewMouseWheel="OnLibraryPreviewMouseWheel">
             <Grid Background="Transparent">
@@ -292,22 +312,11 @@
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Top" HorizontalAlignment="Left"
                             Margin="2,4,0,0" Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}">
                     <ProgressBar Width="90" Height="3" IsIndeterminate="True" Margin="0,0,8,0"
-                                 Foreground="{StaticResource AccentBrush}" Background="Transparent"
+                                 Foreground="{StaticResource EmbyGreenBrush}" Background="Transparent"
                                  BorderThickness="0"/>
                     <TextBlock Text="Loading…" Style="{StaticResource Muted}"/>
                 </StackPanel>
             </Grid>
         </ScrollViewer>
-
-        <!-- Minimal footer: status + paging controls -->
-        <Grid Grid.Row="4" Margin="0,10,0,0">
-            <TextBlock Text="{Binding Status}" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="‹ Previous" Style="{StaticResource FlatToolbarButton}"
-                        Command="{Binding PrevPageCommand}" IsEnabled="{Binding CanGoPrev}"/>
-                <Button Content="Next ›" Style="{StaticResource FlatToolbarButton}" Margin="4,0,0,0"
-                        Command="{Binding NextPageCommand}" IsEnabled="{Binding CanGoNext}"/>
-            </StackPanel>
-        </Grid>
     </Grid>
 </UserControl>

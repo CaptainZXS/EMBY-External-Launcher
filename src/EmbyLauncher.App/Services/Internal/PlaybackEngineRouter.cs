@@ -45,6 +45,8 @@ public sealed class PlaybackEngineRouter : IPlaybackEngine
     public Task ResumeAsync(CancellationToken ct = default) => _active?.ResumeAsync(ct) ?? Task.CompletedTask;
     public Task StopAsync(CancellationToken ct = default) => _active?.StopAsync(ct) ?? Task.CompletedTask;
     public Task SeekAsync(long ticks, CancellationToken ct = default) => _active?.SeekAsync(ticks, ct) ?? Task.CompletedTask;
+    public Task<bool> TrySeekAsync(long ticks, CancellationToken ct = default) =>
+        _active?.TrySeekAsync(ticks, ct) ?? Task.FromResult(false);
     public Task SetVolumeAsync(int level, bool muted, CancellationToken ct = default) =>
         _active?.SetVolumeAsync(level, muted, ct) ?? Task.CompletedTask;
     public Task SelectAudioTrackAsync(int index, CancellationToken ct = default) =>

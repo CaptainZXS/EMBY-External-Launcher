@@ -50,11 +50,12 @@ public sealed class AppPlaybackFacade
     private void OnMessage(object? sender, string message) => Message?.Invoke(this, message);
 
     public Task<bool> StartWithOptionsAsync(BaseItemDto item, long? startTicks, string? mediaSourceId,
-        int? audioStreamIndex, int? subtitleStreamIndex, bool forceTranscode, CancellationToken ct = default)
+        int? audioStreamIndex, int? subtitleStreamIndex, bool forceTranscode, CancellationToken ct = default,
+        double? startFraction = null)
     {
         EnsureBound();
         return Current?.StartWithOptionsAsync(item, startTicks, mediaSourceId, audioStreamIndex,
-            subtitleStreamIndex, forceTranscode, ct) ?? Task.FromResult(false);
+            subtitleStreamIndex, forceTranscode, ct, null, startFraction) ?? Task.FromResult(false);
     }
 
     public Task StopAsync(CancellationToken ct = default) => Current?.StopAsync(ct) ?? Task.CompletedTask;

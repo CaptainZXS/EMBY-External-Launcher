@@ -4,229 +4,785 @@
              xmlns:vlc="clr-namespace:LibVLCSharp.WPF;assembly=LibVLCSharp.WPF"
              Background="#FF05070B" Focusable="True"
              PreviewKeyDown="OnPreviewKeyDown"
+             PreviewMouseWheel="OnPreviewMouseWheel"
              MouseMove="OnMouseMove"
-             MouseLeftButtonDown="OnMouseLeftButtonDown">
-    <vlc:VideoView x:Name="VideoSurface" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                   MediaPlayer="{Binding MediaPlayer, Mode=OneWay}">
-        <!-- All controls live inside VideoView.Content so LibVLCSharp renders them
-             in its transparent foreground window above the native video surface.
-             Glass surfaces use translucent white/teal gradients with soft borders
-             and shadows (see Themes/GlassTheme.xaml and glassomorphism.md). -->
-        <Grid x:Name="OverlayRoot" Background="#01000000" Focusable="True"
-              MouseMove="OnMouseMove" MouseLeftButtonDown="OnMouseLeftButtonDown"
-              PreviewKeyDown="OnPreviewKeyDown">
-
-            <!-- Glass top bar -->
-            <Border x:Name="TopBar" Style="{StaticResource GlassPanel}" VerticalAlignment="Top"
-                    HorizontalAlignment="Stretch" Margin="22,18,22,0" Padding="12,10">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <Button Grid.Column="0" Content="‹ Back" Style="{StaticResource GlassPillButton}"
-                            Command="{Binding BackCommand}" ToolTip="Back to details (Esc)"/>
-                    <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center" MinWidth="0">
-                        <TextBlock Text="{Binding Title}" Foreground="#FFFFFFFF" FontWeight="SemiBold"
-                                   FontSize="17" TextTrimming="CharacterEllipsis" MaxWidth="760"
-                                   HorizontalAlignment="Left"/>
-                        <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Muted}" FontSize="11"
-                                   Foreground="#C9FFFFFF" Margin="0,1,0,0"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Style="{StaticResource GlassChip}" Margin="0,0,8,0">
-                            <TextBlock Text="{Binding PlaybackInfo}" Foreground="#D9FFFFFF" FontSize="11"/>
+             MouseLeftButtonDown="OnMouseLeftButtonDown"
+             SizeChanged="OnPlayerSizeChanged">
+    <UserControl.Resources>
+        <!-- Circular translucent navigation control (top-left back). -->
+        <Style x:Key="PlayerRoundButton" TargetType="Button">
+            <Setter Property="Width" Value="42"/>
+            <Setter Property="Height" Value="42"/>
+            <Setter Property="Background" Value="#730A0E14"/>
+            <Setter Property="Foreground" Value="#F2FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#30FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontSize" Value="22"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="21" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Margin="0,-3,0,0"/>
                         </Border>
-                        <Button x:Name="PipButton" Content="{Binding PictureInPictureButtonLabel}"
-                                Style="{StaticResource GlassPillButton}"
-                                Command="{Binding PictureInPictureCommand}"
-                                IsEnabled="{Binding IsPictureInPictureAvailable}"
-                                Visibility="{Binding IsPictureInPictureAvailable, Converter={StaticResource BoolToVis}}"
-                                ToolTip="Picture-in-Picture floating player (built-in player only)"
-                                Margin="0,0,8,0"/>
-                        <Button Content="Fullscreen" Style="{StaticResource GlassPillButton}"
-                                Command="{Binding FullscreenCommand}" ToolTip="Toggle fullscreen (F)"/>
-                    </StackPanel>
-                </Grid>
-            </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#99141920"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource EmbyGreenBrush}"/>
+                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#B31B232C"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource EmbyGreenBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-            <!-- Glass loading card -->
-            <Border Style="{StaticResource GlassPanelStrong}" Background="#D90B222A"
-                    Visibility="{Binding ShowLoading, Converter={StaticResource BoolToVis}}"
-                    HorizontalAlignment="Center" VerticalAlignment="Center" Padding="30,22">
-                <StackPanel>
-                    <TextBlock Text="Opening video…" Foreground="{StaticResource GlassTextBrush}" FontSize="16"
-                               FontWeight="SemiBold"/>
-                    <ProgressBar Width="250" Height="4" IsIndeterminate="True" Margin="0,14,0,0"
-                                 Foreground="{StaticResource GlassAccentBrushKey}" Background="#33FFFFFF"
-                                 BorderThickness="0"/>
-                </StackPanel>
-            </Border>
+        <!-- Minimal translucent icon button for the immersive control strip. -->
+        <Style x:Key="PlayerIconButton" TargetType="Button">
+            <Setter Property="Width" Value="38"/>
+            <Setter Property="Height" Value="38"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#D9FFFFFF"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="19" Background="Transparent" BorderThickness="1"
+                                BorderBrush="Transparent">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26FFFFFF"/>
+                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3AFFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource EmbyGreenBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.30"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-            <!-- Glass error overlay -->
-            <Border Style="{StaticResource GlassPanelStrong}" Background="#E60B1820"
-                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"
-                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Padding="30,24" MaxWidth="640">
-                <StackPanel>
-                    <TextBlock Text="Playback error" Foreground="#FFFFD9A6" FontSize="17" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource GlassTextBrush}"
-                               TextWrapping="Wrap" Margin="0,10,0,0" FontSize="13"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
-                        <Button Content="Retry playback" Style="{StaticResource GlassPillButton}"
-                                Command="{Binding RetryCommand}" IsEnabled="{Binding CanRetry}"/>
-                        <Button Content="Back" Style="{StaticResource GlassPillButton}" Margin="10,0,0,0"
-                                Command="{Binding BackCommand}"/>
-                    </StackPanel>
-                </StackPanel>
-            </Border>
+        <!-- Primary play/pause control: compact translucent circle. -->
+        <Style x:Key="PlayerPrimaryButton" TargetType="Button" BasedOn="{StaticResource PlayerIconButton}">
+            <Setter Property="Width" Value="44"/>
+            <Setter Property="Height" Value="44"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Foreground" Value="#FFFFFFFF"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="22" Background="#2EFFFFFF"
+                                BorderBrush="#38FFFFFF" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#4DFFFFFF"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource EmbyGreenBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#66FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource EmbyGreenBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.34"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-            <!-- Large frosted play/pause circle (reference glass player) -->
-            <Button x:Name="CenterPlayButton" Style="{StaticResource GlassPlayButton}"
-                    Command="{Binding TogglePlayCommand}" HorizontalAlignment="Center"
-                    VerticalAlignment="Center" ToolTip="Play / Pause"
-                    Visibility="{Binding ShowCenterPlay, Converter={StaticResource BoolToVis}}">
-                <TextBlock Text="{Binding PlayPauseGlyph}" Foreground="#F7FFFFFF" FontSize="30"
-                           FontWeight="SemiBold" Margin="4,0,0,0"/>
-            </Button>
+        <!-- Thin cinematic timeline slider: discreet track, Emby-green played portion. -->
+        <Style x:Key="PlayerSeekThumb" TargetType="Thumb">
+            <Setter Property="Width" Value="13"/>
+            <Setter Property="Height" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Ellipse x:Name="Dot" Fill="#FFFFFFFF" Stroke="#66FFFFFF" StrokeThickness="1.5">
+                            <Ellipse.Effect>
+                                <DropShadowEffect BlurRadius="10" ShadowDepth="0" Color="#B36CCF65" Opacity="0.85"/>
+                            </Ellipse.Effect>
+                        </Ellipse>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Dot" Property="Fill" Value="#FFFFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="Dot" Property="Fill" Value="#FFB9F2B4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-            <!-- Auto-hiding glass transport panel -->
-            <Border x:Name="ControlsPanel" Style="{StaticResource GlassPanelStrong}"
-                    VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                    MaxWidth="1240" Margin="22,0,22,20" Padding="18,12,18,14"
-                    MouseEnter="OnControlsMouseEnter" MouseLeave="OnControlsMouseLeave">
-                <StackPanel>
-                    <!-- Timeline: glass track, glow thumb, click/drag commit on release -->
-                    <Grid Margin="0,0,0,7">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <Grid Grid.Column="0">
-                            <Slider x:Name="SeekBar" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05"
-                                    Value="{Binding PositionFraction, Mode=OneWay}" Height="28"
-                                    IsEnabled="{Binding CanSeek}"
-                                    Style="{StaticResource GlassSlider}"
-                                    PreviewMouseLeftButtonDown="OnSeekMouseDown"
-                                    PreviewMouseMove="OnSeekMouseMove"
-                                    PreviewMouseLeftButtonUp="OnSeekMouseUp"
-                                    LostMouseCapture="OnSeekLostCapture"/>
-                            <Border HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-32,0,0"
-                                    Background="#CC1E3A44" BorderBrush="#80FFFFFF" BorderThickness="1"
-                                    CornerRadius="10" Padding="9,3"
-                                    Visibility="{Binding IsSeekPreviewVisible, Converter={StaticResource BoolToVis}}"
-                                    IsHitTestVisible="False">
-                                <TextBlock Text="{Binding SeekPreviewText}" Foreground="White" FontSize="12"
-                                           FontWeight="SemiBold"/>
-                            </Border>
+        <Style x:Key="PlayerSeekSlider" TargetType="Slider">
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Background="Transparent" VerticalAlignment="Center">
+                            <Border Height="3.5" CornerRadius="1.75" Background="#40FFFFFF" VerticalAlignment="Center"/>
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="3.5" CornerRadius="1.75"
+                                                        Background="{StaticResource EmbyGreenBrush}"
+                                                        VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="3.5" Background="Transparent" VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource PlayerSeekThumb}"/>
+                                </Track.Thumb>
+                            </Track>
                         </Grid>
-                        <TextBlock Grid.Column="1" Margin="14,0,4,0" VerticalAlignment="Center"
-                                   Foreground="#F2FFFFFF" FontSize="12" FontFamily="Segoe UI">
-                            <Run Text="{Binding PositionText, Mode=OneWay}"/><Run Text=" / "/><Run Text="{Binding DurationText, Mode=OneWay}"/>
-                        </TextBlock>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Dark glass surface for the immersive playback settings panel. -->
+        <Style x:Key="PlayerSettingsPanel" TargetType="Border" BasedOn="{StaticResource GlassPanel}">
+            <Setter Property="CornerRadius" Value="20"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background">
+                <Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0.35,1">
+                        <GradientStop Color="#F00B1118" Offset="0"/>
+                        <GradientStop Color="#EB080C12" Offset="0.55"/>
+                        <GradientStop Color="#F205070A" Offset="1"/>
+                    </LinearGradientBrush>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="BorderBrush" Value="#2EFFFFFF"/>
+            <Setter Property="Effect">
+                <Setter.Value>
+                    <DropShadowEffect BlurRadius="40" ShadowDepth="10" Direction="270"
+                                      Color="#CC000000" Opacity="0.65"/>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PanelSectionTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#A6FFFFFF"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="2,14,0,6"/>
+        </Style>
+
+        <Style x:Key="PanelDivider" TargetType="Border">
+            <Setter Property="Height" Value="1"/>
+            <Setter Property="Background" Value="#1AFFFFFF"/>
+            <Setter Property="Margin" Value="2,8,2,0"/>
+        </Style>
+
+        <Style x:Key="PanelToggle" TargetType="ToggleButton">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Padding" Value="12,0"/>
+            <Setter Property="Background" Value="#14FFFFFF"/>
+            <Setter Property="Foreground" Value="#D9FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#24FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" CornerRadius="16" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26FFFFFF"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#40FFFFFF"/>
+                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2E6CCF65"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#B36CCF65"/>
+                                <Setter Property="Foreground" Value="#FFB9F2B4"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource EmbyGreenBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.36"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PanelList" TargetType="ListBox">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="#E6FFFFFF"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="Foreground" Value="#E6FFFFFF"/>
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Setter Property="Padding" Value="10,7"/>
+                        <Setter Property="Margin" Value="0,1"/>
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <Border x:Name="Row" CornerRadius="9" Background="Transparent"
+                                            BorderBrush="Transparent" BorderThickness="1"
+                                            Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Row" Property="Background" Value="#14FFFFFF"/>
+                                        </Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="Row" Property="Background" Value="#2E6CCF65"/>
+                                            <Setter TargetName="Row" Property="BorderBrush" Value="#596CCF65"/>
+                                            <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                                        </Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <Setter TargetName="Row" Property="BorderBrush" Value="#806CCF65"/>
+                                        </Trigger>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter Property="Opacity" Value="0.45"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PanelActionButton" TargetType="Button" BasedOn="{StaticResource PlayerIconButton}">
+            <Setter Property="Width" Value="Auto"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="9" Background="Transparent" Padding="10,6">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#14FFFFFF"/>
+                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.36"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <!-- Deep navy/black cinematic background around the landscape video stage. -->
+    <Grid x:Name="PlayerRoot" Background="#FF05070B" ClipToBounds="True">
+        <Grid x:Name="VideoFrame" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <!-- Soft elevation behind the rounded video surface. -->
+            <Border x:Name="VideoFrameHalo" Background="#FF080C12" CornerRadius="18" Margin="-2">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="46" ShadowDepth="14" Direction="270"
+                                      Color="#CC000000" Opacity="0.7"/>
+                </Border.Effect>
+            </Border>
+
+            <vlc:VideoView x:Name="VideoSurface" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                           MediaPlayer="{Binding MediaPlayer, Mode=OneWay}">
+                <!-- All controls live inside VideoView.Content so LibVLCSharp renders them
+                     in its transparent foreground window above the native video surface. -->
+                <Grid x:Name="OverlayRoot" Background="#01000000" Focusable="True"
+                      MouseMove="OnMouseMove" MouseLeftButtonDown="OnMouseLeftButtonDown"
+                      PreviewKeyDown="OnPreviewKeyDown">
+
+                    <!-- ===================== TOP-LEFT CIRCULAR NAVIGATION ===================== -->
+                    <Grid x:Name="TopBar" VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                          IsHitTestVisible="True"
+                          MouseEnter="OnControlsMouseEnter" MouseLeave="OnControlsMouseLeave">
+                        <Border Height="104" VerticalAlignment="Top" IsHitTestVisible="False">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#99050A10" Offset="0"/>
+                                    <GradientStop Color="#00000000" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+                        <Button x:Name="BackButton" Style="{StaticResource PlayerRoundButton}"
+                                Content="‹" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                Margin="18,16,0,0"
+                                Command="{Binding BackCommand}"
+                                ToolTip="Back (Esc)" AutomationProperties.Name="Back"/>
                     </Grid>
 
-                    <!-- Transport + volume + speed -->
-                    <Grid Margin="0,4,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="⏮" Style="{StaticResource GlassIconButton}"
-                                    Command="{Binding PreviousVideoCommand}"
-                                    IsEnabled="{Binding CanPreviousVideo}"
-                                    ToolTip="Previous video (Ctrl+Left)"/>
-                            <Button Content="⏪" Style="{StaticResource GlassIconButton}" Margin="6,0,0,0"
-                                    Command="{Binding PreviousChapterCommand}"
-                                    IsEnabled="{Binding CanPreviousChapter}"
-                                    ToolTip="Previous chapter (PageUp)"/>
-                            <Button Content="{Binding PlayPauseGlyph}" Style="{StaticResource GlassIconButton}"
-                                    Margin="8,0,0,0" FontSize="15"
-                                    Command="{Binding TogglePlayCommand}"
-                                    ToolTip="Play / Pause (Space)"/>
-                            <Button Content="Stop" Style="{StaticResource GlassPillButton}" Margin="8,0,0,0"
-                                    Command="{Binding StopCommand}"/>
-                            <Button Content="⏩" Style="{StaticResource GlassIconButton}" Margin="8,0,0,0"
-                                    Command="{Binding NextChapterCommand}"
-                                    IsEnabled="{Binding CanNextChapter}"
-                                    ToolTip="Next chapter (PageDown)"/>
-                            <Button Content="⏭" Style="{StaticResource GlassIconButton}" Margin="6,0,0,0"
-                                    Command="{Binding NextVideoCommand}"
-                                    IsEnabled="{Binding CanNextVideo}"
-                                    ToolTip="Next video (Ctrl+Right)"/>
+                    <!-- ===================== LOADING / ERROR ===================== -->
+                    <Border Style="{StaticResource GlassPanelStrong}" Background="#D90B1016"
+                            Visibility="{Binding ShowLoading, Converter={StaticResource BoolToVis}}"
+                            HorizontalAlignment="Center" VerticalAlignment="Center" Padding="26,20">
+                        <StackPanel>
+                            <TextBlock Text="Opening video…" Foreground="{StaticResource GlassTextBrush}" FontSize="15"
+                                       FontWeight="SemiBold"/>
+                            <ProgressBar Width="220" Height="3" IsIndeterminate="True" Margin="0,12,0,0"
+                                         Foreground="{StaticResource EmbyGreenBrush}" Background="#33FFFFFF"
+                                         BorderThickness="0"/>
                         </StackPanel>
+                    </Border>
 
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center"
-                                    VerticalAlignment="Center">
-                            <Button Content="{Binding MuteGlyph}" Style="{StaticResource GlassIconButton}"
-                                    Command="{Binding MuteCommand}" IsEnabled="{Binding HasAudio}"
-                                    ToolTip="{Binding MuteLabel}"/>
-                            <Slider x:Name="VolumeBar" Width="130" Minimum="0" Maximum="1"
-                                    IsEnabled="{Binding HasAudio}" VerticalAlignment="Center" Margin="8,0,0,0"
-                                    Value="{Binding VolumeFraction, Mode=OneWay}"
-                                    Style="{StaticResource GlassSlider}"
-                                    PreviewMouseLeftButtonDown="OnVolumeMouseDown"
-                                    PreviewMouseMove="OnVolumeMouseMove"
-                                    PreviewMouseLeftButtonUp="OnVolumeMouseUp"
-                                    LostMouseCapture="OnVolumeLostCapture"/>
-                            <TextBlock Text="{Binding VolumeText}" Foreground="#F2FFFFFF"
-                                       FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0" MinWidth="38"/>
+                    <Border Style="{StaticResource GlassPanelStrong}" Background="#E60B1016"
+                            Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Padding="28,22" MaxWidth="620">
+                        <StackPanel>
+                            <TextBlock Text="Playback error" Foreground="#FFFFD9A6" FontSize="16" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource GlassTextBrush}"
+                                       TextWrapping="Wrap" Margin="0,9,0,0" FontSize="12.5"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                <Button Content="Retry playback" Style="{StaticResource GlassPillButton}"
+                                        Command="{Binding RetryCommand}" IsEnabled="{Binding CanRetry}"/>
+                                <Button Content="Back" Style="{StaticResource GlassPillButton}" Margin="10,0,0,0"
+                                        Command="{Binding BackCommand}"/>
+                            </StackPanel>
                         </StackPanel>
+                    </Border>
 
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="Speed" Foreground="#C9FFFFFF" VerticalAlignment="Center"
-                                       Margin="0,0,6,0" FontSize="12"/>
-                            <ComboBox Width="82" Height="30" ItemsSource="{Binding PlaybackRates}"
-                                      SelectedItem="{Binding SelectedPlaybackRate, Mode=TwoWay}"
-                                      ToolTip="Playback speed ([ / ])"/>
+                    <!-- ===================== CENTER PLAY (PAUSED ONLY) ===================== -->
+                    <!-- Never shown during playback; appears only when paused so there
+                         is always an accessible play control. -->
+                    <Button x:Name="CenterPlayButton" Style="{StaticResource GlassPlayButton}"
+                            Command="{Binding TogglePlayCommand}" HorizontalAlignment="Center"
+                            VerticalAlignment="Center" ToolTip="Play (Space)"
+                            AutomationProperties.Name="Play"
+                            Visibility="{Binding ShowPausedPlay, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="▶" Foreground="#F7FFFFFF" FontSize="28"
+                                   FontWeight="SemiBold" Margin="4,0,0,0"/>
+                    </Button>
+
+                    <!-- Transient play/pause feedback shown briefly after a state change. -->
+                    <Border x:Name="PlaybackFeedback" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Width="86" Height="86" CornerRadius="43" Opacity="0" IsHitTestVisible="False"
+                            Background="#590A0E13" BorderBrush="#66FFFFFF" BorderThickness="1"
+                            RenderTransformOrigin="0.5,0.5">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PlaybackFeedbackScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
+                        <TextBlock x:Name="PlaybackFeedbackGlyph" Text="▶" Foreground="#F7FFFFFF"
+                                   FontSize="30" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+
+                    <!-- ===================== IMMERSIVE BOTTOM CHROME ===================== -->
+                    <Grid x:Name="ControlsPanel" VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+                          MouseEnter="OnControlsMouseEnter" MouseLeave="OnControlsMouseLeave">
+                        <Border Height="340" VerticalAlignment="Bottom" IsHitTestVisible="False">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#00000000" Offset="0"/>
+                                    <GradientStop Color="#59000000" Offset="0.42"/>
+                                    <GradientStop Color="#BF000000" Offset="0.78"/>
+                                    <GradientStop Color="#F2000000" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+
+                        <StackPanel Margin="30,0,30,20" VerticalAlignment="Bottom">
+                            <!-- Media title bottom-left -->
+                            <StackPanel Margin="0,0,0,14" HorizontalAlignment="Left">
+                                <TextBlock Text="{Binding Title}" Foreground="#F7FFFFFF"
+                                           FontSize="26" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="980"
+                                           HorizontalAlignment="Left"/>
+                                <TextBlock Text="{Binding Subtitle}" Foreground="#C4FFFFFF"
+                                           FontSize="12.5" Margin="1,3,0,0"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="980"
+                                           HorizontalAlignment="Left"/>
+                            </StackPanel>
+
+                            <!-- Thin timeline with discreet progress + chapter markers -->
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid x:Name="SeekHost" Grid.Column="0" Height="26"
+                                      SizeChanged="OnSeekHostSizeChanged">
+                                    <Canvas x:Name="ChapterMarkersCanvas" Height="18"
+                                            VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                    <Slider x:Name="SeekBar" Minimum="0" Maximum="1"
+                                            SmallChange="0.01" LargeChange="0.05"
+                                            Value="{Binding PositionFraction, Mode=OneWay}"
+                                            IsEnabled="{Binding CanSeek}"
+                                            Style="{StaticResource PlayerSeekSlider}"
+                                            PreviewMouseLeftButtonDown="OnSeekMouseDown"
+                                            PreviewMouseMove="OnSeekMouseMove"
+                                            PreviewMouseLeftButtonUp="OnSeekMouseUp"
+                                            LostMouseCapture="OnSeekLostCapture"/>
+                                    <Border HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-34,0,0"
+                                            Background="#E60C1016" BorderBrush="#66FFFFFF" BorderThickness="1"
+                                            CornerRadius="10" Padding="9,3"
+                                            Visibility="{Binding IsSeekPreviewVisible, Converter={StaticResource BoolToVis}}"
+                                            IsHitTestVisible="False">
+                                        <TextBlock Text="{Binding SeekPreviewText}" Foreground="White" FontSize="11.5"
+                                                   FontWeight="SemiBold"/>
+                                    </Border>
+                                </Grid>
+                                <TextBlock Grid.Column="1" Margin="14,0,2,0" VerticalAlignment="Center"
+                                           Foreground="#D9FFFFFF" FontSize="12" FontFamily="Segoe UI">
+                                    <Run Text="{Binding PositionText, Mode=OneWay}"/><Run Text=" / "/><Run Text="{Binding DurationText, Mode=OneWay}"/>
+                                </TextBlock>
+                            </Grid>
+
+                            <!-- Compact control strip -->
+                            <Grid Margin="0,6,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
+                                            Margin="-5,0,0,0">
+                                    <Button Style="{StaticResource PlayerPrimaryButton}"
+                                            Content="{Binding PlayPauseGlyph}"
+                                            Command="{Binding TogglePlayCommand}"
+                                            ToolTip="Play / Pause (Space)"
+                                            AutomationProperties.Name="Play or pause"/>
+                                    <Button Style="{StaticResource PlayerIconButton}" Margin="6,0,0,0"
+                                            Content="⏪" FontSize="14"
+                                            Command="{Binding PreviousChapterCommand}"
+                                            IsEnabled="{Binding CanPreviousChapter}"
+                                            ToolTip="Previous chapter (PageUp)"
+                                            AutomationProperties.Name="Previous chapter"/>
+                                    <Button Style="{StaticResource PlayerIconButton}" Margin="2,0,0,0"
+                                            Content="⏩" FontSize="14"
+                                            Command="{Binding NextChapterCommand}"
+                                            IsEnabled="{Binding CanNextChapter}"
+                                            ToolTip="Next chapter (PageDown)"
+                                            AutomationProperties.Name="Next chapter"/>
+                                </StackPanel>
+
+                                <!-- Bottom-right: volume (expandable), audio, subtitles, settings, fullscreen -->
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                                            Margin="0,0,-5,0">
+                                    <StackPanel x:Name="VolumeArea" Orientation="Horizontal" VerticalAlignment="Center"
+                                                Background="Transparent"
+                                                MouseEnter="OnVolumeAreaEnter" MouseLeave="OnVolumeAreaLeave">
+                                        <Button x:Name="VolumeButton" Style="{StaticResource PlayerIconButton}"
+                                                Content="{Binding MuteGlyph}"
+                                                Command="{Binding MuteCommand}"
+                                                IsEnabled="{Binding HasAudio}"
+                                                ToolTip="{Binding MuteLabel}"
+                                                AutomationProperties.Name="Mute"/>
+                                        <Slider x:Name="VolumeBar" Width="0" Opacity="0" IsHitTestVisible="False"
+                                                Minimum="0" Maximum="1" IsEnabled="{Binding HasAudio}"
+                                                VerticalAlignment="Center" Margin="6,0,0,0"
+                                                Value="{Binding VolumeFraction, Mode=OneWay}"
+                                                Style="{StaticResource GlassSlider}"
+                                                PreviewMouseLeftButtonDown="OnVolumeMouseDown"
+                                                PreviewMouseMove="OnVolumeMouseMove"
+                                                PreviewMouseLeftButtonUp="OnVolumeMouseUp"
+                                                LostMouseCapture="OnVolumeLostCapture"/>
+                                        <TextBlock x:Name="VolumePercent" Text="{Binding VolumeText}"
+                                                   Foreground="#C9FFFFFF" FontSize="11.5" VerticalAlignment="Center"
+                                                   Margin="7,0,2,0" MinWidth="34" Opacity="0"/>
+                                    </StackPanel>
+
+                                    <Border Width="1" Height="20" Background="#26FFFFFF" Margin="7,0,5,0"
+                                            VerticalAlignment="Center"/>
+
+                                    <Button x:Name="AudioButton" Style="{StaticResource PlayerIconButton}"
+                                            Content="♪" FontSize="17"
+                                            Click="OnAudioButtonClick"
+                                            ToolTip="Audio track" AutomationProperties.Name="Audio tracks"/>
+                                    <Button x:Name="SubtitlesButton" Style="{StaticResource PlayerIconButton}"
+                                            Content="CC" FontSize="11" FontWeight="SemiBold"
+                                            Click="OnSubtitlesButtonClick"
+                                            ToolTip="Subtitles" AutomationProperties.Name="Subtitles"/>
+                                    <Button x:Name="SettingsButton" Style="{StaticResource PlayerIconButton}"
+                                            FontFamily="Segoe MDL2 Assets" FontSize="15"
+                                            Content="&#xE713;"
+                                            Click="OnSettingsButtonClick"
+                                            ToolTip="Playback settings"
+                                            AutomationProperties.Name="Playback settings"/>
+                                    <Button x:Name="FullscreenButton" Style="{StaticResource PlayerIconButton}"
+                                            FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                            Content="&#xE740;"
+                                            Command="{Binding FullscreenCommand}"
+                                            ToolTip="Toggle fullscreen (F)"
+                                            AutomationProperties.Name="Toggle fullscreen"/>
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </Grid>
 
-                    <!-- Track and chapter selectors in a subtle glass strip -->
-                    <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
-                            CornerRadius="14" Padding="10,7" Margin="0,9,0,0">
+                    <!-- ===================== IMMERSIVE SETTINGS PANEL ===================== -->
+                    <Border x:Name="SettingsPanel" Style="{StaticResource PlayerSettingsPanel}"
+                            Width="390" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                            Margin="0,16,16,16" Visibility="Collapsed" Opacity="0"
+                            RenderTransformOrigin="1,0.5"
+                            MouseEnter="OnControlsMouseEnter" MouseLeave="OnControlsMouseLeave">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="SettingsPanelTransform" X="0"/>
+                        </Border.RenderTransform>
                         <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="Audio" Foreground="#C9FFFFFF" VerticalAlignment="Center"
-                                           Margin="0,0,6,0" FontSize="12"/>
-                                <ComboBox Width="160" Height="28" ItemsSource="{Binding AudioTracks}" DisplayMemberPath="Name"
-                                          SelectedValuePath="Index"
-                                          SelectedValue="{Binding SelectedAudioIndex, Mode=TwoWay}"
-                                          IsEnabled="{Binding HasAudio}"/>
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                                <TextBlock Text="Subtitles" Foreground="#C9FFFFFF" VerticalAlignment="Center"
-                                           Margin="0,0,6,0" FontSize="12"/>
-                                <ComboBox Width="160" Height="28" ItemsSource="{Binding SubtitleTracks}" DisplayMemberPath="Name"
-                                          SelectedValuePath="Index"
-                                          SelectedValue="{Binding SelectedSubtitleIndex, Mode=TwoWay}"/>
-                            </StackPanel>
-                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                                <TextBlock Text="Chapters" Foreground="#C9FFFFFF" VerticalAlignment="Center"
-                                           Margin="0,0,6,0" FontSize="12"/>
-                                <ComboBox x:Name="ChaptersBox" Width="210" Height="28" ItemsSource="{Binding Chapters}"
-                                          DisplayMemberPath="Display" IsEnabled="{Binding HasChapters}"
-                                          SelectionChanged="OnChapterSelectionChanged"/>
-                            </StackPanel>
-                            <TextBlock Grid.Column="3" Text="{Binding CurrentChapterText}" Foreground="#C9FFFFFF"
-                                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0"
-                                       FontSize="11.5" TextTrimming="CharacterEllipsis"/>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" Margin="18,14,12,8">
+                                <TextBlock Text="Playback settings" Foreground="#F4F5F7" FontSize="15"
+                                           FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Button x:Name="CloseSettingsButton" Style="{StaticResource PlayerIconButton}"
+                                        Content="✕" FontSize="12" HorizontalAlignment="Right"
+                                        Click="OnCloseSettingsClick"
+                                        ToolTip="Close settings (Esc)"
+                                        AutomationProperties.Name="Close playback settings"/>
+                            </Grid>
+
+                            <ScrollViewer x:Name="SettingsScroll" Grid.Row="1"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          Focusable="False" Padding="0,0,4,0">
+                                <StackPanel Margin="16,0,12,14">
+                                    <!-- Audio -->
+                                    <TextBlock Text="AUDIO" Style="{StaticResource PanelSectionTitle}" Margin="2,2,0,6"/>
+                                    <ListBox x:Name="AudioTrackList" ItemsSource="{Binding AudioTracks}"
+                                             DisplayMemberPath="Name" SelectedValuePath="Index"
+                                             SelectedValue="{Binding SelectedAudioIndex, Mode=TwoWay}"
+                                             IsEnabled="{Binding HasAudio}"
+                                             Style="{StaticResource PanelList}" MaxHeight="132"/>
+
+                                    <!-- Subtitles -->
+                                    <TextBlock Text="SUBTITLES" Style="{StaticResource PanelSectionTitle}"/>
+                                    <ListBox x:Name="SubtitleTrackList" ItemsSource="{Binding SubtitleTracks}"
+                                             DisplayMemberPath="Name" SelectedValuePath="Index"
+                                             SelectedValue="{Binding SelectedSubtitleIndex, Mode=TwoWay}"
+                                             Style="{StaticResource PanelList}" MaxHeight="132"/>
+
+                                    <!-- Playback speed -->
+                                    <TextBlock Text="PLAYBACK SPEED" Style="{StaticResource PanelSectionTitle}"/>
+                                    <ListBox x:Name="SpeedList" ItemsSource="{Binding PlaybackRates}"
+                                             SelectedItem="{Binding SelectedPlaybackRate, Mode=TwoWay}"
+                                             Style="{StaticResource PanelList}" MaxHeight="132"/>
+
+                                    <!-- Timeline Sync -->
+                                    <Border Style="{StaticResource PanelDivider}" Margin="2,12,2,0"/>
+                                    <TextBlock Text="TIMELINE SYNC" Style="{StaticResource PanelSectionTitle}"/>
+                                    <ToggleButton x:Name="TimelineSyncToggle"
+                                                  IsChecked="{Binding IsTimelineSyncEnabled, Mode=TwoWay}"
+                                                  Style="{StaticResource PanelToggle}"
+                                                  ToolTip="{Binding TimelineSyncHelperText}"
+                                                  AutomationProperties.Name="Timeline Sync">
+                                        <TextBlock Text="{Binding TimelineSyncButtonText}" Foreground="#F4FFFFFF"
+                                                   FontSize="12" FontWeight="SemiBold"/>
+                                    </ToggleButton>
+                                    <TextBlock Text="{Binding TimelineSyncHelperText}" Foreground="#A6FFFFFF"
+                                               FontSize="11" TextWrapping="Wrap" Margin="2,7,2,0"/>
+                                    <Border Background="#12FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1"
+                                            CornerRadius="10" Padding="10,7" Margin="0,8,0,0"
+                                            Visibility="{Binding IsTimelineSyncEnabled, Converter={StaticResource BoolToVis}}">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding NextVideoStartText}" Foreground="#FFB9F2B4"
+                                                       FontSize="11" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding PreviousVideoStartText}" Foreground="#C9FFFFFF"
+                                                       FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <TextBlock Text="Switching videos keeps the same playback percentage. Chapter navigation always seeks inside the current video."
+                                               Foreground="#8CFFFFFF" FontSize="10.5" TextWrapping="Wrap"
+                                               Margin="2,7,2,0"/>
+
+                                    <!-- Chapters -->
+                                    <TextBlock Text="CHAPTERS" Style="{StaticResource PanelSectionTitle}"/>
+                                    <TextBlock Text="{Binding CurrentChapterText}" Foreground="#A6FFFFFF"
+                                               FontSize="10.5" Margin="2,0,2,5" TextTrimming="CharacterEllipsis"/>
+                                    <ListBox x:Name="ChaptersBox" ItemsSource="{Binding Chapters}"
+                                             DisplayMemberPath="Display" IsEnabled="{Binding HasChapters}"
+                                             Style="{StaticResource PanelList}" MaxHeight="132"
+                                             SelectionChanged="OnChapterSelectionChanged"/>
+
+                                    <!-- Folder queue filter -->
+                                    <TextBlock Text="FOLDER QUEUE" Style="{StaticResource PanelSectionTitle}"/>
+                                    <ToggleButton x:Name="FilterToggle"
+                                                  IsChecked="{Binding IsFilterPanelOpen, Mode=TwoWay}"
+                                                  Style="{StaticResource PanelToggle}"
+                                                  ToolTip="Show folder video queue filter"
+                                                  AutomationProperties.Name="Folder queue filter">
+                                        <TextBlock Text="{Binding FilterButtonLabel}" Foreground="#F4FFFFFF"
+                                                   FontSize="12" FontWeight="SemiBold"/>
+                                    </ToggleButton>
+                                    <Border x:Name="QueueFilterPanel"
+                                            Visibility="{Binding FilterPanelVisibility}"
+                                            Background="#12FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1"
+                                            CornerRadius="12" Padding="10,8" Margin="0,8,0,0">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding QueueFilterSummary}" Foreground="#A6FFFFFF"
+                                                       FontSize="10.5" TextTrimming="CharacterEllipsis"
+                                                       Margin="1,0,1,6"/>
+                                            <Grid Margin="0,0,0,7">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox x:Name="QueueFilterBox" Grid.Column="0" Height="30"
+                                                         Text="{Binding QueueFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                                         ToolTip="Filter videos in the current folder by title"/>
+                                                <Button Grid.Column="1" Content="Clear"
+                                                        Style="{StaticResource GlassPillButton}"
+                                                        Padding="10,4" Margin="8,0,0,0"
+                                                        Command="{Binding ClearQueueFilterCommand}"/>
+                                            </Grid>
+                                            <ListBox x:Name="FilteredQueueBox" ItemsSource="{Binding FilteredQueue}"
+                                                     MaxHeight="156" Style="{StaticResource PanelList}"
+                                                     MouseDoubleClick="OnFilteredQueueDoubleClick"
+                                                     KeyDown="OnFilteredQueueKeyDown">
+                                                <ListBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <StackPanel Grid.Column="0" Orientation="Horizontal"
+                                                                        VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding Name}" Foreground="#F4FFFFFF"
+                                                                           FontSize="12" TextTrimming="CharacterEllipsis"
+                                                                           MaxWidth="170"/>
+                                                                <TextBlock Text="{Binding Meta}" Foreground="#A8FFFFFF"
+                                                                           FontSize="10.5" Margin="8,0,0,0"
+                                                                           VerticalAlignment="Center"/>
+                                                            </StackPanel>
+                                                            <Button Grid.Column="1" Content="Play"
+                                                                    Style="{StaticResource GlassPillButton}"
+                                                                    Padding="9,3" FontSize="11"
+                                                                    Command="{Binding DataContext.PlayFilteredItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding}"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ListBox.ItemTemplate>
+                                            </ListBox>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Player actions -->
+                                    <Border Style="{StaticResource PanelDivider}" Margin="2,14,2,0"/>
+                                    <TextBlock Text="PLAYER" Style="{StaticResource PanelSectionTitle}"/>
+                                    <Button Style="{StaticResource PanelActionButton}" Command="{Binding StopCommand}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="■" Width="24" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Stop playback" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="PipButton" Style="{StaticResource PanelActionButton}"
+                                            Command="{Binding PictureInPictureCommand}"
+                                            IsEnabled="{Binding IsPictureInPictureAvailable}"
+                                            Visibility="{Binding IsPictureInPictureAvailable, Converter={StaticResource BoolToVis}}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="▣" Width="24" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding PictureInPictureButtonLabel}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Style="{StaticResource PanelActionButton}" Command="{Binding FullscreenCommand}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="⛶" Width="24" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Toggle fullscreen" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock Text="{Binding PlaybackInfo}" Foreground="#8CFFFFFF" FontSize="10.5"
+                                               TextWrapping="Wrap" Margin="2,10,2,0"
+                                               Visibility="{Binding ShowPlayerControlsInfo, Converter={StaticResource BoolToVis}}"/>
+                                    <TextBlock Foreground="#8CFFFFFF" FontSize="10.5" TextWrapping="Wrap"
+                                               LineHeight="16" Margin="2,8,2,0"
+                                               Text="Wheel up/down: previous/next video (configurable in Settings → Playback) · Click video / Space: play-pause · Left/Right: seek 10s · PageUp/PageDown: chapters · Up/Down: volume · [ ]: speed · F: fullscreen · M: mute · Esc: close"/>
+                                </StackPanel>
+                            </ScrollViewer>
                         </Grid>
                     </Border>
 
-                    <TextBlock Foreground="#99FFFFFF" FontSize="10.5" Margin="2,7,0,0"
-                               Text="Space play/pause · Left/Right seek 10s · Up/Down volume · PgUp/PgDn chapters · Ctrl+Left/Right prev/next video · [ ] speed · F fullscreen · M mute · Esc back"/>
-                </StackPanel>
-            </Border>
+                    <!-- Smooth crossfade veil shown while the next/previous video opens. -->
+                    <Border x:Name="TransitionVeil" Background="#FF05070B" Opacity="0"
+                            IsHitTestVisible="False"/>
+                </Grid>
+            </vlc:VideoView>
+
+            <!-- Visually rounds the landscape video surface by masking the corner
+                 regions with the player background colour. -->
+            <Path x:Name="RoundedCornerMask" Fill="#FF05070B" IsHitTestVisible="False" Stretch="None"/>
+            <Border x:Name="VideoFrameBorder" CornerRadius="16" BorderBrush="#24FFFFFF"
+                    BorderThickness="1" IsHitTestVisible="False"/>
         </Grid>
-    </vlc:VideoView>
+    </Grid>
 </UserControl>

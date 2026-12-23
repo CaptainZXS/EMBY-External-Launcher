@@ -397,8 +397,17 @@ public sealed class EmbyRemotePlaybackController : IRemotePlaybackController
         var normalized = level / 100f;
         if (Math.Abs(_main.Settings.Current.Playback.DefaultVolume - normalized) > 0.001f)
         {
+            var previous = _main.Settings.Current.Playback.DefaultVolume;
             _main.Settings.Current.Playback.DefaultVolume = normalized;
-            _main.Settings.Save();
+            var save = _main.Settings.Save();
+            if (!save.Success)
+            {
+                _main.Settings.Current.Playback.DefaultVolume = previous;
+                _main.Logger.Warning("Remote", "Could not save volume preference: " + save.Error);
+                return RemoteCommandResult.Fail("STORAGE_ERROR",
+                    "The volume changed but the preference could not be saved: " + (save.Error ?? "storage error"),
+                    BuildState());
+            }
         }
         return RemoteCommandResult.Success(BuildState());
     }

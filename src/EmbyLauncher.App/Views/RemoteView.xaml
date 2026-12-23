@@ -1,4 +1,4 @@
-<UserControl x:Class="EmbyLauncher.App.Views.RemoteView"
+﻿<UserControl x:Class="EmbyLauncher.App.Views.RemoteView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Background="{StaticResource WindowBrush}">
@@ -11,162 +11,173 @@
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="32,26,32,54" MaxWidth="1120" HorizontalAlignment="Left">
+        <StackPanel Margin="32,24,32,122" MaxWidth="1100" HorizontalAlignment="Left">
+
+            <!-- Header -->
             <TextBlock Text="Emby Remote" Style="{StaticResource Heading}"/>
-            <TextBlock Text="Control media playing in this launcher from the Emby Remote Android app on the same Wi-Fi."
-                       Style="{StaticResource Muted}" Margin="0,4,0,20"/>
+            <TextBlock Text="Turn your Android phone into a remote control for media playing on this PC. Pair once with the QR code, then control playback from the Emby Remote app on the same Wi-Fi."
+                       Style="{StaticResource Muted}" Margin="0,4,0,24" TextWrapping="Wrap"/>
 
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="24"/>
-                    <ColumnDefinition Width="320"/>
-                </Grid.ColumnDefinitions>
-
-                <StackPanel Grid.Column="0">
-                    <Border Style="{StaticResource Card}" Margin="0,0,0,16">
-                        <StackPanel>
-                            <TextBlock Text="REMOTE SERVER" Style="{StaticResource Muted}" FontSize="10"/>
-                            <CheckBox Content="Enable Emby Remote Server (start automatically with the launcher)"
-                                      IsChecked="{Binding IsEnabledSetting, Mode=TwoWay}"
-                                      Margin="0,12,0,10" FontSize="13"/>
-                            <StackPanel Orientation="Horizontal" Margin="0,2,0,6">
-                                <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}"
-                                         VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <TextBlock Text="{Binding StatusText}" FontSize="18" FontWeight="SemiBold"
-                                           Foreground="{Binding StatusBrush}" VerticalAlignment="Center"/>
-                            </StackPanel>
-                            <TextBlock Text="{Binding StatusDetail}" Style="{StaticResource Muted}"/>
-                            <TextBlock Text="{Binding PlaybackText}" Foreground="{StaticResource AccentBrush}"
-                                       FontSize="12" Margin="0,8,0,0"/>
-                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                                <Button Content="Start Remote" Style="{StaticResource PrimaryButton}"
-                                        Command="{Binding StartCommand}"/>
-                                <Button Content="Stop Remote" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
-                                        Command="{Binding StopCommand}"/>
-                                <Button Content="Refresh" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
-                                        Command="{Binding RefreshCommand}"/>
-                            </StackPanel>
-                            <TextBlock Text="{Binding StatusDetail}" Foreground="{StaticResource ErrorBrush}"
-                                       FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"
-                                       Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"/>
-                        </StackPanel>
-                    </Border>
-
-                    <Border Style="{StaticResource Card}" Margin="0,0,0,16">
-                        <StackPanel>
-                            <TextBlock Text="CONNECTION INFORMATION" Style="{StaticResource Muted}" FontSize="10"/>
-                            <Grid Margin="0,12,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="150"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="Bind address" Style="{StaticResource Muted}"/>
-                                <TextBlock Grid.Column="1" Text="{Binding ServerAddress}" FontFamily="Consolas"/>
-                            </Grid>
-                            <Grid Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="150"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="LAN discovery" Style="{StaticResource Muted}"/>
-                                <TextBlock Grid.Column="1" Text="{Binding DiscoveryText}" TextWrapping="Wrap"/>
-                            </Grid>
-                            <Grid Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="150"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="Legacy pairing PIN" Style="{StaticResource Muted}"/>
-                                <TextBlock Grid.Column="1" Text="{Binding PinText}" FontFamily="Consolas"/>
-                            </Grid>
-                            <TextBlock Text="LAN addresses" Style="{StaticResource Muted}" Margin="0,14,0,4"/>
-                            <ItemsControl ItemsSource="{Binding LanUrls}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding}" FontFamily="Consolas" Foreground="{StaticResource AccentBrush}"
-                                                   Margin="0,2,0,0"/>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <Button Content="Copy primary address" Style="{StaticResource GhostButton}"
-                                    HorizontalAlignment="Left" Margin="0,10,0,0"
-                                    Command="{Binding CopyAddressCommand}"/>
-                            <TextBlock Text="{Binding SecurityText}" Style="{StaticResource Muted}"
-                                       TextWrapping="Wrap" Margin="0,12,0,0"/>
-                        </StackPanel>
-                    </Border>
-
-                    <Border Style="{StaticResource Card}" Margin="0,0,0,16">
-                        <StackPanel>
-                            <Grid>
-                                <TextBlock Text="CONNECTED DEVICES" Style="{StaticResource Muted}" FontSize="10"/>
-                                <TextBlock Text="{Binding ConnectedDevicesSummary}" Style="{StaticResource Muted}"
-                                           HorizontalAlignment="Right"/>
-                            </Grid>
-                            <TextBlock Text="No Android devices are connected yet."
-                                       Style="{StaticResource Muted}" Margin="0,10,0,0"
-                                       Visibility="{Binding NoConnectedDevices, Converter={StaticResource BoolToVis}}"/>
-                            <ItemsControl ItemsSource="{Binding ConnectedDevices}" Margin="0,8,0,0">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Background="{StaticResource WindowBrush}" CornerRadius="8"
-                                                Padding="12,9" Margin="0,0,0,8">
-                                            <StackPanel>
-                                                <Grid>
-                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="{Binding AuthText}" Style="{StaticResource Muted}"
-                                                               HorizontalAlignment="Right"/>
-                                                </Grid>
-                                                <TextBlock Text="{Binding UserText}" Style="{StaticResource Muted}" Margin="0,3,0,0"/>
-                                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0">
-                                                    <Run Text="{Binding Address, Mode=OneWay}"/>
-                                                    <Run Text=" · "/>
-                                                    <Run Text="{Binding ConnectedText, Mode=OneWay}"/>
-                                                </TextBlock>
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
-                    </Border>
+            <!-- Receiver control: start/stop and status -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="RECEIVER" Style="{StaticResource Muted}" FontSize="10"/>
+                    <CheckBox Content="Start the remote receiver automatically with the launcher"
+                              IsChecked="{Binding IsEnabledSetting, Mode=TwoWay}"
+                              Margin="0,12,0,6" FontSize="13"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,10">
+                        <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}"
+                                 VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBlock Text="{Binding StatusText}" FontSize="17" FontWeight="SemiBold"
+                                   Foreground="{Binding StatusBrush}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding StatusDetail}" Style="{StaticResource Muted}" Margin="0,2,0,10"/>
+                    <TextBlock Text="{Binding PlaybackText}" Foreground="{StaticResource AccentBrush}"
+                               FontSize="12" Margin="0,0,0,12"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Start Receiver" Style="{StaticResource PrimaryButton}"
+                                Command="{Binding StartCommand}" MinWidth="120"/>
+                        <Button Content="Stop Receiver" Style="{StaticResource DangerButton}" Margin="10,0,0,0"
+                                Command="{Binding StopCommand}" MinWidth="110"/>
+                        <Button Content="Refresh" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                                Command="{Binding RefreshCommand}"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding StatusDetail}" Foreground="{StaticResource ErrorBrush}"
+                               FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"
+                               Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"/>
                 </StackPanel>
+            </Border>
 
-                <StackPanel Grid.Column="2">
-                    <Border Style="{StaticResource Card}" Margin="0,0,0,16">
-                        <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="ANDROID CONNECTION" Style="{StaticResource Muted}" FontSize="10"
-                                       HorizontalAlignment="Left"/>
-                            <Border Background="White" CornerRadius="8" Padding="10" Margin="0,12,0,8">
-                                <Image Source="{Binding QrCodeImage}" Width="220" Height="220"
-                                       RenderOptions.BitmapScalingMode="NearestNeighbor"/>
-                            </Border>
-                            <TextBlock Text="{Binding QrCaption}" Style="{StaticResource Muted}"
-                                       TextWrapping="Wrap" TextAlignment="Center"/>
+            <!-- Pairing: prominent PIN, functional QR, regenerate/copy -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <Grid>
+                        <TextBlock Text="PAIR ANDROID DEVICE" Style="{StaticResource Muted}" FontSize="10"/>
+                        <TextBlock Text="{Binding ConnectedDevicesSummary}" Style="{StaticResource Muted}"
+                                   HorizontalAlignment="Right"/>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Margin="0,14,0,16" HorizontalAlignment="Left">
+                        <Border Background="#14FFFFFF" CornerRadius="10" Padding="14,12" Margin="0,0,16,0">
+                            <StackPanel>
+                                <TextBlock Text="Pairing PIN" Style="{StaticResource Muted}" FontSize="10"/>
+                                <TextBlock Text="{Binding PinText}" FontFamily="Consolas" FontSize="26"
+                                           FontWeight="Bold" Foreground="{StaticResource EmbyGreenBrush}"/>
+                            </StackPanel>
+                        </Border>
+                        <Button Content="Regenerate PIN" Style="{StaticResource GhostButton}"
+                                Command="{Binding RegeneratePinCommand}" MinWidth="110"
+                                Padding="14,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <Border Background="#0C0E12" CornerRadius="10" Padding="14" Margin="0,0,0,12">
+                        <StackPanel Orientation="Horizontal">
+                            <StackPanel>
+                                <TextBlock Text="CONNECTION QR CODE" Style="{StaticResource Muted}" FontSize="10"
+                                           Margin="0,0,0,8"/>
+                                <Border Background="White" CornerRadius="8" Padding="10" HorizontalAlignment="Left">
+                                    <Image Source="{Binding QrCodeImage}" Width="210" Height="210"
+                                           RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+                                </Border>
+                                <TextBlock Text="{Binding QrCaption}" Style="{StaticResource Muted}"
+                                           TextWrapping="Wrap" TextAlignment="Left" Margin="0,8,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="20,0,0,0" VerticalAlignment="Center">
+                                <Button Content="Copy address" Style="{StaticResource GhostButton}"
+                                        Command="{Binding CopyAddressCommand}" MinWidth="110" Margin="0,0,0,10"/>
+                                <TextBlock Text="{Binding PrimaryUrl}" FontFamily="Consolas" FontSize="12"
+                                           Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap"
+                                           MaxWidth="220"/>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
-
-                    <Border Style="{StaticResource Card}">
-                        <StackPanel>
-                            <TextBlock Text="HOW IT WORKS" Style="{StaticResource Muted}" FontSize="10"/>
-                            <TextBlock Text="1. Start the remote server on this page. It starts automatically next time when enabled."
-                                       TextWrapping="Wrap" Margin="0,10,0,0"/>
-                            <TextBlock Text="2. Open the Emby Remote app on your Android phone on the same Wi-Fi/LAN."
-                                       TextWrapping="Wrap" Margin="0,7,0,0"/>
-                            <TextBlock Text="3. The app discovers this PC automatically. Sign in with your Emby username and password."
-                                       TextWrapping="Wrap" Margin="0,7,0,0"/>
-                            <TextBlock Text="4. Control the currently focused application with your configured key bindings, or use the Mouse button for the full-screen touchpad."
-                                       TextWrapping="Wrap" Margin="0,7,0,0"/>
-                            <TextBlock Text="5. Customize every action's keyboard shortcut in Settings → Remote Controls; connected Android clients receive updates automatically."
-                                       TextWrapping="Wrap" Margin="0,7,0,0"/>
-                            <TextBlock Text="{Binding UserNameHint}" Style="{StaticResource Muted}" Margin="0,10,0,0"/>
-                            <TextBlock Text="Legacy clients can still use the address and PIN manually; the normal Android flow uses auto-discovery and Emby account sign-in."
-                                       Style="{StaticResource Muted}" Margin="0,8,0,0"/>
-                        </StackPanel>
-                    </Border>
+                    <TextBlock Text="Scan the QR code with the Emby Remote Android app on the same Wi-Fi, or enter the address and PIN manually. The QR always reflects the active receiver configuration."
+                               Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                 </StackPanel>
-            </Grid>
+            </Border>
+
+            <!-- Connected Android devices -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <Grid>
+                        <TextBlock Text="CONNECTED ANDROID DEVICES" Style="{StaticResource Muted}" FontSize="10"/>
+                        <TextBlock Text="{Binding ConnectedDevicesSummary}" Style="{StaticResource Muted}"
+                                   HorizontalAlignment="Right"/>
+                    </Grid>
+                    <TextBlock Text="No Android devices are connected yet. Pair with the QR code above, then a connected device appears here."
+                               Style="{StaticResource Muted}" Margin="0,10,0,0"
+                               Visibility="{Binding NoConnectedDevices, Converter={StaticResource BoolToVis}}"/>
+                    <ItemsControl ItemsSource="{Binding ConnectedDevices}" Margin="0,8,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#0C0E12" CornerRadius="8" Padding="12,10" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <Grid>
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding AuthText}" Style="{StaticResource Muted}"
+                                                           HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <TextBlock Text="{Binding UserText}" Style="{StaticResource Muted}"
+                                                       Margin="0,3,0,0"/>
+                                            <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0">
+                                                <Run Text="{Binding Address, Mode=OneWay}"/>
+                                                <Run Text=" Â· "/>
+                                                <Run Text="{Binding ConnectedText, Mode=OneWay}"/>
+                                            </TextBlock>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="Disconnect" Style="{StaticResource GhostButton}"
+                                                Command="{Binding DataContext.DisconnectDeviceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                CommandParameter="{Binding Device.ConnectionId}"
+                                                MinWidth="90" Padding="10,0" Margin="12,0,0,0"
+                                                ToolTip="Disconnect this Android device"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="Disconnected devices can pair again at any time with the QR code or a saved session."
+                               Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Connection information (compact; advanced network/TLS options live in Settings) -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="CONNECTION INFORMATION" Style="{StaticResource Muted}" FontSize="10"/>
+                    <Grid Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Receiver address" Style="{StaticResource Muted}"/>
+                        <TextBlock Grid.Column="1" Text="{Binding ServerAddress}" FontFamily="Consolas"/>
+                    </Grid>
+                    <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="LAN discovery" Style="{StaticResource Muted}"/>
+                        <TextBlock Grid.Column="1" Text="{Binding DiscoveryText}" TextWrapping="Wrap"/>
+                    </Grid>
+                    <TextBlock Text="LAN addresses" Style="{StaticResource Muted}" Margin="0,14,0,4"/>
+                    <ItemsControl ItemsSource="{Binding LanUrls}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" FontFamily="Consolas" Foreground="{StaticResource AccentBrush}"
+                                           Margin="0,2,0,0"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding SecurityText}" Style="{StaticResource Muted}"
+                               TextWrapping="Wrap" Margin="0,12,0,0"/>
+                </StackPanel>
+            </Border>
+
         </StackPanel>
     </ScrollViewer>
 </UserControl>

@@ -63,8 +63,9 @@ public static class RemoteNetwork
                host == "127.0.0.1" || host == "::1";
     }
 
-    public static IReadOnlyList<RemoteLanEndpoint> GetLanEndpoints(int port)
+    public static IReadOnlyList<RemoteLanEndpoint> GetLanEndpoints(int port, bool useTls = false)
     {
+        var scheme = useTls ? "https" : "http";
         var results = new List<RemoteLanEndpoint>();
         try
         {
@@ -84,7 +85,7 @@ public static class RemoteNetwork
                     results.Add(new RemoteLanEndpoint(
                         nic.Name,
                         address,
-                        $"http://{address}:{port}"));
+                        $"{scheme}://{address}:{port}"));
                 }
             }
         }

@@ -17,20 +17,84 @@
                 <GradientStop Color="#E6000000" Offset="1"/>
             </LinearGradientBrush>
 
-            <LinearGradientBrush x:Key="HeroOverlayGradient" StartPoint="0,0.2" EndPoint="0,1">
-                <GradientStop Color="#00000000" Offset="0"/>
-                <GradientStop Color="#4D000000" Offset="0.45"/>
-                <GradientStop Color="#D9000000" Offset="1"/>
+            <LinearGradientBrush x:Key="HeroOverlayGradient" StartPoint="0,0.15" EndPoint="0,1">
+                <GradientStop Color="#1A000000" Offset="0"/>
+                <GradientStop Color="#59000000" Offset="0.42"/>
+                <GradientStop Color="#E6000000" Offset="1"/>
             </LinearGradientBrush>
+
+            <LinearGradientBrush x:Key="HeroTopFadeBrush" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#CC000000" Offset="0"/>
+                <GradientStop Color="#00000000" Offset="1"/>
+            </LinearGradientBrush>
+
+            <!-- Hero call-to-action: large Emby-green glass pill. -->
+            <Style x:Key="HeroPrimaryButton" TargetType="Button">
+                <Setter Property="Foreground" Value="#FF06120A"/>
+                <Setter Property="FontSize" Value="13.5"/>
+                <Setter Property="FontWeight" Value="Bold"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" CornerRadius="22" Padding="26,11"
+                                    Background="{StaticResource EmbyGreenBrush}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#FF86DD7D"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#FF55B34F"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Section heading is a real navigation target (opens the library). -->
+            <Style x:Key="SectionHeadingButton" TargetType="Button">
+                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="Transparent" Padding="0,3">
+                                <ContentPresenter/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource EmbyGreenBrush}"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource EmbyGreenBrush}"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Cursor" Value="Arrow"/>
+                                    <Setter Property="Opacity" Value="0.8"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
             <!-- Artwork is the visual card itself: no background, border, frame or shadow. -->
             <DataTemplate x:Key="HomeMediaTileTemplate" DataType="{x:Type vm:ItemTile}">
                 <Grid Width="{Binding ArtworkWidth}" Height="{Binding ArtworkHeight}"
-                      Margin="0,0,18,4" Background="Transparent" ClipToBounds="True"
+                      Margin="0,0,20,4" Background="Transparent" ClipToBounds="True"
                       Cursor="Hand" ToolTip="{Binding Name}"
+                      AutomationProperties.Name="{Binding Name}"
                       ctx:ContextMenuBehavior.Kind="MediaItem">
                     <Grid.InputBindings>
-                        <MouseBinding MouseAction="LeftDoubleClick"
+                        <MouseBinding MouseAction="LeftClick"
                                       Command="{Binding DataContext.OpenItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                       CommandParameter="{Binding}"/>
                     </Grid.InputBindings>
@@ -40,17 +104,20 @@
                             IsHitTestVisible="False"/>
                     <TextBlock Text="⋯" Style="{StaticResource PosterPlaceholder}"
                                Visibility="{Binding IsImageLoading, Converter={StaticResource BoolToVis}}"/>
-                    <StackPanel VerticalAlignment="Bottom" Margin="12,0,12,10" IsHitTestVisible="False">
+                    <TextBlock Text="{Binding Name}" Visibility="{Binding NoImage, Converter={StaticResource BoolToVis}}"
+                               Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" Margin="14"/>
+                    <StackPanel VerticalAlignment="Bottom" Margin="13,0,13,11" IsHitTestVisible="False">
                         <Grid ClipToBounds="True">
                             <controls:MarqueeTextBlock Text="{Binding Name}" Foreground="White"
-                                                       FontWeight="SemiBold" FontSize="14"
+                                                       FontWeight="SemiBold" FontSize="14.5"
                                                        IsMarqueeEnabled="{Binding DataContext.AnimationsEnabled, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
                         </Grid>
                         <TextBlock Text="{Binding OverlayMeta}" Foreground="#D9FFFFFF" FontSize="11.5"
                                    TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
                         <ProgressBar Value="{Binding ProgressPercent, Mode=OneWay}" Maximum="100"
-                                     Height="3" Margin="0,6,0,0" Background="#66FFFFFF"
-                                     Foreground="{StaticResource AccentBrush}" BorderThickness="0"
+                                     Height="3" Margin="0,7,0,0" Background="#66FFFFFF"
+                                     Foreground="{StaticResource EmbyGreenBrush}" BorderThickness="0"
                                      Visibility="{Binding HasProgress, Converter={StaticResource BoolToVis}}"/>
                     </StackPanel>
                 </Grid>
@@ -58,11 +125,12 @@
 
             <DataTemplate x:Key="HomeLibraryTileTemplate" DataType="{x:Type vm:ItemTile}">
                 <Grid Width="{Binding ArtworkWidth}" Height="{Binding ArtworkHeight}"
-                      Margin="0,0,18,4" Background="Transparent" ClipToBounds="True"
+                      Margin="0,0,20,4" Background="Transparent" ClipToBounds="True"
                       Cursor="Hand" ToolTip="{Binding Name}"
+                      AutomationProperties.Name="{Binding Name}"
                       ctx:ContextMenuBehavior.Kind="MediaItem">
                     <Grid.InputBindings>
-                        <MouseBinding MouseAction="LeftDoubleClick"
+                        <MouseBinding MouseAction="LeftClick"
                                       Command="{Binding DataContext.OpenLibraryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                       CommandParameter="{Binding}"/>
                     </Grid.InputBindings>
@@ -72,10 +140,13 @@
                             IsHitTestVisible="False"/>
                     <TextBlock Text="⋯" Style="{StaticResource PosterPlaceholder}"
                                Visibility="{Binding IsImageLoading, Converter={StaticResource BoolToVis}}"/>
-                    <StackPanel VerticalAlignment="Bottom" Margin="12,0,12,10" IsHitTestVisible="False">
+                    <TextBlock Text="{Binding Name}" Visibility="{Binding NoImage, Converter={StaticResource BoolToVis}}"
+                               Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" Margin="14"/>
+                    <StackPanel VerticalAlignment="Bottom" Margin="13,0,13,11" IsHitTestVisible="False">
                         <Grid ClipToBounds="True">
                             <controls:MarqueeTextBlock Text="{Binding Name}" Foreground="White"
-                                                       FontWeight="SemiBold" FontSize="14"
+                                                       FontWeight="SemiBold" FontSize="14.5"
                                                        IsMarqueeEnabled="{Binding DataContext.AnimationsEnabled, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
                         </Grid>
                         <TextBlock Text="{Binding Subtitle}" Foreground="#D9FFFFFF" FontSize="11.5"
@@ -124,9 +195,22 @@
             </Style>
 
             <DataTemplate x:Key="HomeSectionTemplate">
-                <StackPanel Margin="0,0,0,18">
-                    <TextBlock Text="{Binding Title}" Style="{StaticResource Subheading}" FontSize="16"
-                               Margin="0,0,0,8"/>
+                <StackPanel Margin="0,0,0,28">
+                    <Button Style="{StaticResource SectionHeadingButton}"
+                            Command="{Binding DataContext.OpenSectionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding}"
+                            IsEnabled="{Binding CanNavigate}"
+                            ToolTip="{Binding NavigationToolTip}"
+                            HorizontalAlignment="Left" Margin="0,0,0,10">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding Title}" Style="{StaticResource Subheading}" FontSize="20"
+                                       FontWeight="SemiBold"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                            <TextBlock Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                       Margin="10,0,0,0" VerticalAlignment="Center"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                        </StackPanel>
+                    </Button>
                     <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Muted}"
                                Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVis}}" Margin="2,0,0,8"/>
                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
@@ -144,20 +228,101 @@
         </ResourceDictionary>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="36,24,26,54">
+    <ScrollViewer x:Name="HomeScrollViewer" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled" CanContentScroll="False"
+                  Focusable="False" PreviewMouseWheel="OnHomePreviewMouseWheel">
+        <StackPanel>
 
-            <!-- Welcome header -->
-            <Grid Margin="0,0,0,18">
+            <!-- Cinematic featured backdrop (real server media), full-bleed. -->
+            <Grid Height="460" ClipToBounds="True"
+                  Visibility="{Binding HasFeatured, Converter={StaticResource BoolToVis}}">
+                <Image Source="{Binding FeaturedBackdropPath}" Stretch="UniformToFill"
+                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                <Border Background="{StaticResource HeroOverlayGradient}"/>
+                <Border VerticalAlignment="Top" Height="140" Background="{StaticResource HeroTopFadeBrush}"
+                        IsHitTestVisible="False"/>
+
+                <!-- Welcome identity floats inside the hero, never in a header bar. -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Margin="36,24,0,0">
+                    <Button x:Name="HeroBackButton" Content="← Back" Style="{StaticResource GhostButton}" Margin="0,0,10,0"
+                            VerticalAlignment="Center"
+                            Command="{Binding BackCommand}"
+                            Visibility="{Binding CanNavigateBack, Converter={StaticResource BoolToVis}}"
+                            ToolTip="{Binding BackTargetTitle, StringFormat=Back to {0}}"
+                            AutomationProperties.Name="Back"/>
+                    <Border Background="#66000000" BorderBrush="#26FFFFFF" BorderThickness="1"
+                            CornerRadius="20" Padding="8,5">
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="28" Height="28" CornerRadius="14" Background="{StaticResource EmbyGreenBrush}">
+                                <TextBlock Text="{Binding UserInitial}" Foreground="#FF06120A" FontSize="13"
+                                           FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Margin="10,0,4,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding UserName, StringFormat='Welcome back, {0}'}"
+                                           Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding ServerName}" Foreground="#B8FFFFFF" FontSize="10"/>
+                            </StackPanel>
+                            <Border Background="{StaticResource EmbyGreenSoftBrush}"
+                                    BorderBrush="{StaticResource EmbyGreenBrush}" BorderThickness="1"
+                                    CornerRadius="9" Padding="6,2" Margin="6,0,2,0" VerticalAlignment="Center"
+                                    Visibility="{Binding IsDemoMode, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="DEMO" Foreground="{StaticResource EmbyGreenBrush}"
+                                           FontSize="9.5" FontWeight="Bold"/>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <Button Content="Refresh" Style="{StaticResource GhostButton}"
+                        HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,68,36,0"
+                        Command="{Binding RefreshCommand}"/>
+
+                <StackPanel VerticalAlignment="Bottom" Margin="40,0,40,50" MaxWidth="800"
+                            HorizontalAlignment="Left">
+                    <TextBlock Text="FEATURED" Style="{StaticResource Muted}" FontWeight="SemiBold"
+                               Foreground="{StaticResource EmbyGreenBrush}" Margin="0,0,0,7"/>
+                    <TextBlock Text="{Binding FeaturedTitle}" Foreground="White"
+                               FontSize="42" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding FeaturedMeta}" Foreground="{StaticResource EmbyGreenBrush}"
+                               Margin="0,7,0,0" FontSize="13.5"/>
+                    <TextBlock Text="{Binding FeaturedOverview}" Foreground="#E6FFFFFF"
+                               TextWrapping="Wrap" MaxHeight="96" Margin="0,12,0,0" FontSize="13.5"
+                               LineHeight="19"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,20,0,0">
+                        <Button Content="▶  Play" Style="{StaticResource HeroPrimaryButton}"
+                                Command="{Binding FeaturedPlayCommand}"/>
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+
+            <!-- When no hero item exists, show the compact welcome identity inline. -->
+            <Grid Margin="36,24,36,18"
+                  Visibility="{Binding HasFeatured, Converter={StaticResource InverseBool}}">
                 <StackPanel Orientation="Horizontal">
-                    <Border Width="48" Height="48" CornerRadius="24" Background="{StaticResource AccentBrush}">
-                        <TextBlock Text="{Binding UserInitial}" Foreground="White" FontSize="20" FontWeight="Bold"
+                    <Button Content="← Back" Style="{StaticResource GhostButton}" Margin="0,0,12,0"
+                            VerticalAlignment="Center"
+                            Command="{Binding BackCommand}"
+                            Visibility="{Binding CanNavigateBack, Converter={StaticResource BoolToVis}}"
+                            AutomationProperties.Name="Back"/>
+                    <Border Width="44" Height="44" CornerRadius="22" Background="{StaticResource EmbyGreenBrush}">
+                        <TextBlock Text="{Binding UserInitial}" Foreground="#FF06120A" FontSize="18" FontWeight="Bold"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <StackPanel Margin="14,1,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding UserName, StringFormat='Welcome back, {0}'}" Style="{StaticResource Heading}" FontSize="23"/>
-                        <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-                            <Ellipse Width="8" Height="8" Fill="{StaticResource SuccessBrush}" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding UserName, StringFormat='Welcome back, {0}'}"
+                                       Style="{StaticResource Heading}" FontSize="22"/>
+                            <Border Background="{StaticResource EmbyGreenSoftBrush}"
+                                    BorderBrush="{StaticResource EmbyGreenBrush}" BorderThickness="1"
+                                    CornerRadius="9" Padding="6,2" Margin="10,0,0,0" VerticalAlignment="Center"
+                                    Visibility="{Binding IsDemoMode, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="DEMO" Foreground="{StaticResource EmbyGreenBrush}"
+                                           FontSize="9.5" FontWeight="Bold"/>
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                            <Ellipse Width="7" Height="7" Fill="{StaticResource SuccessBrush}" VerticalAlignment="Center"/>
                             <TextBlock Text="{Binding ServerName}" Style="{StaticResource Muted}" Margin="7,0,0,0"/>
                             <TextBlock Text="{Binding Version, StringFormat=· Emby {0}}" Style="{StaticResource Muted}" Margin="6,0,0,0"/>
                             <TextBlock Text="{Binding Summary, StringFormat=· {0}}" Style="{StaticResource Muted}" Margin="6,0,0,0"/>
@@ -165,104 +330,84 @@
                     </StackPanel>
                 </StackPanel>
                 <Button Content="Refresh" Style="{StaticResource GhostButton}" HorizontalAlignment="Right"
-                        VerticalAlignment="Center" Command="{Binding RefreshCommand}"/>
+                        VerticalAlignment="Center" Command="{Binding RefreshCommand}" Margin="0,0,110,0"/>
             </Grid>
 
-            <!-- Borderless cinematic featured backdrop (real server media) -->
-            <Grid Height="320" Margin="0,0,0,24" ClipToBounds="True"
-                  Visibility="{Binding HasFeatured, Converter={StaticResource BoolToVis}}">
-                <Image Source="{Binding FeaturedBackdropPath}" Stretch="UniformToFill"
-                       RenderOptions.BitmapScalingMode="HighQuality"/>
-                <Border Background="{StaticResource HeroOverlayGradient}"/>
-                <StackPanel VerticalAlignment="Bottom" Margin="30,0,30,24" MaxWidth="700" HorizontalAlignment="Left">
-                    <TextBlock Text="FEATURED" Style="{StaticResource Muted}" FontWeight="SemiBold"
-                               Foreground="{StaticResource AccentBrush}" Margin="0,0,0,6"/>
-                    <TextBlock Text="{Binding FeaturedTitle}" Foreground="White"
-                               FontSize="30" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock Text="{Binding FeaturedMeta}" Foreground="{StaticResource AccentBrush}"
-                               Margin="0,5,0,0" FontSize="13"/>
-                    <TextBlock Text="{Binding FeaturedOverview}" Foreground="#E6FFFFFF"
-                               TextWrapping="Wrap" MaxHeight="78" Margin="0,10,0,0" FontSize="13"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
-                        <Button Content="Play" Command="{Binding FeaturedPlayCommand}"
-                                Background="{StaticResource AccentBrush}" Foreground="White"
-                                BorderThickness="0" Padding="22,9" FontWeight="SemiBold" Cursor="Hand"/>
-                        <Button Content="Details" Style="{StaticResource GhostButton}"
-                                Command="{Binding FeaturedDetailsCommand}" Margin="12,0,0,0"/>
+            <StackPanel Margin="36,0,36,0">
+                <!-- Error state: never silently show an empty library -->
+                <Border Background="#33F85149" BorderBrush="{StaticResource ErrorBrush}" BorderThickness="1"
+                        CornerRadius="10" Padding="14" Margin="0,0,0,16"
+                        Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="Some home data could not be loaded" FontWeight="SemiBold"
+                                   Foreground="{StaticResource ErrorBrush}"/>
+                        <TextBlock Text="{Binding ErrorText}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="12"/>
+                        <Button Content="Retry" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
+                                Margin="0,8,0,0" Command="{Binding RefreshCommand}"/>
                     </StackPanel>
-                </StackPanel>
-            </Grid>
+                </Border>
 
-            <!-- Error state: never silently show an empty library -->
-            <Border Background="#33F85149" BorderBrush="{StaticResource ErrorBrush}" BorderThickness="1"
-                    CornerRadius="8" Padding="14" Margin="0,0,0,16"
-                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
-                <StackPanel>
-                    <TextBlock Text="Some home data could not be loaded" FontWeight="SemiBold"
-                               Foreground="{StaticResource ErrorBrush}"/>
-                    <TextBlock Text="{Binding ErrorText}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="12"/>
-                    <Button Content="Retry" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
-                            Margin="0,8,0,0" Command="{Binding RefreshCommand}"/>
-                </StackPanel>
-            </Border>
+                <!-- Explicit user selection for server-level credentials (API key) -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,16"
+                        Visibility="{Binding NeedsUserSelection, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="Choose an Emby user" Style="{StaticResource Subheading}"/>
+                        <TextBlock Text="The API key is valid, but it is a server-level credential and does not identify a user. Pick the account whose libraries and watch state you want to browse."
+                                   Style="{StaticResource Muted}" Margin="0,4,0,10" MaxWidth="720" HorizontalAlignment="Left"/>
+                        <ItemsControl ItemsSource="{Binding AvailableUsers}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                            Command="{Binding DataContext.SelectUserCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="24" Height="24" CornerRadius="12" Background="{StaticResource EmbyGreenBrush}">
+                                                <TextBlock Text="{Binding Initial}" Foreground="#FF06120A" FontWeight="Bold"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <TextBlock Text="{Binding Name}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
 
-            <!-- Explicit user selection for server-level credentials (API key) -->
-            <Border Style="{StaticResource Card}" Margin="0,0,0,16"
-                    Visibility="{Binding NeedsUserSelection, Converter={StaticResource BoolToVis}}">
-                <StackPanel>
-                    <TextBlock Text="Choose an Emby user" Style="{StaticResource Subheading}"/>
-                    <TextBlock Text="The API key is valid, but it is a server-level credential and does not identify a user. Pick the account whose libraries and watch state you want to browse."
-                               Style="{StaticResource Muted}" Margin="0,4,0,10" MaxWidth="720" HorizontalAlignment="Left"/>
-                    <ItemsControl ItemsSource="{Binding AvailableUsers}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Button Style="{StaticResource GhostButton}" Margin="0,0,8,8"
-                                        Command="{Binding DataContext.SelectUserCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                        CommandParameter="{Binding}">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Border Width="24" Height="24" CornerRadius="12" Background="{StaticResource AccentBrush}">
-                                            <TextBlock Text="{Binding Initial}" Foreground="White" FontWeight="Bold"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        </Border>
-                                        <TextBlock Text="{Binding Name}" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                    </StackPanel>
-                                </Button>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                <StackPanel Orientation="Horizontal" Margin="2,0,0,14"
+                            Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}">
+                    <ProgressBar Width="120" Height="3" IsIndeterminate="True" Margin="0,0,10,0"
+                                 Foreground="{StaticResource EmbyGreenBrush}" Background="Transparent"
+                                 BorderThickness="0"/>
+                    <TextBlock Text="Loading your media…" Style="{StaticResource Muted}"/>
                 </StackPanel>
-            </Border>
 
-            <StackPanel Orientation="Horizontal" Margin="2,0,0,12"
-                        Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}">
-                <ProgressBar Width="110" Height="3" IsIndeterminate="True" Margin="0,0,8,0"
-                             Foreground="{StaticResource AccentBrush}" Background="Transparent"
-                             BorderThickness="0"/>
-                <TextBlock Text="Loading your media…" Style="{StaticResource Muted}"/>
+                <ItemsControl ItemsSource="{Binding Sections}" ItemTemplate="{StaticResource HomeSectionTemplate}"/>
+
+                <TextBlock Text="No sections are available. Turn sections on in Settings → Home Screen, or refresh from the server." Margin="2,8,0,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding HasSections}" Value="False"/>
+                                        <Condition Binding="{Binding IsLoading}" Value="False"/>
+                                        <Condition Binding="{Binding NeedsUserSelection}" Value="False"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </MultiDataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+
+                <!-- Extra scroll space so the final artwork row clears the floating nav pill. -->
+                <Border Height="118"/>
             </StackPanel>
-
-            <ItemsControl ItemsSource="{Binding Sections}" ItemTemplate="{StaticResource HomeSectionTemplate}"/>
-
-            <TextBlock Text="No sections are available. Turn sections on in Settings → Home Screen, or refresh from the server." Margin="2,8,0,0">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
-                        <Setter Property="Visibility" Value="Collapsed"/>
-                        <Style.Triggers>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding HasSections}" Value="False"/>
-                                    <Condition Binding="{Binding IsLoading}" Value="False"/>
-                                    <Condition Binding="{Binding NeedsUserSelection}" Value="False"/>
-                                </MultiDataTrigger.Conditions>
-                                <Setter Property="Visibility" Value="Visible"/>
-                            </MultiDataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </TextBlock.Style>
-            </TextBlock>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

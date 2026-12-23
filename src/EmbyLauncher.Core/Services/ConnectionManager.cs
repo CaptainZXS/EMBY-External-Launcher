@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using EmbyLauncher.Core.Models;
 
 namespace EmbyLauncher.Core.Services;
@@ -17,8 +20,10 @@ public sealed class ConnectionManager : IDisposable
     private readonly EmbyConnectService _connectService;
     private readonly ServerDiscoveryService _discovery;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _restoreGate = new(1, 1);
 
     private bool _sessionRejected;
+    private string? _activeAccountKey;
 
     public EmbyApiClient? Api { get; private set; }
     public WebSocketManager? WebSocket { get; private set; }
@@ -42,6 +47,12 @@ public sealed class ConnectionManager : IDisposable
 
     public bool IsConnected =>
         !_sessionRejected && State == ConnectionStatus.Connected && Api?.IsAuthenticated == true;
+
+    /// <summary>
+    /// True only for the development Demo Mode session (local loopback demo
+    /// server). Never saved to settings or credentials.
+    /// </summary>
+    public bool IsDemoMode { get; private set; }
 
     /// <summary>Raised when the server rejects a stored token/key (remote logout).</summary>
     public event EventHandler<string>? SessionExpired;
@@ -127,7 +138,16 @@ public sealed class ConnectionManager : IDisposable
         if (!signIn.Success || signIn.Session is null) return signIn;
 
         if (remember && _settings.Current.RememberCredentials)
-            _settings.SaveConnectSession(signIn.Session);
+        {
+            var saved = _settings.SaveConnectSession(signIn.Session);
+            if (!saved.Success) _logger.Warning("EmbyConnect", "Connect session could not be saved: " + saved.Error);
+        }
+        else
+        {
+            // Explicitly unchecking "remember" must remove any older saved
+            // Connect session instead of leaving it on disk.
+            _settings.ClearConnectSession();
+        }
 
         try
         {
@@ -308,7 +328,7 @@ public sealed class ConnectionManager : IDisposable
             var existing = FindProfileForConnectServer(server);
             var deviceId = existing?.DeviceId is { Length: > 0 } existingDevice
                 ? existingDevice
-                : "E2EL-" + Environment.MachineName;
+                : "E2EL-" + Guid.NewGuid().ToString("N");
 
             var candidates = server.CandidateAddresses()
                 .Where(a => !string.IsNullOrWhiteSpace(a))
@@ -398,7 +418,9 @@ public sealed class ConnectionManager : IDisposable
                     if (string.IsNullOrWhiteSpace(profile.Username))
                         profile.Username = auth.User?.Name ?? session.UserName;
 
-                    if (_settings.Current.RememberCredentials && remember)
+                    var shouldRemember = _settings.Current.RememberCredentials && remember;
+                    profile.RememberCredentials = remember;
+                    if (shouldRemember)
                     {
                         var bundle = _settings.LoadCredentials(profile.Id);
                         bundle.ProfileId = profile.Id;
@@ -408,8 +430,15 @@ public sealed class ConnectionManager : IDisposable
                         bundle.ConnectExchangeToken = server.ExchangeToken;
                         bundle.ConnectServerId = server.ConnectServerId;
                         bundle.ConnectUserName = session.UserName;
-                        _settings.SaveCredentials(bundle);
-                        _settings.SaveConnectSession(session);
+                        var saved = _settings.SaveCredentials(bundle);
+                        if (!saved.Success) _logger.Warning("EmbyConnect", "Credentials could not be saved: " + saved.Error);
+                        var connectSaved = _settings.SaveConnectSession(session);
+                        if (!connectSaved.Success) _logger.Warning("EmbyConnect", "Connect session could not be saved: " + connectSaved.Error);
+                    }
+                    else
+                    {
+                        _settings.ClearCredentials(profile.Id);
+                        _settings.ClearConnectSession();
                     }
 
                     _logger.Info("EmbyConnect", $"Emby Connect authentication succeeded for server '{profile.Name}'.");
@@ -547,13 +576,14 @@ public sealed class ConnectionManager : IDisposable
             User = null;
             AvailableUsers = Array.Empty<UserDto>();
 
-            profile.Url = normalized;
             _sessionRejected = false;
             var api = new EmbyApiClient(normalized, profile.DeviceId, _logger, _settings.Current.HttpTimeoutSeconds);
             Api = api;
             api.Unauthorized += OnApiUnauthorized;
 
             SetState(ConnectionStatus.Connecting, $"Connecting to {normalized}...");
+            _logger.Info("Connection",
+                $"Connect: starting profile='{profile.Name}' method={method} endpoint={SanitizeEndpoint(normalized)} expectedServerId='{profile.ServerId ?? "(none)"}'");
 
             // Preflight: identify the Emby server before any credential is
             // sent. This request is anonymous.
@@ -570,10 +600,33 @@ public sealed class ConnectionManager : IDisposable
                 profile.LastStatusMessage = message;
                 _settings.UpdateProfile(profile);
                 SetState(profile.LastStatus, message);
-                _logger.Warning("Connection", $"Connect failed before authentication: {message}");
+                _logger.Warning("Connection",
+                    $"Connect failed before authentication: issue={issue} endpoint={SanitizeEndpoint(normalized)} error={message}");
                 return new AuthResult { Success = false, Issue = issue, Error = message };
             }
 
+            // A saved connection is bound to its stable Emby server id. Never
+            // send its credentials to an endpoint that identifies as a
+            // different Emby server.
+            if (!ServerIdentityMatches(profile.ServerId, probe.Info?.Id))
+            {
+                const string mismatch = "The server at this address identifies as a different Emby server than the saved connection. The saved connection was not changed.";
+                api.Unauthorized -= OnApiUnauthorized;
+                api.Dispose();
+                Api = null;
+                profile.LastAttempt = DateTime.Now;
+                profile.LastStatus = ConnectionStatus.ServerIdentityMismatch;
+                profile.LastStatusMessage = mismatch;
+                _settings.UpdateProfile(profile);
+                SetState(ConnectionStatus.ServerIdentityMismatch, mismatch);
+                _logger.Warning("Connection",
+                    $"Connect rejected: server identity mismatch profile='{profile.Name}' expectedServerId='{profile.ServerId ?? "(none)"}' receivedServerId='{probe.Info?.Id ?? "(none)"}' endpoint={SanitizeEndpoint(normalized)}");
+                return new AuthResult { Success = false, Issue = AuthIssue.ServerIdentityMismatch, Error = mismatch };
+            }
+
+            // Only update the saved URL after the endpoint has been verified
+            // as an Emby server (and, when known, the expected server identity).
+            profile.Url = normalized;
             SetState(ConnectionStatus.Connecting,
                 $"Server identified: {probe.Info?.ServerName} {probe.Info?.Version}. Authenticating...");
 
@@ -591,13 +644,18 @@ public sealed class ConnectionManager : IDisposable
             {
                 profile.LastStatus = MapStatus(result.Issue);
                 profile.LastStatusMessage = result.Error;
-                _settings.UpdateProfile(profile);
+                // Never persist a wizard edit or new profile merely because its
+                // authentication failed; existing saved profiles may record
+                // their last attempt status.
+                if (!profile.IsPending && _settings.FindProfile(profile.Id) is not null)
+                    _settings.UpdateProfile(profile);
 
                 Api.Unauthorized -= OnApiUnauthorized;
                 Api.Dispose();
                 Api = null;
                 SetState(profile.LastStatus, result.Error ?? "Authentication failed.");
-                _logger.Warning("Connection", $"Connect failed: {result.Error}");
+                _logger.Warning("Connection",
+                    $"Connect failed: issue={result.Issue} endpoint={SanitizeEndpoint(normalized)} error={result.Error}");
                 return result;
             }
 
@@ -620,7 +678,16 @@ public sealed class ConnectionManager : IDisposable
                         bundle.AccessToken = secret;
                         break;
                 }
-                _settings.SaveCredentials(bundle);
+                var saved = _settings.SaveCredentials(bundle);
+                if (!saved.Success) _logger.Warning("Connection", "Credentials could not be saved: " + saved.Error);
+            }
+            else
+            {
+                // The user opted out of remembering credentials (or the global
+                // policy is off). Remove any older stored credential for this
+                // profile instead of leaving it silently on disk.
+                var cleared = _settings.ClearCredentials(profile.Id);
+                if (!cleared.Success) _logger.Warning("Connection", "Stored credentials could not be cleared: " + cleared.Error);
             }
 
             return await FinishConnectAsync(profile, result, ct).ConfigureAwait(false);
@@ -667,8 +734,29 @@ public sealed class ConnectionManager : IDisposable
         profile.LastAttempt = profile.LastConnected;
         profile.LastStatus = ConnectionStatus.Connected;
         profile.LastStatusMessage = "Connected";
+        profile.IsPending = false;
 
-        _settings.AddOrUpdateProfile(profile);
+        var save = _settings.AddOrUpdateProfile(profile);
+        if (!save.Success)
+            _logger.Error("Connection", "Authenticated but could not persist the saved profile: " + save.Error);
+        if (!(_settings.Current.RememberCredentials && profile.RememberCredentials))
+        {
+            var cleared = _settings.ClearCredentials(profile.Id);
+            if (!cleared.Success) _logger.Warning("Connection", "Credentials could not be cleared for remember-off profile: " + cleared.Error);
+        }
+
+        var accountKey = (ServerId ?? profile.ServerId ?? profile.Url) + "|" + (profile.UserId ?? profile.Username ?? string.Empty);
+        if (!string.IsNullOrWhiteSpace(_activeAccountKey) &&
+            !string.Equals(_activeAccountKey, accountKey, StringComparison.OrdinalIgnoreCase))
+        {
+            // Prevent artwork from the previous account/server remaining in the
+            // active view after switching accounts.
+            ImageCacheMaintenance.Clear(_settings.CacheDirectory, _logger);
+        }
+        _activeAccountKey = accountKey;
+        _settings.ActivatePreferenceScope(profile, ServerId, profile.UserId);
+        _settings.RecordEmbySync();
+
         _logger.Info("Connection", "Connect: authentication succeeded; initializing services.");
 
         InitializeServices(profile);
@@ -724,13 +812,154 @@ public sealed class ConnectionManager : IDisposable
     /// credential marks the profile as needing re-authentication; it is never
     /// deleted. An offline server keeps the profile and its secrets untouched.
     /// </summary>
+    /// <summary>
+    /// Development-only Demo Mode: connects to an in-process loopback demo
+    /// server that serves generated sample content. It never requests user
+    /// credentials, never contacts a remote server and never writes to the
+    /// user's saved profiles, credentials or library data.
+    /// </summary>
+    public async Task<AuthResult> ConnectDemoAsync(string baseUrl, CancellationToken ct = default)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || !uri.IsLoopback)
+            return new AuthResult { Success = false, Error = "Demo Mode only allows a loopback demo server." };
+        if (!ServerAddress.TryValidate(baseUrl, out var normalized, out var error))
+            return new AuthResult { Success = false, Error = error, Issue = AuthIssue.WrongAddress };
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await TearDownAsync(revokeToken: false).ConfigureAwait(false);
+            IsDemoMode = false;
+            Profile = null;
+            ServerId = null;
+            ServerInfo = null;
+            User = null;
+            AvailableUsers = Array.Empty<UserDto>();
+            _sessionRejected = false;
+
+            var deviceId = "EMBY-DEMO-" + Guid.NewGuid().ToString("N")[..8];
+            var profile = new ServerProfile
+            {
+                Id = "demo-local",
+                Name = "Aurora Cinema (Demo)",
+                Url = normalized,
+                DeviceId = deviceId,
+                RememberCredentials = false,
+                IsPending = true
+            };
+            var api = new EmbyApiClient(normalized, deviceId, _logger, _settings.Current.HttpTimeoutSeconds);
+            Api = api;
+            api.Unauthorized += OnApiUnauthorized;
+            api.AttachDemoSession("demo-local-token", "demo-user");
+
+            var info = await api.GetSystemInfoAsync(ct).ConfigureAwait(false);
+            var user = await api.GetUserAsync("demo-user", ct).ConfigureAwait(false);
+            if (info is null || user is null)
+            {
+                api.Unauthorized -= OnApiUnauthorized;
+                api.Dispose();
+                Api = null;
+                SetState(ConnectionStatus.ConnectionError, "Demo server did not return system information.");
+                return new AuthResult { Success = false, Issue = AuthIssue.InvalidResponse, Error = "Demo server unavailable." };
+            }
+
+            profile.Username = user.Name;
+            profile.UserDisplayName = user.Name;
+            profile.UserId = user.Id;
+            profile.ServerId = info.Id;
+            profile.ServerName = info.ServerName;
+            profile.ServerVersion = info.Version;
+            profile.LastConnected = DateTime.Now;
+            profile.LastAttempt = DateTime.Now;
+            profile.LastStatus = ConnectionStatus.Connected;
+            profile.LastStatusMessage = "Demo Mode";
+            profile.IsPending = false;
+
+            Profile = profile;
+            ServerId = info.Id;
+            ServerInfo = info;
+            User = user;
+            AvailableUsers = new[] { user };
+            IsDemoMode = true;
+
+            // Playback manager requires the WebSocket dependency but the demo
+            // server is HTTP-only; the socket is intentionally not started.
+            WebSocket = new WebSocketManager(api, _logger, deviceId);
+            Playback = new PlaybackManager(api, WebSocket, _logger, _settings);
+            Playback.StateChanged += (_, e) => RaiseStatus($"Playback: {e.State}");
+
+            _logger.Info("Demo", "Demo Mode session established against the local loopback demo server.");
+            SetState(ConnectionStatus.Connected, "Connected (Demo Mode)");
+            return new AuthResult
+            {
+                Success = true,
+                User = user,
+                UserId = user.Id,
+                ServerId = info.Id,
+                SystemInfo = info,
+                Token = "demo-local-token",
+                AvailableUsers = AvailableUsers
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning("Demo", $"Demo Mode connection failed: {ex.Message}");
+            await TearDownAsync(revokeToken: false).ConfigureAwait(false);
+            SetState(ConnectionStatus.ConnectionError, "Demo Mode could not start.");
+            return new AuthResult { Success = false, Error = "Demo Mode could not start: " + ex.Message };
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<AuthResult> RestoreAsync(CancellationToken ct = default)
     {
-        var profile = _settings.ActiveProfile
+        await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await RestoreCoreAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
+    }
+
+    private async Task<AuthResult> RestoreCoreAsync(CancellationToken ct, ServerProfile? explicitProfile = null)
+    {
+        var profile = explicitProfile
+                      ?? _settings.ActiveProfile
                       ?? _settings.Current.Profiles.FirstOrDefault(p => p.IsDefault)
                       ?? _settings.Current.Profiles.FirstOrDefault();
         if (profile is null)
             return new AuthResult { Error = "No saved server profile.", Issue = AuthIssue.MissingCredential };
+
+        _logger.Info("Connection",
+            $"Restore: start profile='{profile.Name}' serverId='{profile.ServerId ?? "(none)"}' endpoint={SanitizeEndpoint(profile.Url)} authMethod={profile.AuthMethod} remember={_settings.Current.RememberCredentials}");
+
+        if (_settings.SecretsLoadFailed)
+        {
+            const string message = "Stored credentials could not be decrypted. Sign in again to reconnect.";
+            SetState(ConnectionStatus.AuthenticationRequired, message);
+            return new AuthResult { Error = message, Issue = AuthIssue.MissingCredential };
+        }
+        if (!_settings.Current.RememberCredentials || !profile.RememberCredentials)
+        {
+            // Do not retain secrets that contradict the current retention choice.
+            _settings.ClearCredentials(profile.Id);
+            profile.LastAttempt = DateTime.Now;
+            profile.LastStatus = ConnectionStatus.AuthenticationRequired;
+            profile.LastStatusMessage = "Credential retention is disabled for this account. Sign in again.";
+            _settings.UpdateProfile(profile);
+            SetState(ConnectionStatus.AuthenticationRequired, profile.LastStatusMessage);
+            return new AuthResult { Error = profile.LastStatusMessage, Issue = AuthIssue.MissingCredential };
+        }
 
         var bundle = _settings.LoadCredentials(profile.Id);
         var attempts = BuildRestoreAttempts(profile, bundle);
@@ -744,22 +973,89 @@ public sealed class ConnectionManager : IDisposable
             profile.LastStatusMessage = "No stored credential. Sign in again.";
             _settings.UpdateProfile(profile);
             SetState(ConnectionStatus.AuthenticationRequired, profile.LastStatusMessage);
+            _logger.Warning("Connection", "Restore: no stored credential for the saved profile.");
             return new AuthResult { Error = profile.LastStatusMessage, Issue = AuthIssue.MissingCredential };
         }
 
         AuthResult last = new() { Error = "Could not restore the session.", Issue = AuthIssue.MissingCredential };
-        foreach (var (method, secret) in attempts)
-        {
-            last = await ConnectCoreAsync(profile, secret, method, ct).ConfigureAwait(false);
-            if (last.Success) return last;
 
-            // A network/address problem is not fixed by another credential:
-            // stop and keep the profile intact for a later retry.
-            if (last.Issue is AuthIssue.ServerUnreachable or AuthIssue.Timeout or
-                AuthIssue.NetworkError or AuthIssue.HttpError or AuthIssue.WrongAddress or
-                AuthIssue.Forbidden or AuthIssue.InvalidResponse or AuthIssue.NotEmbyServer or
-                AuthIssue.TlsError)
-                break;
+        // Primary attempt: check the saved endpoint directly. A short
+        // reachability probe avoids waiting for the full request timeout when
+        // the saved IP is stale, and lets endpoint recovery start promptly.
+        ConnectionTestResult? savedProbe = null;
+        if (ServerAddress.TryValidate(profile.Url, out var savedNormalized, out _))
+        {
+            try
+            {
+                _logger.Info("Connection",
+                    $"Restore: probing saved endpoint={SanitizeEndpoint(savedNormalized)} timeoutSeconds={ProbeTimeoutSeconds}");
+                savedProbe = await TestAsync(savedNormalized, ct, ProbeTimeoutSeconds).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning("Connection",
+                    $"Restore: saved endpoint probe error ({ex.GetType().Name}): {ex.Message}");
+            }
+        }
+
+        if (savedProbe is not null && !savedProbe.Success)
+        {
+            var issue = savedProbe.Issue == AuthIssue.None ? AuthIssue.NotEmbyServer : savedProbe.Issue;
+            var message = savedProbe.Error ?? "The saved server endpoint could not be reached.";
+            last = new AuthResult { Success = false, Issue = issue, Error = message };
+            profile.LastAttempt = DateTime.Now;
+            profile.LastStatus = MapStatus(issue);
+            profile.LastStatusMessage = message;
+            _settings.UpdateProfile(profile);
+            _logger.Warning("Connection",
+                $"Restore: saved endpoint unavailable issue={issue} endpoint={SanitizeEndpoint(profile.Url)} error={message}");
+        }
+        else
+        {
+            foreach (var (method, secret) in attempts)
+            {
+                _logger.Info("Connection",
+                    $"Restore: direct authentication attempt method={method} endpoint={SanitizeEndpoint(profile.Url)}");
+                last = await ConnectCoreAsync(profile, secret, method, ct).ConfigureAwait(false);
+                if (last.Success)
+                {
+                    _logger.Info("Connection",
+                        $"Restore: succeeded directly profile='{profile.Name}' serverId='{profile.ServerId ?? "(none)"}' endpoint={SanitizeEndpoint(profile.Url)}");
+                    return last;
+                }
+
+                // A network/address/problem is not fixed by another credential:
+                // stop and keep the profile intact for a later retry/recovery.
+                if (last.Issue is AuthIssue.ServerUnreachable or AuthIssue.Timeout or
+                    AuthIssue.NetworkError or AuthIssue.HttpError or AuthIssue.WrongAddress or
+                    AuthIssue.Forbidden or AuthIssue.InvalidResponse or AuthIssue.NotEmbyServer or
+                    AuthIssue.TlsError or AuthIssue.ServerIdentityMismatch)
+                    break;
+            }
+        }
+
+        // The saved endpoint failed. Recover it through LAN discovery (matching
+        // the stable Emby server id) and/or a local loopback probe, then retry
+        // the saved credential without asking the user for credentials again.
+        if (!last.Success && IsEndpointRecoverable(last.Issue))
+        {
+            _logger.Info("Connection",
+                $"Restore: direct connection failed issue={last.Issue} endpoint={SanitizeEndpoint(profile.Url)} error={last.Error}; attempting endpoint recovery");
+            var recovered = await TryRecoverEndpointAndConnectAsync(profile, attempts, ct).ConfigureAwait(false);
+            if (recovered is not null)
+            {
+                last = recovered;
+                if (last.Success)
+                {
+                    _logger.Info("Connection",
+                        $"Restore: succeeded after endpoint recovery profile='{profile.Name}' serverId='{profile.ServerId ?? "(none)"}' endpoint={SanitizeEndpoint(profile.Url)}");
+                    return last;
+                }
+            }
         }
 
         if (!last.Success && HasConnectLink(bundle) &&
@@ -770,7 +1066,249 @@ public sealed class ConnectionManager : IDisposable
             if (viaConnect.Success) return viaConnect;
             last = viaConnect;
         }
+
+        _logger.Info("Connection",
+            $"Restore: finished success={last.Success} issue={last.Issue} serverId='{profile.ServerId ?? "(none)"}' endpoint={SanitizeEndpoint(profile.Url)} error={last.Error}");
         return last;
+    }
+
+    private static bool IsEndpointRecoverable(AuthIssue issue) => issue is
+        AuthIssue.ServerUnreachable or AuthIssue.Timeout or AuthIssue.NetworkError or
+        AuthIssue.WrongAddress or AuthIssue.HttpError or AuthIssue.NotEmbyServer or
+        AuthIssue.TlsError or AuthIssue.InvalidResponse or AuthIssue.ServerIdentityMismatch;
+
+    private static bool ServerIdentityMatches(string? expectedServerId, string? actualServerId)
+    {
+        if (string.IsNullOrWhiteSpace(expectedServerId) || string.IsNullOrWhiteSpace(actualServerId))
+            return true;
+        return string.Equals(expectedServerId.Trim(), actualServerId.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string SanitizeEndpoint(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return "(none)";
+        if (!Uri.TryCreate(ServerAddress.Normalize(url), UriKind.Absolute, out var uri))
+            return "(invalid)";
+        var port = uri.IsDefaultPort ? string.Empty : ":" + uri.Port;
+        var path = uri.AbsolutePath.TrimEnd('/');
+        return $"{uri.Scheme}://{uri.Host}{port}{path}";
+    }
+
+    private static string HostOf(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return string.Empty;
+        return Uri.TryCreate(ServerAddress.Normalize(url), UriKind.Absolute, out var uri)
+            ? uri.Host
+            : string.Empty;
+    }
+
+    private static bool IsLoopbackFallbackHost(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        host = host.Trim('[', ']');
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.Equals("127.0.0.1", StringComparison.Ordinal) ||
+            host.Equals("::1", StringComparison.Ordinal) ||
+            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (IPAddress.TryParse(host, out var address))
+        {
+            if (IPAddress.IsLoopback(address)) return true;
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                var bytes = address.GetAddressBytes();
+                if (bytes[0] == 10) return true;
+                if (bytes[0] == 192 && bytes[1] == 168) return true;
+                if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return true;
+                if (bytes[0] == 169 && bytes[1] == 254) return true;
+            }
+            return address.IsIPv6LinkLocal || address.IsIPv6SiteLocal;
+        }
+        // Bare local hostname without a DNS suffix.
+        return !host.Contains('.');
+    }
+
+    private static bool IsLocalMachineAddress(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return false;
+        if (!IPAddress.TryParse(address.Trim('[', ']'), out var ip)) return false;
+        if (IPAddress.IsLoopback(ip)) return true;
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (unicast.Address.Equals(ip)) return true;
+                }
+            }
+        }
+        catch
+        {
+            // Network interface enumeration is best-effort.
+        }
+        return false;
+    }
+
+    private async Task<AuthResult?> TryRecoverEndpointAndConnectAsync(ServerProfile profile,
+        IReadOnlyList<(AuthMethod Method, string Secret)> attempts, CancellationToken ct)
+    {
+        var hasStableId = !string.IsNullOrWhiteSpace(profile.ServerId);
+        var expectedName = (profile.ServerName ?? profile.Name ?? string.Empty).Trim();
+        if (!hasStableId && string.IsNullOrWhiteSpace(expectedName))
+        {
+            _logger.Info("Connection", "Restore: endpoint recovery skipped (profile has neither server id nor name)");
+            return null;
+        }
+
+        var savedNorm = ServerAddress.TryValidate(profile.Url, out var normalizedSaved, out _)
+            ? normalizedSaved
+            : profile.Url;
+        var candidates = new List<string>();
+        void AddCandidate(string? url, string source)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return;
+            if (!ServerAddress.TryValidate(url, out var normalized, out _)) return;
+            if (string.Equals(normalized, savedNorm, StringComparison.OrdinalIgnoreCase)) return;
+            if (candidates.Contains(normalized, StringComparer.OrdinalIgnoreCase)) return;
+            candidates.Add(normalized);
+            _logger.Info("Connection",
+                $"Restore: candidate endpoint={SanitizeEndpoint(normalized)} source={source}");
+        }
+        void AddLoopback(string sourceUrl, string source)
+        {
+            if (!Uri.TryCreate(ServerAddress.Normalize(sourceUrl), UriKind.Absolute, out var uri)) return;
+            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return;
+            var builder = new UriBuilder(uri) { Host = "127.0.0.1" };
+            AddCandidate(builder.Uri.GetLeftPart(UriPartial.Path), source);
+        }
+
+        try
+        {
+            _logger.Info("Connection", $"Restore: running LAN discovery for saved server id '{profile.ServerId}'");
+            var discovered = await _discovery.DiscoverAsync(TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
+            _logger.Info("Connection", $"Restore: discovery returned {discovered.Count} server(s)");
+            foreach (var server in discovered)
+            {
+                var idMatch = hasStableId &&
+                    string.Equals(server.Id?.Trim(), profile.ServerId!.Trim(), StringComparison.OrdinalIgnoreCase);
+                var nameMatch = !idMatch && !string.IsNullOrWhiteSpace(expectedName) &&
+                    string.Equals((server.Name ?? string.Empty).Trim(), expectedName, StringComparison.OrdinalIgnoreCase);
+                if (!idMatch && !nameMatch) continue;
+                _logger.Info("Connection",
+                    $"Restore: discovery matched saved profile by {(idMatch ? "server id" : "name")} '{server.Name}' ({server.Id}) endpoint={SanitizeEndpoint(server.Url)}");
+                AddCandidate(server.Url, idMatch ? "discovery-id" : "discovery-name");
+                AddCandidate(server.Address, idMatch ? "discovery-reported-address" : "discovery-name-reported-address");
+                if (IsLocalMachineAddress(server.EndpointAddress) ||
+                    IsLocalMachineAddress(HostOf(server.Url)))
+                    AddLoopback(server.Url, "discovered-local-loopback");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning("Connection", $"Restore: discovery failed ({ex.GetType().Name}): {ex.Message}");
+        }
+
+        // The server may be running on this Windows machine behind a stale LAN
+        // address. Probing loopback is safe because the server id is verified
+        // before the saved credential is used.
+        if (ServerAddress.TryValidate(profile.Url, out var currentNorm, out _) &&
+            IsLoopbackFallbackHost(HostOf(currentNorm)))
+            AddLoopback(currentNorm, "saved-private-loopback");
+
+        if (candidates.Count == 0)
+        {
+            _logger.Info("Connection", "Restore: no alternative endpoint candidates found");
+            return null;
+        }
+
+        foreach (var candidate in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            _logger.Info("Connection",
+                $"Restore: probing candidate endpoint={SanitizeEndpoint(candidate)} for saved server id '{profile.ServerId}'");
+            ConnectionTestResult probe;
+            try
+            {
+                using var probeClient = new EmbyApiClient(candidate, profile.DeviceId, _logger, ProbeTimeoutSeconds);
+                probe = await probeClient.TestConnectionAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning("Connection",
+                    $"Restore: candidate probe error endpoint={SanitizeEndpoint(candidate)}: {ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
+
+            if (!probe.Success)
+            {
+                _logger.Info("Connection",
+                    $"Restore: candidate rejected endpoint={SanitizeEndpoint(candidate)} issue={probe.Issue} error={probe.Error}");
+                continue;
+            }
+            if (!ServerIdentityMatches(profile.ServerId, probe.Info?.Id))
+            {
+                _logger.Warning("Connection",
+                    $"Restore: candidate rejected (server identity mismatch) endpoint={SanitizeEndpoint(candidate)} expected='{profile.ServerId}' received='{probe.Info?.Id ?? "(none)"}'");
+                continue;
+            }
+
+            // Name-only matches are a secondary signal: commit the new address
+            // and server identity only after the saved credential authenticates.
+            var previousUrl = profile.Url;
+            var previousId = profile.ServerId;
+            profile.Url = candidate;
+            if (hasStableId)
+            {
+                profile.ServerId = probe.Info?.Id ?? profile.ServerId;
+                profile.ServerName = probe.Info?.ServerName ?? profile.ServerName;
+                profile.ServerVersion = probe.Info?.Version ?? profile.ServerVersion;
+                _logger.Info("Connection",
+                    $"Restore: endpoint verified serverId='{profile.ServerId}' name='{profile.ServerName}' oldEndpoint={SanitizeEndpoint(previousUrl)} newEndpoint={SanitizeEndpoint(candidate)}; saving and retrying saved credential");
+                _settings.UpdateProfile(profile);
+            }
+
+            AuthResult? retryLast = null;
+            foreach (var (method, secret) in attempts)
+            {
+                _logger.Info("Connection",
+                    $"Restore: retrying saved credential method={method} endpoint={SanitizeEndpoint(profile.Url)}");
+                var retry = await ConnectCoreAsync(profile, secret, method, ct).ConfigureAwait(false);
+                retryLast = retry;
+                if (retry.Success)
+                {
+                    if (!hasStableId)
+                    {
+                        profile.ServerId = probe.Info?.Id ?? profile.ServerId;
+                        profile.ServerName = probe.Info?.ServerName ?? profile.ServerName;
+                        profile.ServerVersion = probe.Info?.Version ?? profile.ServerVersion;
+                        _settings.UpdateProfile(profile);
+                        _logger.Info("Connection",
+                            $"Restore: name-matched endpoint authenticated serverId='{profile.ServerId}' oldEndpoint={SanitizeEndpoint(previousUrl)} newEndpoint={SanitizeEndpoint(profile.Url)}");
+                    }
+                    return retry;
+                }
+                if (!IsEndpointRecoverable(retry.Issue)) break;
+            }
+            if (!hasStableId)
+            {
+                profile.Url = previousUrl;
+                profile.ServerId = previousId;
+            }
+            if (retryLast is not null) return retryLast;
+        }
+
+        _logger.Info("Connection", "Restore: no verified alternative endpoint could be reached");
+        return null;
     }
 
     private static bool HasConnectLink(CredentialBundle bundle) =>
@@ -953,6 +1491,7 @@ public sealed class ConnectionManager : IDisposable
             if (libraryCount.HasValue) Profile.LibraryCount = libraryCount;
             _settings.UpdateProfile(Profile);
         }
+        _settings.RecordEmbySync();
         return info;
     }
 
@@ -980,7 +1519,9 @@ public sealed class ConnectionManager : IDisposable
             Profile.UserId = user.Id;
             Profile.UserDisplayName = user.Name;
             _settings.UpdateProfile(Profile);
+            _settings.ActivatePreferenceScope(Profile, ServerId, user.Id);
         }
+        _settings.RecordEmbySync();
         SetState(ConnectionStatus.Connected, $"User context: {user.Name}");
         return new AuthResult
         {
@@ -999,13 +1540,18 @@ public sealed class ConnectionManager : IDisposable
         try
         {
             var profile = Profile;
+            _settings.CaptureActivePreferenceScope();
             await TearDownAsync(revokeToken).ConfigureAwait(false);
 
             if (profile is not null)
             {
                 profile.LastStatus = ConnectionStatus.Disconnected;
                 profile.LastStatusMessage = "Disconnected";
-                if (clearSecrets) _settings.ClearCredentials(profile.Id);
+                if (clearSecrets)
+                {
+                    var cleared = _settings.ClearCredentials(profile.Id);
+                    if (!cleared.Success) _logger.Warning("Connection", "Could not clear credentials on disconnect: " + cleared.Error);
+                }
                 _settings.UpdateProfile(profile);
             }
             Profile = null;
@@ -1028,12 +1574,131 @@ public sealed class ConnectionManager : IDisposable
         return await RestoreAsync(ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Rediscover and verify the current address of a known server by stable
+    /// Emby server ID (name as secondary signal), without needing credentials.
+    /// Updates the saved URL only after the server identity is confirmed.
+    /// </summary>
+    public async Task<bool> RediscoverAddressAsync(ServerProfile profile, CancellationToken ct = default)
+    {
+        if (profile is null) return false;
+        var discovered = await _discovery.DiscoverAsync(TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
+        var candidates = new List<DiscoveredServer>();
+        if (!string.IsNullOrWhiteSpace(profile.ServerId))
+            candidates.AddRange(discovered.Where(s =>
+                string.Equals(s.Id?.Trim(), profile.ServerId!.Trim(), StringComparison.OrdinalIgnoreCase)));
+        if (candidates.Count == 0)
+        {
+            var name = (profile.ServerName ?? profile.Name ?? string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(name))
+                candidates.AddRange(discovered.Where(s =>
+                    string.Equals((s.Name ?? string.Empty).Trim(), name, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var urls = candidates
+            .SelectMany(s => new[] { s.Url, s.Address })
+            .Where(u => !string.IsNullOrWhiteSpace(u))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (var candidateUrl in urls)
+        {
+            ct.ThrowIfCancellationRequested();
+            var probe = await TestAsync(candidateUrl!, ct, ProbeTimeoutSeconds).ConfigureAwait(false);
+            if (!probe.Success || !ServerIdentityMatches(profile.ServerId, probe.Info?.Id)) continue;
+            var previous = profile.Url;
+            profile.Url = probe.Url;
+            profile.ServerId = probe.Info?.Id ?? profile.ServerId;
+            profile.ServerName = probe.Info?.ServerName ?? profile.ServerName;
+            profile.ServerVersion = probe.Info?.Version ?? profile.ServerVersion;
+            _settings.UpdateProfile(profile);
+            _logger.Info("Connection",
+                $"RediscoverAddress: verified serverId='{profile.ServerId}' oldEndpoint={SanitizeEndpoint(previous)} newEndpoint={SanitizeEndpoint(profile.Url)}");
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>True when a profile has credentials saved that can be used for automatic sign-in.</summary>
+    public bool HasStoredCredentials(ServerProfile profile)
+    {
+        if (profile is null || !_settings.Current.RememberCredentials || !profile.RememberCredentials) return false;
+        var bundle = _settings.LoadCredentials(profile.Id);
+        return HasConnectLink(bundle) || BuildRestoreAttempts(profile, bundle).Count > 0;
+    }
+
+    /// <summary>
+    /// Rediscover known Emby servers on the LAN and reconnect a saved profile
+    /// whose IP may have changed. Servers are matched primarily by stable Emby
+    /// server ID and verified identity, with server name only as a secondary
+    /// signal. The saved URL is updated only after verification, and the same
+    /// profile ID / account / encrypted credential bundle is retained.
+    /// </summary>
+    public async Task<AuthResult> RediscoverAndReconnectAsync(ServerProfile profile, CancellationToken ct = default)
+    {
+        if (profile is null)
+            return new AuthResult { Issue = AuthIssue.MissingCredential, Error = "No saved server profile." };
+
+        _settings.SetActiveProfile(profile.Id);
+        await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _logger.Info("Connection",
+                $"Rediscover: start profile='{profile.Name}' serverId='{profile.ServerId ?? "(none)"}' endpoint={SanitizeEndpoint(profile.Url)}");
+            var discovered = await _discovery.DiscoverAsync(TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
+            _logger.Info("Connection", $"Rediscover: discovery returned {discovered.Count} server(s)");
+
+            var candidates = new List<DiscoveredServer>();
+            if (!string.IsNullOrWhiteSpace(profile.ServerId))
+                candidates.AddRange(discovered.Where(s =>
+                    string.Equals(s.Id?.Trim(), profile.ServerId!.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+            if (candidates.Count == 0)
+            {
+                var expectedName = (profile.ServerName ?? profile.Name ?? string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(expectedName))
+                    candidates.AddRange(discovered.Where(s =>
+                        string.Equals((s.Name ?? string.Empty).Trim(), expectedName, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            var urls = candidates
+                .SelectMany(s => new[] { s.Url, s.Address ?? string.Empty })
+                .Where(u => !string.IsNullOrWhiteSpace(u))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            foreach (var candidateUrl in urls)
+            {
+                ct.ThrowIfCancellationRequested();
+                var probe = await TestAsync(candidateUrl, ct, ProbeTimeoutSeconds).ConfigureAwait(false);
+                if (!probe.Success) continue;
+                if (!ServerIdentityMatches(profile.ServerId, probe.Info?.Id)) continue;
+
+                var previous = profile.Url;
+                profile.Url = probe.Url;
+                profile.ServerId = probe.Info?.Id ?? profile.ServerId;
+                profile.ServerName = probe.Info?.ServerName ?? profile.ServerName;
+                profile.ServerVersion = probe.Info?.Version ?? profile.ServerVersion;
+                _settings.UpdateProfile(profile);
+                _logger.Info("Connection",
+                    $"Rediscover: verified serverId='{profile.ServerId}' name='{profile.ServerName}' oldEndpoint={SanitizeEndpoint(previous)} newEndpoint={SanitizeEndpoint(profile.Url)}");
+                break;
+            }
+
+            return await RestoreCoreAsync(ct, profile).ConfigureAwait(false);
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
+    }
+
     private async Task TearDownAsync(bool revokeToken)
     {
         if (Playback is not null)
         {
             try { await Playback.StopAsync().ConfigureAwait(false); }
             catch { /* ignore */ }
+            try { await Playback.FlushPendingReportsAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            catch { /* pending reports remain durable for next connection */ }
             Playback.Dispose();
             Playback = null;
         }
@@ -1068,6 +1733,7 @@ public sealed class ConnectionManager : IDisposable
         AuthIssue.NotEmbyServer => ConnectionStatus.NotEmbyServer,
         AuthIssue.TlsError => ConnectionStatus.TlsError,
         AuthIssue.Forbidden => ConnectionStatus.NotAuthorized,
+        AuthIssue.ServerIdentityMismatch => ConnectionStatus.ServerIdentityMismatch,
         _ => ConnectionStatus.ConnectionError
     };
 
@@ -1078,5 +1744,6 @@ public sealed class ConnectionManager : IDisposable
         Api?.Dispose();
         _connectService.Dispose();
         _gate.Dispose();
+        _restoreGate.Dispose();
     }
 }
