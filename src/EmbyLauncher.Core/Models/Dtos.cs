@@ -14,7 +14,7 @@ public sealed class ItemQuery
     public const string DefaultFields =
         "Path,MediaSources,RunTimeTicks,PrimaryImageAspectRatio,Container,Size,Overview," +
         "Genres,CommunityRating,CriticRating,OfficialRating,ProductionYear,PremiereDate,People," +
-        "Studios,ProviderIds,DateCreated,ChildCount,RecursiveItemCount,SeriesName,SeasonName," +
+        "Studios,ProviderIds,DateCreated,DateModified,ChildCount,RecursiveItemCount,SeriesName,SeasonName," +
         "IndexNumber,ParentIndexNumber,ImageTags,BackdropImageTags,ParentThumbItemId," +
         "ParentThumbImageTag,PrimaryImageTag,MediaStreams,UserData,Status,Taglines," +
         "OriginalTitle,EndDate,Album,AlbumId,AlbumPrimaryImageTag,Artists,ArtistItems,AlbumArtists,Chapters";

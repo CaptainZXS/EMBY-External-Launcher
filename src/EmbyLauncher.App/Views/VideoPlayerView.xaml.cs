@@ -158,43 +158,27 @@ public partial class VideoPlayerView : UserControl
         }
     }
 
-    // ------------------------------------------------------ landscape 16:9 stage
+    // ------------------------------------------------------ edge-to-edge stage
 
     private void OnPlayerSizeChanged(object sender, SizeChangedEventArgs e) => UpdateFrameLayout();
 
-
     /// <summary>
-    /// Fits the video stage to a large 16:9 landscape rectangle with comfortable
-    /// dark margins around it (reference immersive layout).
+    /// The player occupies the entire application window. No margins, borders,
+    /// rounded mask or fixed 16:9 frame are applied; LibVLC renders the video
+    /// inside this surface preserving its own aspect ratio.
     /// </summary>
     private void UpdateFrameLayout()
     {
-        var width = ActualWidth;
-        var height = ActualHeight;
-        if (width <= 0 || height <= 0) return;
-        var maxWidth = Math.Max(320, width - 72);
-        var maxHeight = Math.Max(180, height - 52);
-        const double ratio = 16.0 / 9.0;
-        double frameWidth, frameHeight;
-        if (maxWidth / maxHeight > ratio)
-        {
-            frameHeight = maxHeight;
-            frameWidth = frameHeight * ratio;
-        }
-        else
-        {
-            frameWidth = maxWidth;
-            frameHeight = frameWidth / ratio;
-        }
-        VideoFrame.Width = frameWidth;
-        VideoFrame.Height = frameHeight;
-
-        // Mask the four corner squares with the player background so the video
-        // surface appears rounded even over LibVLC's native child window.
-        const double radius = 16;
-        var full = new RectangleGeometry(new Rect(0, 0, frameWidth, frameHeight));
-        var rounded = new RectangleGeometry(new Rect(0, 0, frameWidth, frameHeight), radius, radius);
-        RoundedCornerMask.Data = new CombinedGeometry(GeometryCombineMode.Exclude, full, rounded);
+        VideoFrame.Width = double.NaN;
+        VideoFrame.Height = double.NaN;
+        VideoFrame.HorizontalAlignment = HorizontalAlignment.Stretch;
+        VideoFrame.VerticalAlignment = VerticalAlignment.Stretch;
+        VideoFrame.Margin = new Thickness(0);
+        VideoSurface.Width = double.NaN;
+        VideoSurface.Height = double.NaN;
+        VideoSurface.HorizontalAlignment = HorizontalAlignment.Stretch;
+        VideoSurface.VerticalAlignment = VerticalAlignment.Stretch;
+        VideoSurface.Margin = new Thickness(0);
     }
 
     // ------------------------------------------------------ settings panel animation
@@ -553,6 +537,34 @@ public partial class VideoPlayerView : UserControl
             await _vm.TogglePlayAsync();
         ShowChrome();
         KickHideTimer();
+    }
+
+    // ------------------------------------------------------ invisible edge navigation
+
+    private void OnPreviousEdgeClick(object sender, RoutedEventArgs e)
+    {
+        HandleEdgeNavigation(-1);
+        e.Handled = true;
+    }
+
+    private void OnNextEdgeClick(object sender, RoutedEventArgs e)
+    {
+        HandleEdgeNavigation(1);
+        e.Handled = true;
+    }
+
+    private void HandleEdgeNavigation(int delta)
+    {
+        // Edge zones never interrupt an open settings panel, loading state,
+        // an error overlay or an in-flight switch. They reuse the same ordered
+        // queue + Timeline Sync path as wheel and keyboard navigation.
+        if (_vm.HasOpenMenu || _vm.ShowLoading || _vm.HasError || _vm.IsAdvancing) return;
+        if (delta < 0 && !_vm.CanPreviousVideo) return;
+        if (delta > 0 && !_vm.CanNextVideo) return;
+        ShowChrome();
+        KickHideTimer();
+        if (delta < 0) _vm.PreviousVideoCommand.Execute(null);
+        else _vm.NextVideoCommand.Execute(null);
     }
 
     private static bool IsDescendantOf(DependencyObject? source, DependencyObject ancestor)

@@ -1032,9 +1032,27 @@
                             <StackPanel>
                                 <Grid Margin="0,0,0,10">
                                     <TextBlock Text="SERVER LIBRARIES" Style="{StaticResource GroupTitle}" Margin="0"/>
-                                    <Button Content="Scan all libraries" Style="{StaticResource SmallButton}" HorizontalAlignment="Right"
-                                            Command="{Binding ScanLibrariesCommand}"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <TextBlock Text="{Binding Storage.ScanStatusText}" Style="{StaticResource Muted}"
+                                                   FontSize="11" VerticalAlignment="Center" Margin="0,0,12,0" MaxWidth="380"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   Visibility="{Binding Storage.IsLibraryScanRunning, Converter={StaticResource BoolToVis}}"/>
+                                        <Button Content="Refresh Library" Style="{StaticResource SmallButton}"
+                                                Command="{Binding ScanLibrariesCommand}"
+                                                ToolTip="Run the real Emby library scan and track its progress"/>
+                                    </StackPanel>
                                 </Grid>
+                                <StackPanel Margin="0,0,0,12"
+                                            Visibility="{Binding Storage.IsLibraryScanRunning, Converter={StaticResource BoolToVis}}">
+                                    <ProgressBar Height="6" Minimum="0" Maximum="100"
+                                                 Value="{Binding Storage.ScanProgressPercent, Mode=OneWay}"
+                                                 IsIndeterminate="{Binding Storage.IsScanIndeterminate, Mode=OneWay}"
+                                                 Foreground="{StaticResource EmbyGreenBrush}"/>
+                                    <TextBlock Text="{Binding Storage.ScanDetailText}" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+                                </StackPanel>
+                                <TextBlock Text="{Binding Storage.ScanCountDeltaText}" Style="{StaticResource Hint}"
+                                           Foreground="{StaticResource SuccessBrush}" Margin="0,0,0,10"
+                                           Visibility="{Binding Storage.ScanCountDeltaText, Converter={StaticResource StrToVis}}"/>
                                 <ItemsControl ItemsSource="{Binding ServerLibraries}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>

@@ -1,4 +1,4 @@
-using Emby.ApiClient.Model;
+﻿using Emby.ApiClient.Model;
 using EmbyLauncher.Core.Models;
 
 namespace EmbyLauncher.Core.Services;
@@ -26,6 +26,9 @@ public sealed class PlaybackSessionManager : IDisposable
     private CancellationTokenSource? _pollCts;
     private Task? _pollTask;
     private Func<CancellationToken, Task<PlaybackStatusSnapshot?>>? _statusProvider;
+    private readonly object _backgroundFlushSync = new();
+    private Task? _backgroundFlushTask;
+    private bool _backgroundFlushRequested;
 
     private BaseItemDto? _item;
     private PlaybackStartInfo? _checkIn;
@@ -77,11 +80,14 @@ public sealed class PlaybackSessionManager : IDisposable
         Func<CancellationToken, Task<PlaybackStatusSnapshot?>>? statusProvider = null,
         CancellationToken ct = default,
         int volumeLevel = 100,
-        bool isMuted = false)
+        bool isMuted = false,
+        bool flushReports = true)
     {
         StopPolling();
-        if (HasSession) await StopAsync(null, false, ct).ConfigureAwait(false);
+        if (HasSession) await StopAsync(null, false, ct, flushReports).ConfigureAwait(false);
 
+        PendingPlaybackReport? report = null;
+        bool queuedSuccess = false;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -119,22 +125,9 @@ public sealed class PlaybackSessionManager : IDisposable
                 SubtitleStreamIndex = SubtitleStreamIndex
             };
 
-            var report = BuildReport(PlaybackReportKind.Start, _checkIn, null, startTicks, failed: false);
+            report = BuildReport(PlaybackReportKind.Start, _checkIn, null, startTicks, failed: false);
             var queued = await _queue.EnqueueAsync(report, ct).ConfigureAwait(false);
-            if (queued.Success)
-            {
-                await FlushPendingReportsAsync(dueOnly: false, ct).ConfigureAwait(false);
-            }
-            else
-            {
-                // Database unavailable: still attempt the report directly, but
-                // report the storage failure for diagnostics.
-                try { await _api.ReportPlaybackStartAsync(_checkIn, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                catch (Exception ex) { _logger.Warning("Playback", "Start report failed and could not be queued: " + ex.Message); }
-            }
-            _logger.Info("Playback", $"Session started: {item.Name} ({source.Method}, session {_playSessionId}).");
-            Raise(PlaybackStateKind.Playing, startTicks);
+            queuedSuccess = queued.Success;
         }
         finally { _gate.Release(); }
 
@@ -143,6 +136,11 @@ public sealed class PlaybackSessionManager : IDisposable
             _pollCts = new CancellationTokenSource();
             _pollTask = PollAsync(_pollCts.Token);
         }
+        _logger.Info("Playback", $"Session started: {item.Name} ({source.Method}, session {_playSessionId}).");
+        Raise(PlaybackStateKind.Playing, startTicks);
+
+        if (report is not null)
+            await DeliverReportAsync(report, queuedSuccess, flushReports, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -153,37 +151,45 @@ public sealed class PlaybackSessionManager : IDisposable
     public async Task PushStatusAsync(PlaybackStatusSnapshot status, CancellationToken ct = default)
     {
         if (!HasSession) return;
+        PendingPlaybackReport? report = null;
+        var queuedSuccess = false;
+        PlaybackStateKind? raiseState = null;
+        var raisePosition = status.PositionTicks;
+
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (!HasSession) return;
             Apply(status);
-            if (status.State == PlaybackStateKind.Failed)
+            if (status.State is PlaybackStateKind.Failed or PlaybackStateKind.Stopped or PlaybackStateKind.Completed)
             {
-                await ReportStopLockedAsync(Math.Max(0, status.PositionTicks), failed: true, ct).ConfigureAwait(false);
-                Raise(PlaybackStateKind.Failed, status.PositionTicks);
-                return;
+                (report, queuedSuccess) = await EnqueueStopReportLockedAsync(
+                    Math.Max(0, status.PositionTicks), failed: status.State == PlaybackStateKind.Failed, ct)
+                    .ConfigureAwait(false);
+                raiseState = status.State == PlaybackStateKind.Failed
+                    ? PlaybackStateKind.Failed : PlaybackStateKind.Stopped;
             }
-            if (status.State is PlaybackStateKind.Stopped or PlaybackStateKind.Completed)
+            else if (status.State == PlaybackStateKind.Opening)
             {
-                await ReportStopLockedAsync(Math.Max(0, status.PositionTicks), failed: false, ct).ConfigureAwait(false);
-                return;
+                raiseState = status.State;
             }
-            if (status.State == PlaybackStateKind.Opening)
+            else
             {
-                Raise(status.State, status.PositionTicks);
-                return;
+                var paused = status.State == PlaybackStateKind.Paused;
+                var evt = paused != (_lastState == PlaybackStateKind.Paused)
+                    ? (paused ? ProgressEvent.Pause : ProgressEvent.Unpause)
+                    : ProgressEvent.TimeUpdate;
+                _lastState = status.State;
+                (report, queuedSuccess) = await PrepareProgressReportLockedAsync(
+                    evt, status.PositionTicks, force: false, ct).ConfigureAwait(false);
+                raiseState = status.State;
             }
-
-            var paused = status.State == PlaybackStateKind.Paused;
-            var evt = paused != (_lastState == PlaybackStateKind.Paused)
-                ? (paused ? ProgressEvent.Pause : ProgressEvent.Unpause)
-                : ProgressEvent.TimeUpdate;
-            _lastState = status.State;
-            await ReportProgressLockedAsync(evt, status.PositionTicks, force: false, ct).ConfigureAwait(false);
-            Raise(status.State, status.PositionTicks);
         }
         finally { _gate.Release(); }
+
+        if (raiseState is { } state) Raise(state, raisePosition);
+        if (report is not null)
+            await DeliverReportAsync(report, queuedSuccess, flushReports: true, ct).ConfigureAwait(false);
     }
 
     /// <summary>Report a pause/resume transition from a UI command.</summary>
@@ -276,17 +282,27 @@ public sealed class PlaybackSessionManager : IDisposable
     /// is only marked acknowledged when Emby accepts it. Failed stops remain
     /// queued for replay after reconnect/restart.
     /// </summary>
-    public async Task StopAsync(long? finalPosition, bool completed, CancellationToken ct = default)
+    public async Task StopAsync(long? finalPosition, bool completed, CancellationToken ct = default,
+        bool flushReports = true)
     {
         StopPolling();
+        PendingPlaybackReport? report = null;
+        var queuedSuccess = false;
+        var position = finalPosition ?? PositionTicks;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (!HasSession) return;
-            await ReportStopLockedAsync(finalPosition ?? PositionTicks, failed: false, ct).ConfigureAwait(false);
-            if (completed) Raise(PlaybackStateKind.Completed, finalPosition ?? PositionTicks);
+            position = finalPosition ?? PositionTicks;
+            (report, queuedSuccess) = await EnqueueStopReportLockedAsync(position, failed: false, ct)
+                .ConfigureAwait(false);
         }
         finally { _gate.Release(); }
+
+        if (report is null) return;
+        Raise(PlaybackStateKind.Stopped, position);
+        if (completed) Raise(PlaybackStateKind.Completed, position);
+        await DeliverReportAsync(report, queuedSuccess, flushReports, ct).ConfigureAwait(false);
     }
 
     private void Apply(PlaybackStatusSnapshot status)
@@ -368,45 +384,144 @@ public sealed class PlaybackSessionManager : IDisposable
         {
             _logger.Warning("Playback", "Progress report failed and could not be queued: " + ex.Message);
         }
+        return;
     }
 
-    private async Task ReportStopLockedAsync(long position, bool failed, CancellationToken ct)
+    /// <summary>
+    /// Queue a progress report durably under the session gate without waiting
+    /// for network I/O. The report is delivered by the caller after the gate is
+    /// released so playback switching never blocks on Emby HTTP latency.
+    /// </summary>
+    private async Task<(PendingPlaybackReport? Report, bool Queued)> PrepareProgressReportLockedAsync(
+        ProgressEvent evt, long positionTicks, bool force, CancellationToken ct)
     {
-        if (_checkIn is null || _stopRequested) return;
+        var checkIn = _checkIn;
+        if (checkIn is null || _stopRequested) return (null, false);
+        if (!_settings.Current.Playback.SyncProgress) return (null, false);
+
+        var now = DateTime.UtcNow;
+        if (evt == ProgressEvent.TimeUpdate && !force)
+        {
+            var interval = TimeSpan.FromSeconds(Math.Max(2, _settings.Current.ProgressIntervalSeconds));
+            var isPaused = _lastState == PlaybackStateKind.Paused || checkIn.IsPaused == true;
+            if (isPaused) return (null, false);
+            if (now - _lastProgressReportUtc < interval) return (null, false);
+            if (Math.Abs(positionTicks - _lastReportedPositionTicks) < MinimumProgressDeltaTicks) return (null, false);
+        }
+
+        _lastProgressReportUtc = now;
+        _lastReportedPositionTicks = positionTicks;
+        checkIn.PositionTicks = positionTicks;
+
+        var report = BuildReport(PlaybackReportKind.Progress, checkIn, evt, positionTicks, failed: false);
+        var queued = await _queue.EnqueueAsync(report, ct).ConfigureAwait(false);
+        return (report, queued.Success);
+    }
+
+    private async Task<(PendingPlaybackReport? Report, bool Queued)> EnqueueStopReportLockedAsync(
+        long position, bool failed, CancellationToken ct)
+    {
+        if (_checkIn is null || _stopRequested) return (null, false);
         var remember = _settings.Current.Playback.RememberPosition;
         var report = BuildReport(PlaybackReportKind.Stop, _checkIn, null, remember ? position : 0, failed);
         var queued = await _queue.EnqueueAsync(report, ct).ConfigureAwait(false);
-        var acknowledged = false;
-        if (queued.Success)
-        {
-            _stopRequested = true;
-            await FlushPendingReportsAsync(dueOnly: false, ct).ConfigureAwait(false);
-            var rows = _queue.GetReportsForSession(report.ProfileId, report.PlaySessionId);
-            acknowledged = rows.Any(r => r.Kind == PlaybackReportKind.Stop &&
-                                         string.Equals(r.Status, PlaybackReportStatus.Acknowledged.ToString(),
-                                             StringComparison.OrdinalIgnoreCase));
-        }
-        else
-        {
-            _stopRequested = true;
-            try
-            {
-                await _api.ReportPlaybackStoppedAsync(ToStopInfo(report), ct).ConfigureAwait(false);
-                acknowledged = true;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* shutdown */ }
-            catch (Exception ex)
-            {
-                _logger.Warning("Playback", "Stop report failed and could not be queued: " + ex.Message);
-            }
-        }
-        _stopAcknowledged = acknowledged;
 
+        _stopRequested = true;
+        _stopAcknowledged = false;
         _item = null;
         _checkIn = null;
         _statusProvider = null;
         _lastState = PlaybackStateKind.Stopped;
-        Raise(PlaybackStateKind.Stopped, position);
+        return (report, queued.Success);
+    }
+
+    private async Task DeliverReportAsync(PendingPlaybackReport report, bool queued,
+        bool flushReports, CancellationToken ct)
+    {
+        if (queued)
+        {
+            if (flushReports)
+            {
+                await FlushPendingReportsAsync(dueOnly: false, ct).ConfigureAwait(false);
+                if (report.Kind == PlaybackReportKind.Stop)
+                {
+                    var rows = _queue.GetReportsForSession(report.ProfileId, report.PlaySessionId);
+                    _stopAcknowledged = rows.Any(r => r.Kind == PlaybackReportKind.Stop &&
+                        string.Equals(r.Status, PlaybackReportStatus.Acknowledged.ToString(),
+                            StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            else
+            {
+                QueueBackgroundFlush();
+            }
+            return;
+        }
+
+        // Database unavailable: still attempt the report directly but never
+        // block a switch indefinitely when flushReports is false.
+        if (flushReports)
+        {
+            await SendDirectReportAsync(report, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            _ = Task.Run(() => SendDirectReportAsync(report, CancellationToken.None));
+        }
+    }
+
+    private async Task SendDirectReportAsync(PendingPlaybackReport report, CancellationToken ct)
+    {
+        try
+        {
+            switch (report.Kind)
+            {
+                case PlaybackReportKind.Start:
+                    await _api.ReportPlaybackStartAsync(ToStartInfo(report), ct).ConfigureAwait(false);
+                    break;
+                case PlaybackReportKind.Progress:
+                    await _api.ReportPlaybackProgressAsync(ToProgressInfo(report), ct).ConfigureAwait(false);
+                    break;
+                case PlaybackReportKind.Stop:
+                    await _api.ReportPlaybackStoppedAsync(ToStopInfo(report), ct).ConfigureAwait(false);
+                    _stopAcknowledged = true;
+                    break;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            _logger.Warning("Playback", $"Playback {report.Kind} report failed and could not be queued: {ex.Message}");
+        }
+    }
+
+    private void QueueBackgroundFlush()
+    {
+        lock (_backgroundFlushSync)
+        {
+            if (_disposed) return;
+            if (_backgroundFlushTask is { IsCompleted: false })
+            {
+                _backgroundFlushRequested = true;
+                return;
+            }
+            _backgroundFlushRequested = false;
+            _backgroundFlushTask = Task.Run(BackgroundFlushLoopAsync);
+        }
+    }
+
+    private async Task BackgroundFlushLoopAsync()
+    {
+        while (true)
+        {
+            try { await FlushPendingReportsAsync(dueOnly: false, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) { _logger.Debug("Playback", "Background playback report flush: " + ex.Message); }
+            lock (_backgroundFlushSync)
+            {
+                if (_disposed || !_backgroundFlushRequested) return;
+                _backgroundFlushRequested = false;
+            }
+        }
     }
 
     private PendingPlaybackReport BuildReport(PlaybackReportKind kind, PlaybackStartInfo checkIn,

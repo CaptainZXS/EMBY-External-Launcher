@@ -1,0 +1,479 @@
+<UserControl x:Class="EmbyLauncher.App.Views.StorageSettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:EmbyLauncher.App.Converters"
+             Background="{StaticResource WindowBrush}">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Shared.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <conv:InverseBoolConverter x:Key="InverseBool"/>
+            <conv:EmptyStringToVisibilityConverter x:Key="EmptyToVis"/>
+
+            <Style x:Key="StorageField" TargetType="ComboBox">
+                <Setter Property="Width" Value="150"/>
+                <Setter Property="Height" Value="30"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Margin" Value="0,0,8,6"/>
+            </Style>
+            <Style x:Key="StorageRange" TargetType="TextBox">
+                <Setter Property="Width" Value="70"/>
+                <Setter Property="Height" Value="30"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Margin" Value="0,0,6,6"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+            </Style>
+            <Style x:Key="StorageLabel" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="10.5"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="Margin" Value="0,0,6,6"/>
+            </Style>
+            <Style x:Key="StorageSmall" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+                <Setter Property="Padding" Value="11,5"/>
+                <Setter Property="FontSize" Value="11.5"/>
+                <Setter Property="Height" Value="30"/>
+            </Style>
+            <Style x:Key="StorageRowItem" TargetType="ListBoxItem">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0"/>
+                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="6,4" Margin="2,0">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource CardHoverBrush}"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource EmbyGreenBrush}"/>
+                                    <Setter TargetName="Bd" Property="BorderThickness" Value="1"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid Margin="26,18,26,98">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header + actions -->
+        <Border Grid.Row="0" Style="{StaticResource Card}" Padding="18,14" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Storage" Style="{StaticResource Heading}" Margin="0"/>
+                        <Border Background="{StaticResource EmbyGreenSoftBrush}" BorderBrush="{StaticResource EmbyGreenBrush}"
+                                BorderThickness="1" CornerRadius="10" Padding="8,2" Margin="12,2,0,0"
+                                VerticalAlignment="Center">
+                            <TextBlock Text="EMBY INDEXED MEDIA" FontSize="9.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource EmbyGreenBrush}"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Text="{Binding StatusText}" Style="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding LastUpdatedText}" Style="{StaticResource Muted}" FontSize="11" Margin="0,2,0,0"/>
+                    <TextBlock Text="{Binding IndexedSizeText, StringFormat=Indexed media: {0}}" FontSize="11.5"
+                               Foreground="{StaticResource EmbyGreenBrush}" Margin="0,4,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                    <Button Content="Refresh Library" Style="{StaticResource PrimaryButton}"
+                            Command="{Binding RefreshLibraryCommand}" MinWidth="132"
+                            ToolTip="{Binding RefreshPermissionNote}"/>
+                    <Button Content="Reload data" Style="{StaticResource StorageSmall}" Margin="8,0,0,0"
+                            Command="{Binding ReloadCommand}" MinWidth="96"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Compact KPI strip -->
+        <Grid Grid.Row="1" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.45*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Text="TOTAL INDEXED MEDIA" Style="{StaticResource StorageLabel}"/>
+                    <TextBlock Text="{Binding IndexedSizeText}" FontSize="22" FontWeight="SemiBold"
+                               Foreground="{StaticResource EmbyGreenBrush}"/>
+                    <TextBlock Text="Not physical disk usage" Style="{StaticResource Muted}" FontSize="10"/>
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Text="LIBRARIES" Style="{StaticResource StorageLabel}"/>
+                    <TextBlock Text="{Binding LibraryCountText}" FontSize="22" FontWeight="SemiBold"/>
+                    <TextBlock Text="Server user views" Style="{StaticResource Muted}" FontSize="10"/>
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Text="FOLDERS" Style="{StaticResource StorageLabel}"/>
+                    <TextBlock Text="{Binding FolderCountText}" FontSize="22" FontWeight="SemiBold"/>
+                    <TextBlock Text="Indexed parent folders" Style="{StaticResource Muted}" FontSize="10"/>
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="3" Style="{StaticResource Card}" Padding="14,10">
+                <StackPanel>
+                    <TextBlock Text="MEDIA FILES" Style="{StaticResource StorageLabel}"/>
+                    <TextBlock Text="{Binding FileCountText}" FontSize="22" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding UnknownSizeCountText, StringFormat=No reported size: {0}}"
+                               Style="{StaticResource Muted}" FontSize="10"
+                               Visibility="{Binding HasUnknownSizes, Converter={StaticResource BoolToVis}}"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Real library refresh progress -->
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,10"
+                Visibility="{Binding IsLibraryScanRunning, Converter={StaticResource BoolToVis}}">
+            <StackPanel>
+                <Grid>
+                    <TextBlock Text="{Binding ScanStatusText}" FontSize="12.5" FontWeight="SemiBold"
+                               Foreground="{StaticResource EmbyGreenBrush}" VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <TextBlock Text="{Binding ScanProgressPercent, StringFormat={}{0:0}%}"
+                                   FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"
+                                   Visibility="{Binding IsScanIndeterminate, Converter={StaticResource InverseBool}}"/>
+                        <Button Content="Stop scan" Style="{StaticResource StorageSmall}"
+                                Command="{Binding StopLibraryScanCommand}" ToolTip="Ask the Emby server to cancel the running library scan"/>
+                    </StackPanel>
+                </Grid>
+                <ProgressBar Height="6" Margin="0,8,0,6" Minimum="0" Maximum="100"
+                             Value="{Binding ScanProgressPercent, Mode=OneWay}"
+                             IsIndeterminate="{Binding IsScanIndeterminate, Mode=OneWay}"
+                             Foreground="{StaticResource EmbyGreenBrush}"/>
+                <TextBlock Text="{Binding ScanDetailText}" Style="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding ScanCountDeltaText}" FontSize="11.5" Foreground="{StaticResource SuccessBrush}"
+                           Margin="0,4,0,0" TextWrapping="Wrap"
+                           Visibility="{Binding ScanCountDeltaText, Converter={StaticResource StrToVis}}"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Scan outcome / offline / cached / error banners -->
+        <StackPanel Grid.Row="3" Margin="0,0,0,8">
+            <Border Background="{StaticResource WarningSoftBrush}" BorderBrush="{StaticResource WarningBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,6"
+                    Visibility="{Binding IsCachedOnly, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="{Binding StatusText}" Foreground="{StaticResource WarningBrush}"
+                           FontSize="11.5" TextWrapping="Wrap"/>
+            </Border>
+            <Border Background="{StaticResource ErrorSoftBrush}" BorderBrush="{StaticResource ErrorBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,6"
+                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource ErrorBrush}"
+                           FontSize="11.5" TextWrapping="Wrap"/>
+            </Border>
+            <Border Background="{StaticResource SuccessSoftBrush}" BorderBrush="{StaticResource SuccessBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,6"
+                    Visibility="{Binding HasDeleteOutcome, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                    <TextBlock Text="{Binding DeleteOutcomeText}" Foreground="{StaticResource SuccessBrush}"
+                               FontSize="11.5" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding FailedDeleteDetails}" Foreground="{StaticResource ErrorBrush}"
+                               FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Visibility="{Binding HasFailedDeleteDetails, Converter={StaticResource BoolToVis}}"/>
+                </StackPanel>
+            </Border>
+            <TextBlock Text="{Binding ScanStatusText}" Style="{StaticResource Muted}" FontSize="11.5"
+                       Visibility="{Binding ScanCountDeltaText, Converter={StaticResource StrToVis}}"/>
+        </StackPanel>
+
+        <!-- Filters & sorting -->
+        <Border Grid.Row="4" Style="{StaticResource Card}" Padding="14,12" Margin="0,0,0,10">
+            <StackPanel>
+                <WrapPanel>
+                    <TextBlock Text="RESOLUTION" Style="{StaticResource StorageLabel}"/>
+                    <ComboBox Style="{StaticResource StorageField}" ItemsSource="{Binding ResolutionOptions}"
+                              SelectedItem="{Binding FilterResolution}"/>
+                    <TextBlock Text="TYPE" Style="{StaticResource StorageLabel}"/>
+                    <ComboBox Style="{StaticResource StorageField}" Width="130" ItemsSource="{Binding MediaTypeOptions}"
+                              SelectedItem="{Binding FilterMediaType}"/>
+                    <TextBlock Text="LIBRARY" Style="{StaticResource StorageLabel}"/>
+                    <ComboBox Style="{StaticResource StorageField}" Width="180" ItemsSource="{Binding LibraryOptions}"
+                              DisplayMemberPath="Label" SelectedItem="{Binding SelectedLibraryOption}"/>
+                    <TextBlock Text="FOLDER" Style="{StaticResource StorageLabel}"/>
+                    <ComboBox Style="{StaticResource StorageField}" Width="220" ItemsSource="{Binding FolderOptions}"
+                              DisplayMemberPath="Label" SelectedItem="{Binding SelectedFolderOption}"/>
+                    <TextBlock Text="SORT" Style="{StaticResource StorageLabel}"/>
+                    <ComboBox Style="{StaticResource StorageField}" Width="130" ItemsSource="{Binding SortOptions}"
+                              SelectedItem="{Binding SortBy}"/>
+                    <CheckBox Content="Descending" IsChecked="{Binding SortDescending}" FontSize="12"
+                              VerticalAlignment="Center" Margin="0,0,12,6"/>
+                    <Button Content="Clear filters" Style="{StaticResource StorageSmall}" Command="{Binding ClearFiltersCommand}"/>
+                </WrapPanel>
+                <WrapPanel>
+                    <TextBlock Text="SIZE (MB)" Style="{StaticResource StorageLabel}"/>
+                    <TextBox Style="{StaticResource StorageRange}" Text="{Binding MinSizeMb, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="Minimum file size in MB"/>
+                    <TextBlock Text="–" Style="{StaticResource StorageLabel}"/>
+                    <TextBox Style="{StaticResource StorageRange}" Text="{Binding MaxSizeMb, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="Maximum file size in MB"/>
+                    <TextBlock Text="RUNTIME (MIN)" Style="{StaticResource StorageLabel}" Margin="10,0,6,6"/>
+                    <TextBox Style="{StaticResource StorageRange}" Text="{Binding MinRuntimeMinutes, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="Minimum runtime in minutes"/>
+                    <TextBlock Text="–" Style="{StaticResource StorageLabel}"/>
+                    <TextBox Style="{StaticResource StorageRange}" Text="{Binding MaxRuntimeMinutes, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="Maximum runtime in minutes"/>
+                    <TextBlock Text="FIND" Style="{StaticResource StorageLabel}" Margin="10,0,6,6"/>
+                    <TextBox Width="200" Height="30" FontSize="12" Margin="0,0,8,6"
+                             Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="Filter by item name, series or server path"/>
+                    <TextBlock Text="{Binding FilteredSummaryText}" Foreground="{StaticResource EmbyGreenBrush}"
+                               FontSize="11.5" VerticalAlignment="Center" Margin="0,0,10,6"/>
+                    <TextBlock Text="{Binding ActiveFilterText}" Style="{StaticResource Muted}" FontSize="11"
+                               VerticalAlignment="Center" Margin="0,0,0,6"/>
+                </WrapPanel>
+                <TextBlock Text="{Binding RangeValidationError}" Foreground="{StaticResource ErrorBrush}"
+                           FontSize="11" Visibility="{Binding HasRangeValidationError, Converter={StaticResource BoolToVis}}"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Storage consumption by library and by folder -->
+        <Grid Grid.Row="5" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,6,0" MaxHeight="168">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="BY LIBRARY" Style="{StaticResource StorageLabel}" Margin="0,0,0,6"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding LibraryBars}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Background="Transparent" BorderThickness="0" Padding="0,2" Cursor="Hand"
+                                            HorizontalContentAlignment="Stretch"
+                                            Command="{Binding DataContext.SelectLibraryBarCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}" ToolTip="{Binding LocationsText}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                                <Border Height="3" CornerRadius="1.5" Background="{StaticResource EmbyGreenBrush}"
+                                                        HorizontalAlignment="Left" Width="{Binding BarWidth}" Margin="0,3,0,1"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding SizeText}" FontSize="11.5"
+                                                       Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding ShareText}" Style="{StaticResource Muted}"
+                                                       FontSize="10.5" Width="42" TextAlignment="Right" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+            <Border Grid.Column="1" Style="{StaticResource Card}" Padding="14,10" Margin="6,0,0,0" MaxHeight="168">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="LARGEST FOLDERS" Style="{StaticResource StorageLabel}" Margin="0,0,0,6"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding FolderBars}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Background="Transparent" BorderThickness="0" Padding="0,2" Cursor="Hand"
+                                            HorizontalContentAlignment="Stretch"
+                                            Command="{Binding DataContext.SelectFolderBarCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}" ToolTip="{Binding PathText}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding PathText}" FontSize="11.5"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                                <Border Height="3" CornerRadius="1.5" Background="{StaticResource AccentBrush}"
+                                                        HorizontalAlignment="Left" Width="{Binding BarWidth}" Margin="0,3,0,1"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                <TextBlock Text="{Binding SizeText}" FontSize="11.5"/>
+                                                <TextBlock Text="{Binding CountText}" Style="{StaticResource Muted}"
+                                                           FontSize="10" Margin="8,0,0,0"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <!-- Selection + delete toolbar -->
+        <Border Grid.Row="6" Style="{StaticResource Card}" Padding="12,9" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding SelectedSummaryText}" FontSize="12" FontWeight="SemiBold"
+                               Foreground="{StaticResource EmbyGreenBrush}" VerticalAlignment="Center"/>
+                    <Button Content="Select visible" Style="{StaticResource StorageSmall}" Margin="14,0,0,0"
+                            Command="{Binding SelectVisibleCommand}"/>
+                    <Button Content="Clear selection" Style="{StaticResource StorageSmall}" Margin="6,0,0,0"
+                            Command="{Binding ClearSelectionCommand}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding DeletionPermissionNote}" Style="{StaticResource Muted}"
+                               FontSize="10.5" MaxWidth="420" TextWrapping="Wrap" VerticalAlignment="Center"
+                               Margin="0,0,12,0"/>
+                    <Button Content="Delete selected" Style="{StaticResource DangerButton}"
+                            Command="{Binding DeleteSelectedCommand}" MinWidth="118"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Compact virtualized expandable tree: Library -> Folder -> Subfolder -> Files -->
+        <Border Grid.Row="7" Style="{StaticResource Card}" Padding="8,6">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid Margin="8,2,8,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="110"/>
+                        <ColumnDefinition Width="92"/>
+                        <ColumnDefinition Width="76"/>
+                        <ColumnDefinition Width="190"/>
+                        <ColumnDefinition Width="132"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="LIBRARY / FOLDER / FILE" Style="{StaticResource StorageLabel}" Margin="0"/>
+                    <TextBlock Grid.Column="1" Text="SIZE" Style="{StaticResource StorageLabel}" TextAlignment="Right" Margin="0,0,8,6"/>
+                    <TextBlock Grid.Column="2" Text="RESOLUTION / COUNT" Style="{StaticResource StorageLabel}" TextAlignment="Right" Margin="0,0,8,6"/>
+                    <TextBlock Grid.Column="3" Text="RUNTIME" Style="{StaticResource StorageLabel}" TextAlignment="Right" Margin="0,0,8,6"/>
+                    <TextBlock Grid.Column="4" Text="DETAILS" Style="{StaticResource StorageLabel}" Margin="0,0,8,6"/>
+                    <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,6">
+                        <Button Content="Expand all" Style="{StaticResource StorageSmall}" Padding="6,2" FontSize="10"
+                                Command="{Binding ExpandAllCommand}" ToolTip="Expand every library and folder"/>
+                        <Button Content="Collapse" Style="{StaticResource StorageSmall}" Padding="6,2" FontSize="10"
+                                Margin="4,0,0,0" Command="{Binding CollapseAllCommand}" ToolTip="Collapse folders to library roots"/>
+                    </StackPanel>
+                </Grid>
+                <ListBox Grid.Row="1" ItemsSource="{Binding Rows}" ItemContainerStyle="{StaticResource StorageRowItem}"
+                         Background="Transparent" BorderThickness="0" Padding="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         ScrollViewer.CanContentScroll="True"
+                         VirtualizingStackPanel.IsVirtualizing="True"
+                         VirtualizingStackPanel.VirtualizationMode="Recycling">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="{StaticResource BorderBrushKey}" BorderThickness="0,0,0,1" Padding="4,1">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="110"/>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="76"/>
+                                        <ColumnDefinition Width="190"/>
+                                        <ColumnDefinition Width="132"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" Margin="{Binding Indent}" ToolTip="{Binding Tooltip}">
+                                        <Button Width="22" Height="22" Padding="0" Background="Transparent" BorderThickness="0"
+                                                Content="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                                                Foreground="{StaticResource EmbyGreenBrush}" Cursor="Hand"
+                                                Command="{Binding DataContext.ToggleRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}"
+                                                Visibility="{Binding IsFolder, Converter={StaticResource BoolToVis}}"/>
+                                        <CheckBox Width="20" VerticalAlignment="Center"
+                                                  IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                  Visibility="{Binding IsFolder, Converter={StaticResource InverseBool}}"
+                                                  AutomationProperties.Name="Select media file for deletion"/>
+                                        <TextBlock Text="{Binding Name}" FontSize="12"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding SizeText}" FontSize="11.5" FontWeight="SemiBold"
+                                               TextAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding ResolutionText}" FontSize="11"
+                                               Foreground="{StaticResource MutedBrush}" TextAlignment="Right"
+                                               VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding RuntimeText}" FontSize="11"
+                                               Foreground="{StaticResource MutedBrush}" TextAlignment="Right"
+                                               VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="4" Text="{Binding MetaText}" FontSize="10.5"
+                                               Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    <Button Grid.Column="5" Content="Delete" Style="{StaticResource StorageSmall}"
+                                            Padding="8,2" FontSize="10.5" HorizontalAlignment="Right"
+                                            Command="{Binding DataContext.DeleteItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}"
+                                            Visibility="{Binding IsFolder, Converter={StaticResource InverseBool}}"
+                                            AutomationProperties.Name="Delete this media item from Emby"/>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Grid.Row="1" Text="{Binding EmptyMessage}" Style="{StaticResource Muted}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
+                           MaxWidth="440" Margin="0,0,0,120"
+                           Visibility="{Binding IsEmptyRows, Converter={StaticResource BoolToVis}}"/>
+                <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}">
+                    <ProgressBar Width="160" Height="4" IsIndeterminate="True" Foreground="{StaticResource EmbyGreenBrush}"/>
+                    <TextBlock Text="Loading indexed media..." Style="{StaticResource Muted}" Margin="12,0,0,0"/>
+                </StackPanel>
+                <TextBlock Grid.Row="2" Text="{Binding DiskUsageNoteText}"
+                           Style="{StaticResource Muted}" FontSize="10" Margin="8,6,8,2" TextWrapping="Wrap"/>
+            </Grid>
+        </Border>
+
+        <!-- Destructive confirmation panel -->
+        <Border Grid.Row="7" Background="#EE0A0A0A" BorderBrush="{StaticResource WarningBrush}"
+                BorderThickness="1" CornerRadius="14" Padding="22,18" Margin="60,90,60,90"
+                Visibility="{Binding IsConfirmingDelete, Converter={StaticResource BoolToVis}}">
+            <StackPanel>
+                <TextBlock Text="{Binding ConfirmHeading}" FontSize="18" FontWeight="SemiBold"
+                           Foreground="{StaticResource WarningBrush}"/>
+                <TextBlock Text="{Binding DeleteWarning}" Style="{StaticResource Muted}" FontSize="11.5"
+                           TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <ScrollViewer Height="190" Margin="0,10,0,0" VerticalScrollBarVisibility="Auto">
+                    <TextBlock Text="{Binding ConfirmMessage}" FontSize="12" TextWrapping="Wrap" FontFamily="Consolas"/>
+                </ScrollViewer>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                    <Button Content="Cancel" Style="{StaticResource StorageSmall}" MinWidth="100"
+                            Command="{Binding CancelDeleteCommand}"/>
+                    <Button Content="Delete on Emby" Style="{StaticResource DangerButton}" Margin="10,0,0,0"
+                            MinWidth="140" Command="{Binding ConfirmDeleteCommand}"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

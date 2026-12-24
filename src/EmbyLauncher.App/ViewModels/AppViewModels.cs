@@ -169,12 +169,14 @@ public sealed class MainViewModel : ObservableObject
     public DiagnosticsViewModel Diagnostics { get; }
     public SettingsViewModel SettingsVm { get; }
     public RemoteViewModel Remote { get; }
+    public StorageSettingsViewModel Storage { get; }
 
     // Views that are hosted inside the Settings center as sub-pages.
     public object? RemotePage { get; private set; }
     public object? PlayersPage { get; private set; }
     public object? ServerPage { get; private set; }
     public object? DiagnosticsPage { get; private set; }
+    public object? StoragePage { get; private set; }
 
     /// <summary>Currently displayed application page (used by remote navigation).</summary>
     public AppPage CurrentPage => _currentPage;
@@ -529,6 +531,8 @@ public sealed class MainViewModel : ObservableObject
         Diagnostics = new DiagnosticsViewModel(this);
         SettingsVm = new SettingsViewModel(this);
         Remote = new RemoteViewModel(this);
+        Storage = new StorageSettingsViewModel(this);
+        StoragePage = new Views.StorageSettingsView { DataContext = Storage };
 
         setupView.DataContext = Setup;
         dashboardView.DataContext = Dashboard;
@@ -937,6 +941,8 @@ public sealed class MainViewModel : ObservableObject
         StatusText = "Connected";
         NotifyAccountChanged();
         Search.Reset();
+        if (SettingsVm.SelectedSectionKey == SettingsSections.Storage)
+            _ = Storage.OnActivatedAsync();
         // Force-refresh the dashboard so switching accounts or servers never
         // shows the previous account's cached home data.
         await Dashboard.RefreshAsync(force: true);

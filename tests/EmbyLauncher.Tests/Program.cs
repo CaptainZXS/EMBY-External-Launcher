@@ -78,6 +78,42 @@ static bool WaitUntil(Func<bool> condition, int timeoutMs = 4000)
 static List<string> Headers(List<object> items) =>
     items.OfType<MenuItem>().Select(m => m.Header?.ToString() ?? string.Empty).ToList();
 
+// Isolated harness for repeated storage-manager verification passes without
+// depending on unrelated remote-network tests.
+if (Environment.GetEnvironmentVariable("EMBY_TEST_STORAGE_ONLY") == "1")
+{
+    Console.WriteLine("== Storage manager isolated verification ==");
+    EmbyLauncher.Tests.StorageFeatureTests.Run(Check);
+    Console.WriteLine();
+    Console.WriteLine($"RESULT: {passed} passed, {failures.Count} failed");
+    if (failures.Count > 0) Console.WriteLine("Failures: " + string.Join("; ", failures));
+    return failures.Count > 0 ? 1 : 0;
+}
+
+// Isolated harness for schema/preference persistence regression checks.
+if (Environment.GetEnvironmentVariable("EMBY_TEST_PERSISTENCE_ONLY") == "1")
+{
+    Console.WriteLine("== Persistence isolated verification ==");
+    PersistenceRegressionTests.Run(Check);
+    PlaybackSyncTests.Run(Check);
+    Console.WriteLine();
+    Console.WriteLine($"RESULT: {passed} passed, {failures.Count} failed");
+    if (failures.Count > 0) Console.WriteLine("Failures: " + string.Join("; ", failures));
+    return failures.Count > 0 ? 1 : 0;
+}
+
+// Isolated harness for playback navigation, ordering, Timeline Sync and
+// library preference checks (safe to run repeatedly without UI or network).
+if (Environment.GetEnvironmentVariable("EMBY_TEST_PLAYBACK_NAV_ONLY") == "1")
+{
+    Console.WriteLine("== Playback navigation & ordering isolated verification ==");
+    EmbyLauncher.Tests.PlaybackNavigationTests.Run(Check);
+    Console.WriteLine();
+    Console.WriteLine($"RESULT: {passed} passed, {failures.Count} failed");
+    if (failures.Count > 0) Console.WriteLine("Failures: " + string.Join("; ", failures));
+    return failures.Count > 0 ? 1 : 0;
+}
+
 static (int Status, string Body, Dictionary<string, string> Headers) RemoteHttp(int port, string method,
     string path, string? json = null, Dictionary<string, string>? headers = null)
 {
@@ -881,10 +917,17 @@ Check("Video player shows chapter markers on the timeline and keeps chapter navi
     timelineSyncVm.Contains("NextChapterAsync") &&
     timelineSyncVm.Contains("GoToChapterAsync") &&
     timelineSyncVm.Contains("SeekAsync(target.Value)"));
-Check("Immersive player has rounded 16:9 stage, transient feedback and expandable volume",
+Check("Immersive player fills the window edge-to-edge with a full-bleed video surface",
     videoPlayerXaml.Contains("x:Name=\"VideoFrame\"") &&
-    videoPlayerXaml.Contains("RoundedCornerMask") &&
+    !videoPlayerXaml.Contains("RoundedCornerMask") &&
+    !videoPlayerXaml.Contains("x:Name=\"VideoFrameHalo\"") &&
+    !videoPlayerXaml.Contains("x:Name=\"VideoFrameBorder\"") &&
+    videoPlayerXaml.Contains("x:Name=\"VideoSurface\" HorizontalAlignment=\"Stretch\" VerticalAlignment=\"Stretch\"") &&
     videoPlayerCode.Contains("UpdateFrameLayout") &&
+    videoPlayerCode.Contains("VideoFrame.Width = double.NaN") &&
+    videoPlayerCode.Contains("VideoSurface.Margin = new Thickness(0)") &&
+    timelineSyncVm.Contains("status.EngineEpoch <= _openStatusEpoch") &&
+    timelineSyncVm.Contains("_openStatusEpoch = _engine.Epoch") &&
     videoPlayerXaml.Contains("x:Name=\"PlaybackFeedback\"") &&
     videoPlayerCode.Contains("ShowPlaybackFeedback") &&
     videoPlayerXaml.Contains("x:Name=\"VolumeArea\"") &&
@@ -3137,7 +3180,8 @@ try
     // The settings center must expose every requested section.
     var sectionKeys = smokeMain.SettingsVm.Navigation.Select(n => n.Key).ToList();
     Check("Settings center exposes all groups and sections",
-        sectionKeys.Count == 27 &&
+        sectionKeys.Count == 28 &&
+        sectionKeys.Contains("server-storage") &&
         sectionKeys.Contains("app-general") && sectionKeys.Contains("app-playback") &&
         sectionKeys.Contains("app-keyboard") && sectionKeys.Contains("app-remote-controls") &&
         sectionKeys.Contains("app-users") && sectionKeys.Contains("app-players") &&
@@ -3571,6 +3615,14 @@ Console.WriteLine("== Persistence, security, migration & backup regression tests
 PersistenceRegressionTests.Run(Check);
 
 Console.WriteLine();
+Console.WriteLine("== Playback navigation, queue ordering & library preferences ==");
+EmbyLauncher.Tests.PlaybackNavigationTests.Run(Check);
+
+Console.WriteLine();
+Console.WriteLine("== Storage manager, deletion and library refresh ==");
+EmbyLauncher.Tests.StorageFeatureTests.Run(Check);
+
+Console.WriteLine();
 Console.WriteLine($"RESULT: {passed} passed, {failures.Count} failed");
 if (failures.Count > 0)
 {
@@ -3622,6 +3674,7 @@ internal sealed class StubEmbyServer : IDisposable
     public int Port { get; }
     public string Url => $"http://127.0.0.1:{Port}";
     public volatile bool FailPlaybackReports;
+    public volatile int PlaybackReportDelayMs;
     public IReadOnlyList<(string Method, string Path, string Body)> Requests
     {
         get { lock (_requestSync) return _requests.ToList(); }
@@ -3684,6 +3737,13 @@ internal sealed class StubEmbyServer : IDisposable
 
             lock (_requestSync) _requests.Add((method, path, bodyText));
             var (status, json) = Route(method, path, token, bodyText);
+            var reportDelay = PlaybackReportDelayMs;
+            if (reportDelay > 0 && method == "POST" &&
+                path.StartsWith("/Sessions/Playing", StringComparison.OrdinalIgnoreCase))
+            {
+                try { await Task.Delay(reportDelay, ct); }
+                catch (OperationCanceledException) { return; }
+            }
             var payload = Encoding.UTF8.GetBytes(json);
             var reason = status switch
             {

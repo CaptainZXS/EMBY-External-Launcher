@@ -119,6 +119,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
     private int _currentChapterIndex = -1;
     private string _selectedPlaybackRate = "1x";
     private bool _isOpening;
+    private long _openStatusEpoch;
     private bool _isAdvancing;
     private bool _lastForceTranscode;
     private PlaybackSource? _lastSource;
@@ -129,6 +130,8 @@ public sealed class VideoPlayerViewModel : ObservableObject
     private BaseItemDto? _previousAdjacent;
     private bool _isFilterPanelOpen;
     private string _queueFilterText = string.Empty;
+    private int _adjacentVersion;
+    private bool _canLazyResolveQueue;
 
     public VideoPlayerViewModel(AppPlaybackFacade playback, PlaybackEngineRouter router,
         LibVlcEngine engine, MainViewModel main, AppLogger logger)
@@ -549,6 +552,9 @@ public sealed class VideoPlayerViewModel : ObservableObject
         {
             if (!Set(ref _queueFilterText, value ?? string.Empty)) return;
             RefreshFilteredQueue();
+            // The filter narrows the actual navigation queue, so Previous/Next
+            // availability and Timeline Sync previews follow the filtered view.
+            _ = UpdateAdjacentStateAsync();
         }
     }
 
@@ -564,12 +570,8 @@ public sealed class VideoPlayerViewModel : ObservableObject
     private void RefreshFilteredQueue()
     {
         FilteredQueue.Clear();
-        var term = QueueFilterText.Trim();
-        foreach (var item in _queue)
+        foreach (var item in PlaybackOrdering.FilterByTitle(_queue, QueueFilterText))
         {
-            if (term.Length > 0 &&
-                !(item.Name ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase))
-                continue;
             var isCurrent = _item is not null && SameItemId(item.Id, _item.Id);
             FilteredQueue.Add(new QueueVideoOption(item, isCurrent));
         }
@@ -817,6 +819,10 @@ public sealed class VideoPlayerViewModel : ObservableObject
         if (_isOpening) return;
         IsAdvancing = true;
         _isOpening = true;
+        // Ignore status snapshots from the media that was open before this
+        // attempt; only snapshots with a newer engine epoch describe the
+        // media currently being opened.
+        _openStatusEpoch = _engine.Epoch;
         ClearError();
         IsLoading = true;
         IsPlaying = false;
@@ -896,6 +902,11 @@ public sealed class VideoPlayerViewModel : ObservableObject
                 if (!HasError)
                     SetError(new PlaybackErrorInfo(PlaybackErrorKind.MediaUnavailable,
                         "The media could not be started. The Emby server may not have a playable source for this item.", true));
+                // Keep Previous/Next usable from a failed target by restoring
+                // the adjacent flags/previews against the preserved queue.
+                if (!preserveQueue && string.IsNullOrWhiteSpace(PlaybackContextName))
+                    await ResolvePlaybackQueueAsync(full, queue, contextFolder);
+                await UpdateAdjacentStateAsync();
                 return;
             }
 
@@ -909,6 +920,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
             }
 
             await ApplyVolumeAsync(Volume, IsMuted, persist: false);
+            IsLoading = false;
             IsPaused = false;
             IsPlaying = true;
             if (!preserveQueue)
@@ -924,6 +936,10 @@ public sealed class VideoPlayerViewModel : ObservableObject
         {
             _isOpening = false;
             IsAdvancing = false;
+            // Never leave the loading veil stuck if the open ended without a
+            // status snapshot (failure, cancellation, or early return).
+            IsLoading = false;
+            OnPropertyChanged(nameof(IsBusySwitching));
         }
     }
 
@@ -1128,6 +1144,11 @@ public sealed class VideoPlayerViewModel : ObservableObject
 
     private void OnStatus(object? sender, PlaybackStatusSnapshot status)
     {
+        // Ignore snapshots emitted for the previous media while a switch is in
+        // progress. Custom engines without epoch tracking report 0 and keep
+        // the previous behavior.
+        if (_isOpening && status.EngineEpoch > 0 && status.EngineEpoch <= _openStatusEpoch)
+            return;
         RunOnUi(() =>
         {
             if (status.DurationTicks > 0) DurationTicks = status.DurationTicks;
@@ -1317,14 +1338,33 @@ public sealed class VideoPlayerViewModel : ObservableObject
         string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Resolve the ordered items in the folder/series the video started from.
-    /// A caller-supplied queue is kept when folder resolution is unavailable,
-    /// but the real folder context is preferred so Previous/Next stay inside
-    /// the originating video folder even after navigating other pages.
+    /// Resolve the ordered playback context. A caller-supplied queue (from
+    /// Home, Library, search, a collection or a folder, already filtered and
+    /// ordered with Sequential / Random / Date Edited) is authoritative and is
+    /// preserved exactly. Only when no queue was supplied does the player fall
+    /// back to resolving the series episodes or folder from Emby.
     /// </summary>
     private async Task ResolvePlaybackQueueAsync(BaseItemDto full,
         IReadOnlyList<BaseItemDto>? suppliedQueue, BaseItemDto? contextFolder)
     {
+        _canLazyResolveQueue = false;
+        if (PlaybackQueueNavigator.TryPreserveSuppliedQueue(suppliedQueue, full, out var preserved))
+        {
+            _canLazyResolveQueue = false;
+            _queue.Clear();
+            _queue.AddRange(preserved);
+            var contextName = contextFolder?.Name;
+            if (string.IsNullOrWhiteSpace(contextName) &&
+                string.Equals(full.Type, "Episode", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(full.SeriesName))
+                contextName = full.SeriesName;
+            NotifyQueueChanged(contextFolder?.Id ?? full.ParentId, contextName);
+            _logger.Info("Playback",
+                $"Playback context: {preserved.Count} item(s) preserved from the launch queue" +
+                (string.IsNullOrWhiteSpace(contextName) ? "." : $" ('{contextName}')."));
+            return;
+        }
+
         var api = _main.Connection.Api;
         var folderId = !string.IsNullOrWhiteSpace(contextFolder?.Id)
             ? contextFolder!.Id
@@ -1345,14 +1385,10 @@ public sealed class VideoPlayerViewModel : ObservableObject
                 if (_seriesEpisodes.Any(e => SameItemId(e.Id, full.Id)))
                 {
                     var episodes = PlaybackQueueNavigator.NormalizeVideoQueue(_seriesEpisodes, full);
+                    _canLazyResolveQueue = false;
                     _queue.Clear();
                     _queue.AddRange(episodes);
-                    _contextFolderId = "series:" + full.SeriesId;
-                    _contextFolderName = full.SeriesName ?? folderName;
-                    OnPropertyChanged(nameof(PlaybackContextName));
-                    OnPropertyChanged(nameof(PlaybackContextToolTip));
-                    OnPropertyChanged(nameof(PlaybackContextDisplayName));
-                    RefreshFilteredQueue();
+                    NotifyQueueChanged("series:" + full.SeriesId, full.SeriesName ?? folderName);
                     _logger.Info("Playback",
                         $"Playback context: {episodes.Count} episode(s) from series '{_contextFolderName}'.");
                     return;
@@ -1380,15 +1416,11 @@ public sealed class VideoPlayerViewModel : ObservableObject
                     var raw = result?.Items ?? new List<BaseItemDto>();
                     if (!raw.Any(c => SameItemId(c.Id, full.Id))) continue;
                     var children = PlaybackQueueNavigator.NormalizeVideoQueue(raw, full);
+                    _canLazyResolveQueue = false;
                     _queue.Clear();
                     _queue.AddRange(children);
-                    _contextFolderId = folderId;
-                    if (string.IsNullOrWhiteSpace(_contextFolderName))
-                        _contextFolderName = folderName;
-                    OnPropertyChanged(nameof(PlaybackContextName));
-                    OnPropertyChanged(nameof(PlaybackContextToolTip));
-                    OnPropertyChanged(nameof(PlaybackContextDisplayName));
-                    RefreshFilteredQueue();
+                    NotifyQueueChanged(folderId, string.IsNullOrWhiteSpace(_contextFolderName)
+                        ? folderName : _contextFolderName);
                     _logger.Info("Playback",
                         $"Playback context: {children.Count} video(s) from folder '{_contextFolderName ?? folderId}'.");
                     return;
@@ -1408,6 +1440,20 @@ public sealed class VideoPlayerViewModel : ObservableObject
             if (fallback.Count == 0) fallback.Add(full);
             _queue.AddRange(fallback);
         }
+        // Server folder/series resolution failed for an unsupplied single-item
+        // context: retry lazily on the next Previous/Next request. A supplied
+        // queue (even a one-item filtered collection) is never replaced.
+        _canLazyResolveQueue = suppliedQueue is null && _queue.Count <= 1;
+        OnPropertyChanged(nameof(PlaybackContextName));
+        OnPropertyChanged(nameof(PlaybackContextToolTip));
+        OnPropertyChanged(nameof(PlaybackContextDisplayName));
+        RefreshFilteredQueue();
+    }
+
+    private void NotifyQueueChanged(string? contextId, string? contextName)
+    {
+        _contextFolderId = contextId;
+        _contextFolderName = contextName;
         OnPropertyChanged(nameof(PlaybackContextName));
         OnPropertyChanged(nameof(PlaybackContextToolTip));
         OnPropertyChanged(nameof(PlaybackContextDisplayName));
@@ -1418,21 +1464,26 @@ public sealed class VideoPlayerViewModel : ObservableObject
     {
         if (_item is null) return null;
 
-        // The maintained folder/series queue is authoritative. At its boundary
-        // there is no neighbour; do not silently jump to another collection.
+        // The maintained ordered queue is authoritative. At its boundary there
+        // is no neighbour; do not silently jump to another collection. The
+        // in-player title filter narrows the queue used for navigation while
+        // preserving the original ordering.
         if (_queue.Count > 0 && _queue.Any(i => SameItemId(i.Id, _item.Id)))
         {
-            var adjacent = PlaybackQueueNavigator.Adjacent(_queue, _item.Id, delta);
+            var adjacent = PlaybackQueueNavigator.Navigate(_queue, _item.Id, delta,
+                HasQueueFilter ? QueueFilterText : null);
             if (adjacent is not null) return adjacent;
+            if (HasQueueFilter) return null;
             if (_queue.Count > 1) return null;
         }
 
         // A single-item context may be a queue that could not resolve initially
         // (for example a remote command opened the player directly). Resolve it
-        // lazily and retry before reporting no neighbour.
-        if (_queue.Count <= 1)
+        // lazily and retry before reporting no neighbour. Never resolve while a
+        // filter view is active, because that would replace the queue.
+        if (_canLazyResolveQueue && !HasQueueFilter && _queue.Count <= 1)
         {
-            await ResolvePlaybackQueueAsync(_item, _queue.ToList(), null);
+            await ResolvePlaybackQueueAsync(_item, null, null);
             if (_queue.Count > 1)
                 return PlaybackQueueNavigator.Adjacent(_queue, _item.Id, delta);
         }
@@ -1442,8 +1493,13 @@ public sealed class VideoPlayerViewModel : ObservableObject
 
     private async Task UpdateAdjacentStateAsync()
     {
-        _nextAdjacent = await FindAdjacentAsync(1);
-        _previousAdjacent = await FindAdjacentAsync(-1);
+        var version = ++_adjacentVersion;
+        var next = await FindAdjacentAsync(1);
+        if (version != _adjacentVersion) return;
+        var previous = await FindAdjacentAsync(-1);
+        if (version != _adjacentVersion) return;
+        _nextAdjacent = next;
+        _previousAdjacent = previous;
         CanNextVideo = _nextAdjacent is not null;
         CanPreviousVideo = _previousAdjacent is not null;
         RefreshAdjacentPreview();
@@ -1452,7 +1508,7 @@ public sealed class VideoPlayerViewModel : ObservableObject
 
     private async Task NavigateAdjacentAsync(int delta)
     {
-        if (_isAdvancing || _item is null) return;
+        if (_isAdvancing || _isOpening || _item is null) return;
         IsAdvancing = true;
         try
         {

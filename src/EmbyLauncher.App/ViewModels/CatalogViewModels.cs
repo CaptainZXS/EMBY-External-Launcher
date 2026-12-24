@@ -1084,6 +1084,11 @@ public sealed class LibraryViewModel : ObservableObject
     private string _selectedPlayedFilter = "All";
     private string _genreFilter = string.Empty;
     private string _yearFilter = string.Empty;
+    private string _playbackSort = PlaybackOrdering.SequentialLabel;
+    private int _playbackOrderSeed = Random.Shared.Next();
+    private List<BaseItemDto>? _orderedCollection;
+    private string? _orderedCollectionKey;
+    private string? _libraryPrefsKey;
     private CancellationTokenSource? _loadCts;
     private int _loadGeneration;
     private bool _suppressCriteriaReload;
@@ -1150,6 +1155,30 @@ public sealed class LibraryViewModel : ObservableObject
     public string[] SortOrders => new[] { "Ascending", "Descending" };
     public string[] FilterTypes => new[] { "All", "Movies", "Series", "Episodes", "Albums", "Songs", "Music Videos", "Box Sets", "Videos" };
     public string[] PlayedFilters => new[] { "All", "Unplayed", "Played", "Favorites" };
+
+    /// <summary>Sort By options controlling the actual collection and playback queue order.</summary>
+    public string[] PlaybackSortOptions => PlaybackOrdering.Options;
+
+    /// <summary>
+    /// Playback ordering for the current collection: Sequential (original
+    /// Library/folder order), Random (seeded shuffle without repetitions) or
+    /// Date Edited (most recently modified first). Applied to both the loaded
+    /// collection and the ordered queue passed to Previous/Next.
+    /// </summary>
+    public string PlaybackSort
+    {
+        get => _playbackSort;
+        set
+        {
+            var normalized = PlaybackOrdering.Normalize(value);
+            if (!Set(ref _playbackSort, normalized)) return;
+            if (PlaybackOrdering.Parse(normalized) == PlaybackSortMode.Random)
+                _playbackOrderSeed = NewPlaybackOrderSeed();
+            InvalidateOrderedCollection();
+            PersistLibraryPreferences();
+            TriggerCriteriaReload();
+        }
+    }
 
     public string SearchText { get => _searchText; set => Set(ref _searchText, value); }
 
@@ -1284,13 +1313,26 @@ public sealed class LibraryViewModel : ObservableObject
     {
         if (obj is ItemTile tile && _main.Connection.Playback is not null)
         {
+            await EnsurePlaybackCollectionLoadedAsync();
             var context = CurrentFolderContext();
             await _main.PlayItemAsync(tile.Item, false, PlayableVideoItems(), context);
         }
     });
 
-    private List<BaseItemDto> PlayableVideoItems() =>
-        PlaybackQueueNavigator.NormalizeVideoQueue(Items.Select(t => t.Item).ToList());
+    /// <summary>
+    /// Ordered video items for Previous/Next. Uses the whole filtered collection
+    /// in the selected Playback Sort order when available (so the queue matches
+    /// the loaded collection rather than only the current page), falling back
+    /// to the visible page before the collection has been fetched.
+    /// </summary>
+    public List<BaseItemDto> PlayableVideoItems()
+    {
+        var source = _orderedCollection is not null &&
+                     string.Equals(_orderedCollectionKey, BuildOrderedCollectionKey(), StringComparison.Ordinal)
+            ? _orderedCollection
+            : Items.Select(t => t.Item).ToList();
+        return PlaybackQueueNavigator.NormalizeVideoQueue(source);
+    }
 
     private BaseItemDto? CurrentFolderContext() =>
         _currentFolder is { Id: not null } folder ? folder : null;
@@ -1334,7 +1376,12 @@ public sealed class LibraryViewModel : ObservableObject
         tile.ApplyUserData(played: next);
     });
     public ICommand SearchCommand => new RelayCommand(async _ => { PageIndex = 0; await LoadItemsAsync(); });
-    public ICommand ApplyFiltersCommand => new RelayCommand(async _ => { PageIndex = 0; await LoadItemsAsync(); });
+    public ICommand ApplyFiltersCommand => new RelayCommand(async _ =>
+    {
+        PageIndex = 0;
+        PersistLibraryPreferences();
+        await LoadItemsAsync();
+    });
     public ICommand ClearFiltersCommand => new RelayCommand(async _ =>
     {
         _suppressCriteriaReload = true;
@@ -1348,12 +1395,15 @@ public sealed class LibraryViewModel : ObservableObject
             PageIndex = 0;
         }
         finally { _suppressCriteriaReload = false; }
+        PersistLibraryPreferences();
         OnPropertyChanged(nameof(EmptyMessage));
         await LoadItemsAsync();
     });
     public ICommand RefreshCommand => new RelayCommand(async _ =>
     {
         _folderCache.Clear();
+        InvalidateOrderedCollection();
+        _playbackOrderSeed = NewPlaybackOrderSeed();
         CancelCurrentLoad();
         await RunExclusiveAsync(async () =>
         {
@@ -1372,6 +1422,7 @@ public sealed class LibraryViewModel : ObservableObject
             _path.RemoveRange(crumb.PathIndex + 1, _path.Count - (crumb.PathIndex + 1));
         _currentFolder = _path[^1];
         PageIndex = 0;
+        InvalidateOrderedCollection();
         UpdateBreadcrumbs();
         await RestoreCurrentOrLoadAsync(pushHistory: false);
     });
@@ -1409,6 +1460,7 @@ public sealed class LibraryViewModel : ObservableObject
         _path.RemoveAt(_path.Count - 1);
         _currentFolder = _path[^1];
         PageIndex = 0;
+        InvalidateOrderedCollection();
         UpdateBreadcrumbs();
         await RestoreCurrentOrLoadAsync(pushHistory: false);
     });
@@ -1451,7 +1503,8 @@ public sealed class LibraryViewModel : ObservableObject
 
     private string CurrentCriteriaKey() =>
         string.Join("|", SearchText.Trim(), SelectedFilterType, SelectedPlayedFilter,
-            GenreFilter.Trim(), YearFilter.Trim(), SortBy, SortOrder);
+            GenreFilter.Trim(), YearFilter.Trim(), SortBy, SortOrder, _playbackSort,
+            PlaybackOrdering.Parse(_playbackSort) == PlaybackSortMode.Random ? _playbackOrderSeed : 0);
 
     private string CacheKeyFor(IReadOnlyList<BaseItemDto> path, int pageIndex) =>
         string.Join("/", path.Select(p => p.Id ?? string.Empty)) + "#" + pageIndex + "#" +
@@ -1520,10 +1573,77 @@ public sealed class LibraryViewModel : ObservableObject
     private void TriggerCriteriaReload()
     {
         if (_suppressCriteriaReload || _currentFolder is null) return;
+        if (PlaybackOrdering.Parse(_playbackSort) == PlaybackSortMode.Random)
+            _playbackOrderSeed = NewPlaybackOrderSeed();
+        InvalidateOrderedCollection();
+        PersistLibraryPreferences();
         SaveCurrentCache();
         PageIndex = 0;
         OnPropertyChanged(nameof(EmptyMessage));
         _ = LoadItemsAsync();
+    }
+
+    // ---------------------------------------------- library preferences / ordering
+
+    private static int NewPlaybackOrderSeed() => Random.Shared.Next(1, int.MaxValue);
+
+    private void InvalidateOrderedCollection()
+    {
+        _orderedCollection = null;
+        _orderedCollectionKey = null;
+    }
+
+    private string BuildOrderedCollectionKey() =>
+        string.Join("/", _path.Select(p => p.Id ?? string.Empty)) + "#" + CurrentCriteriaKey();
+
+    private void LoadLibraryPreferences()
+    {
+        var prefs = _main.Settings.GetLibraryPreferences(_main.Connection.Profile,
+            _main.Connection.ServerId, _main.Connection.User?.Id);
+        _suppressCriteriaReload = true;
+        try
+        {
+            _sortBy = SortOptions.Contains(prefs.SortBy) ? prefs.SortBy : "DateCreated";
+            _sortOrder = SortOrders.Contains(prefs.SortOrder) ? prefs.SortOrder : "Ascending";
+            _selectedFilterType = FilterTypes.Contains(prefs.FilterType) ? prefs.FilterType : "All";
+            _selectedPlayedFilter = PlayedFilters.Contains(prefs.PlayedFilter) ? prefs.PlayedFilter : "All";
+            _genreFilter = prefs.Genre ?? string.Empty;
+            _yearFilter = prefs.Year ?? string.Empty;
+            _playbackSort = PlaybackOrdering.Normalize(prefs.PlaybackSort);
+            _playbackOrderSeed = NewPlaybackOrderSeed();
+        }
+        finally { _suppressCriteriaReload = false; }
+        InvalidateOrderedCollection();
+        OnPropertyChanged(nameof(SortBy));
+        OnPropertyChanged(nameof(SortOrder));
+        OnPropertyChanged(nameof(SelectedFilterType));
+        OnPropertyChanged(nameof(SelectedPlayedFilter));
+        OnPropertyChanged(nameof(GenreFilter));
+        OnPropertyChanged(nameof(YearFilter));
+        OnPropertyChanged(nameof(PlaybackSort));
+    }
+
+    private void PersistLibraryPreferences()
+    {
+        try
+        {
+            var prefs = _main.Settings.GetLibraryPreferences(_main.Connection.Profile,
+                _main.Connection.ServerId, _main.Connection.User?.Id);
+            prefs.FilterType = _selectedFilterType;
+            prefs.PlayedFilter = _selectedPlayedFilter;
+            prefs.Genre = _genreFilter ?? string.Empty;
+            prefs.Year = _yearFilter ?? string.Empty;
+            prefs.SortBy = _sortBy;
+            prefs.SortOrder = _sortOrder;
+            prefs.PlaybackSort = _playbackSort;
+            var save = _main.Settings.Save();
+            if (!save.Success)
+                _main.Logger.Warning("Library", "Could not save library preferences: " + save.Error);
+        }
+        catch (Exception ex)
+        {
+            _main.Logger.Warning("Library", "Could not save library preferences: " + ex.Message);
+        }
     }
 
     private Task GoHomeAsync() => ShowRootAsync();
@@ -1567,15 +1687,15 @@ public sealed class LibraryViewModel : ObservableObject
         PageIndex = 0;
         _scrollOffset = 0;
         _selectedLibrary = null;
+        InvalidateOrderedCollection();
         OnPropertyChanged(nameof(SelectedLibrary));
+        // Filter preferences (media type, played, genre, year, sort and the
+        // playback Sort By mode) persist across navigation; only the transient
+        // search text is cleared when returning to the library root.
         _suppressCriteriaReload = true;
         try
         {
             SearchText = string.Empty;
-            SelectedFilterType = "All";
-            SelectedPlayedFilter = "All";
-            GenreFilter = string.Empty;
-            YearFilter = string.Empty;
         }
         finally { _suppressCriteriaReload = false; }
         UpdateBreadcrumbs();
@@ -1643,6 +1763,12 @@ public sealed class LibraryViewModel : ObservableObject
             _currentFolder = null;
             Items.Clear();
             Breadcrumbs.Clear();
+            InvalidateOrderedCollection();
+        }
+        if (!string.Equals(_libraryPrefsKey, key, StringComparison.OrdinalIgnoreCase))
+        {
+            _libraryPrefsKey = key;
+            LoadLibraryPreferences();
         }
         if (_viewsLoaded && !reloadViews) return true;
 
@@ -1729,14 +1855,13 @@ public sealed class LibraryViewModel : ObservableObject
         }
         PageIndex = 0;
         _scrollOffset = 0;
+        InvalidateOrderedCollection();
+        // Keep the applied filter and Sort By preferences across folder /
+        // library navigation; only transient search text is cleared.
         _suppressCriteriaReload = true;
         try
         {
             SearchText = string.Empty;
-            SelectedFilterType = "All";
-            SelectedPlayedFilter = "All";
-            GenreFilter = string.Empty;
-            YearFilter = string.Empty;
         }
         finally { _suppressCriteriaReload = false; }
         UpdateBreadcrumbs();
@@ -1750,6 +1875,7 @@ public sealed class LibraryViewModel : ObservableObject
         {
             if (_main.Connection.Playback is not null)
             {
+                await EnsurePlaybackCollectionLoadedAsync();
                 var context = CurrentFolderContext();
                 await _main.PlayItemAsync(item, false, PlayableVideoItems(), context);
             }
@@ -1871,6 +1997,90 @@ public sealed class LibraryViewModel : ObservableObject
         return RunExclusiveAsync(() => LoadItemsCoreAsync(pushHistory));
     }
 
+    /// <summary>Builds the Emby query for the current folder and filter criteria.</summary>
+    private ItemQuery? CreateItemsQuery(int startIndex, int limit)
+    {
+        if (_currentFolder is null) return null;
+        var searching = !string.IsNullOrWhiteSpace(SearchText);
+        var filtered = SelectedFilterType != "All" || SelectedPlayedFilter != "All"
+                       || !string.IsNullOrWhiteSpace(GenreFilter) || !string.IsNullOrWhiteSpace(YearFilter);
+        var includeType = MapFilterType(SelectedFilterType) ?? DefaultChildType(_currentFolder);
+        var recursive = searching || filtered || (IsLibraryRoot(_currentFolder) && includeType is not null);
+        return new ItemQuery
+        {
+            ParentId = _currentFolder.Id,
+            StartIndex = startIndex,
+            Limit = limit,
+            SortBy = SortBy,
+            SortOrder = SortOrder,
+            SearchTerm = searching ? SearchText.Trim() : null,
+            IncludeItemTypes = includeType,
+            IsPlayed = SelectedPlayedFilter == "Played" ? true
+                : SelectedPlayedFilter == "Unplayed" ? false : null,
+            IsFavorite = SelectedPlayedFilter == "Favorites" ? true : null,
+            Genres = string.IsNullOrWhiteSpace(GenreFilter) ? null : GenreFilter.Trim(),
+            Years = string.IsNullOrWhiteSpace(YearFilter) ? null : YearFilter.Trim(),
+            Recursive = recursive
+        };
+    }
+
+    /// <summary>
+    /// Fetch every item matching the current collection criteria using paged
+    /// Emby queries. Used for Random / Date Edited ordering and for building the
+    /// full ordered queue passed to the player.
+    /// </summary>
+    private async Task<List<BaseItemDto>> FetchAllFilteredItemsAsync(EmbyApiClient api, CancellationToken ct)
+    {
+        var all = new List<BaseItemDto>();
+        const int chunk = 500;
+        for (var start = 0; start < 100_000; start += chunk)
+        {
+            ct.ThrowIfCancellationRequested();
+            var query = CreateItemsQuery(start, chunk);
+            if (query is null) break;
+            var result = await api.GetItemsAsync(query, ct);
+            ct.ThrowIfCancellationRequested();
+            var items = result?.Items ?? new List<BaseItemDto>();
+            if (items.Count == 0) break;
+            all.AddRange(items);
+            var total = result?.TotalRecordCount ?? all.Count;
+            if (all.Count >= total) break;
+        }
+        return all;
+    }
+
+    /// <summary>
+    /// Prepare the full ordered collection for the current filters and Sort By
+    /// mode before launching playback. When the mode is Sequential the Emby
+    /// server order is preserved; Random and Date Edited apply the same pure
+    /// ordering used by the Library view.
+    /// </summary>
+    public async Task EnsurePlaybackCollectionLoadedAsync()
+    {
+        var api = _main.Connection.Api;
+        if (api is null || _currentFolder is null)
+        {
+            InvalidateOrderedCollection();
+            return;
+        }
+        var key = BuildOrderedCollectionKey();
+        if (_orderedCollection is not null &&
+            string.Equals(_orderedCollectionKey, key, StringComparison.Ordinal))
+            return;
+        try
+        {
+            var all = await FetchAllFilteredItemsAsync(api, CancellationToken.None);
+            var ordered = PlaybackOrdering.Order(all, PlaybackOrdering.Parse(_playbackSort), _playbackOrderSeed);
+            if (!string.Equals(BuildOrderedCollectionKey(), key, StringComparison.Ordinal)) return;
+            _orderedCollection = ordered;
+            _orderedCollectionKey = key;
+        }
+        catch (Exception ex)
+        {
+            _main.Logger.Warning("Library", "Could not build the playback queue: " + ex.Message);
+        }
+    }
+
     private async Task LoadItemsCoreAsync(bool pushHistory = false)
     {
         var api = _main.Connection.Api;
@@ -1889,46 +2099,40 @@ public sealed class LibraryViewModel : ObservableObject
         ErrorText = string.Empty;
         try
         {
-            var searching = !string.IsNullOrWhiteSpace(SearchText);
-            var filtered = SelectedFilterType != "All" || SelectedPlayedFilter != "All"
-                           || !string.IsNullOrWhiteSpace(GenreFilter) || !string.IsNullOrWhiteSpace(YearFilter);
-            var includeType = MapFilterType(SelectedFilterType) ?? DefaultChildType(_currentFolder);
-            var recursive = searching || filtered || (IsLibraryRoot(_currentFolder) && includeType is not null);
-
-            var query = new ItemQuery
+            var query = CreateItemsQuery(PageIndex * PageSize, PageSize);
+            if (query is null) return;
+            var sortMode = PlaybackOrdering.Parse(_playbackSort);
+            List<BaseItemDto> pageItems;
+            if (sortMode == PlaybackSortMode.Sequential)
             {
-                ParentId = _currentFolder.Id,
-                StartIndex = PageIndex * PageSize,
-                Limit = PageSize,
-                SortBy = SortBy,
-                SortOrder = SortOrder,
-                SearchTerm = searching ? SearchText.Trim() : null,
-                IncludeItemTypes = includeType,
-                IsPlayed = SelectedPlayedFilter == "Played" ? true
-                    : SelectedPlayedFilter == "Unplayed" ? false : null,
-                IsFavorite = SelectedPlayedFilter == "Favorites" ? true : null,
-                Genres = string.IsNullOrWhiteSpace(GenreFilter) ? null : GenreFilter.Trim(),
-                Years = string.IsNullOrWhiteSpace(YearFilter) ? null : YearFilter.Trim(),
-                Recursive = recursive
-            };
-
-            var result = await api.GetItemsAsync(query, ct);
-            ct.ThrowIfCancellationRequested();
+                var result = await api.GetItemsAsync(query, ct);
+                ct.ThrowIfCancellationRequested();
+                pageItems = result?.Items ?? new List<BaseItemDto>();
+                _totalItems = result?.TotalRecordCount ?? pageItems.Count;
+                InvalidateOrderedCollection();
+            }
+            else
+            {
+                // Random and Date Edited need the whole filtered collection so
+                // paging and the playback queue share the same real ordering.
+                var all = await FetchAllFilteredItemsAsync(api, ct);
+                ct.ThrowIfCancellationRequested();
+                var ordered = PlaybackOrdering.Order(all, sortMode, _playbackOrderSeed);
+                _orderedCollection = ordered;
+                _orderedCollectionKey = BuildOrderedCollectionKey();
+                _totalItems = ordered.Count;
+                pageItems = ordered.Skip(PageIndex * PageSize).Take(PageSize).ToList();
+            }
 
             var cache = ImageCacheFactory.Create(api, _main);
             var requestWidth = ComputeArtworkRequestWidth(_tileWidth);
             var newTiles = new List<ItemTile>();
-            if (result is not null)
+            foreach (var item in pageItems)
             {
-                _totalItems = result.TotalRecordCount ?? result.Items.Count;
-                foreach (var item in result.Items)
-                {
-                    var tile = new ItemTile(item);
-                    ApplyLibraryMetrics(tile);
-                    newTiles.Add(tile);
-                }
+                var tile = new ItemTile(item);
+                ApplyLibraryMetrics(tile);
+                newTiles.Add(tile);
             }
-            else _totalItems = 0;
 
             if (generation != _loadGeneration) return;
             CancelArtworkReload();

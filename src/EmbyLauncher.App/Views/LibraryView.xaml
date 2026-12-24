@@ -249,8 +249,18 @@
                       Height="32" Width="106" Margin="0,0,8,6" ToolTip="Played / favorite filter"/>
             <TextBox Text="{Binding GenreFilter, UpdateSourceTrigger=PropertyChanged}" Height="32" Width="104"
                      Margin="0,0,8,6" ToolTip="Genre"/>
-            <TextBox Text="{Binding YearFilter, UpdateSourceTrigger=PropertyChanged}" Height="32" Width="76"
-                     Margin="0,0,8,6" ToolTip="Year"/>
+            <StackPanel Margin="0,0,8,6" VerticalAlignment="Top">
+                <TextBox Text="{Binding YearFilter, UpdateSourceTrigger=PropertyChanged}" Height="32" Width="76"
+                         HorizontalAlignment="Left" ToolTip="Year"/>
+                <!-- Playback Sort By sits directly beneath the date/year filter. -->
+                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                    <TextBlock Text="Sort By" FontSize="10.5" Foreground="{StaticResource MutedBrush}"
+                               VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <ComboBox ItemsSource="{Binding PlaybackSortOptions}" SelectedItem="{Binding PlaybackSort}"
+                              Height="30" Width="118" ToolTip="Playback order used by Previous/Next: Sequential (original order), Random or Date Edited"
+                              AutomationProperties.Name="Sort By"/>
+                </StackPanel>
+            </StackPanel>
             <Button Content="Apply" Style="{StaticResource FlatToolbarButton}" Height="32" Margin="0,0,4,6"
                     Command="{Binding ApplyFiltersCommand}"/>
             <Button Content="Clear" Style="{StaticResource FlatToolbarButton}" Height="32" Margin="0,0,10,6"

@@ -98,14 +98,22 @@ recorded in a locator so restarts do not silently switch to an empty store.
   Libraries, Continue Watching, Recently Added, Favorites and Recently Watched.
 - **Libraries** – hierarchical browser (library → show → season → episode,
   movies, music), with search, sorting, type/played/favorite/genre/year
-  filters, pagination and grid/list views.
+  filters, pagination and grid/list views. Filters and sort preferences persist
+  per Emby account. A **Sort By** control beneath the Year filter selects the
+  playback order used by the ordered Next/Previous queue: **Sequential**
+  (original library/folder order), **Random** (seeded shuffle without
+  repetitions) or **Date Edited** (most recently modified first).
 - **Search** – server-side search across movies, shows, episodes, music and
   people.
 - **Details** – artwork, overview, ratings, cast/crew, studios, file and stream
   information (resolution, codecs, bitrate, frame rate, audio/subtitle tracks),
   plus play/favorite/watched actions.
 - **Settings** – a three-group settings center (Emby web settings, user
-  preferences, Emby server settings) with a secondary sidebar.
+  preferences, Emby server settings) with a secondary sidebar. **Settings → Storage**
+  shows indexed media sizes by library, folder and file from real Emby metadata,
+  with filters/sorting/multi-selection, confirmed server-side deletion and a
+  working **Refresh Library** workflow that reports real Emby scan-task progress
+  (see `Documentation/STORAGE_MANAGER.md`).
 
 ## Playback
 
@@ -114,6 +122,14 @@ single LibVLC engine (`LibVLCSharp` 3.10.2 with `VideoLAN.LibVLC.Windows`
 3.0.24). The video player offers seek, volume/mute, audio/subtitle track
 selection, fullscreen and keyboard controls; the music player offers a queue,
 shuffle/repeat and a compact mini-player that keeps playing while you browse.
+The immersive video player has invisible vertically centered left/right edge
+zones that reveal a subtle dark chevron overlay on hover and play
+Previous/Next on click, alongside configurable keyboard shortcuts and mouse
+wheel navigation; the ordered queue comes from the originating Home section,
+Library, folder or collection, and Timeline Sync preserves playback percentage
+across video switches and starts the next video directly at the equivalent position when the
+engine supports an initial media position. The video player fills the entire application window
+edge-to-edge while media keeps its own aspect ratio.
 External players remain available as an opt-in setting: **PotPlayer is the
 default recommended external player** (official download: https://potplayer.tv/),
 with detection, manual executable override, MPC-HC, VLC, mpv and custom players
@@ -255,6 +271,11 @@ stream in the internal LibVLC engine and verify playback plus progress sync.
 Set `EMBY_TEST_LIVE_CONNECT=1` to probe the live Emby Connect endpoint with
 deliberately invalid credentials (endpoint reachability/request shape only; no
 real account sign-in is automated).
+Set `EMBY_TEST_STORAGE_ONLY=1` to run only the Storage Manager protocol/demo/VM
+verification suite (add `EMBY_TEST_STORAGE_LIVE=1` for a read-only live check),
+`EMBY_TEST_PERSISTENCE_ONLY=1` for the persistence/migration/playback-math
+suites, and `EMBY_TEST_PLAYBACK_NAV_ONLY=1` for the playback navigation,
+ordering, queue-filter and Timeline Sync suite.
 
 ## Notes
 

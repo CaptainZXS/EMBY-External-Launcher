@@ -36,9 +36,15 @@ public sealed class DemoEmbyServer : IDisposable
     private readonly string? _videoPath;
     private Lazy<byte[]>? _videoBytes;
     private Task? _acceptLoop;
+    private int _cancelledScanGeneration;
+    private int _failedScanGeneration;
 
     public string BaseUrl { get; }
     public DemoCatalog Catalog => _catalog;
+
+    /// <summary>Demo-only controls for exercising refresh failure/cancellation states.</summary>
+    public void FailCurrentDemoScan() { lock (_sync) _failedScanGeneration = _catalog.ScanGeneration; }
+    public void CancelCurrentDemoScan() { lock (_sync) _cancelledScanGeneration = _catalog.ScanGeneration; }
 
     private DemoEmbyServer(DemoCatalog catalog, string? videoPath)
     {
@@ -395,6 +401,107 @@ public sealed class DemoEmbyServer : IDisposable
             return null;
         }
 
+        // ---------------- storage, deletion and library scan (demo Emby server)
+        if (method == "GET" && path.Equals("/Library/VirtualFolders/Query", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_sync)
+            {
+                return Json(new QueryResultVirtualFolderInfo
+                {
+                    Items = _catalog.Libraries.Select(l => new VirtualFolderInfo
+                    {
+                        Id = l.Id,
+                        Name = l.Name,
+                        CollectionType = l.CollectionType,
+                        Locations = new List<string> { "/media/demo/" + (l.Name ?? "Library").Replace(' ', '_') }
+                    }).ToList(),
+                    TotalRecordCount = _catalog.Libraries.Count
+                });
+            }
+        }
+        if (method == "POST" && path.Equals("/Library/Refresh", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_sync) _catalog.TriggerLibraryScan();
+            state.Status = 204;
+            return null;
+        }
+        if (method == "GET" && path.Equals("/ScheduledTasks", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_sync) return Json(new List<TaskInfo> { BuildDemoScanTask() });
+        }
+        if (method == "GET" && path.StartsWith("/ScheduledTasks/", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_sync) return Json(BuildDemoScanTask());
+        }
+        if (method == "POST" && path.StartsWith("/ScheduledTasks/Running/", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_sync) _catalog.TriggerLibraryScan();
+            state.Status = 204;
+            return null;
+        }
+        if (method == "DELETE" && path.StartsWith("/ScheduledTasks/Running/", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_sync) _cancelledScanGeneration = _catalog.ScanGeneration;
+            state.Status = 204;
+            return null;
+        }
+        if (method == "GET" && path.Equals("/Items/Counts", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_sync)
+            {
+                var items = _catalog.AllItems.Where(i => i.IsFolder != true).ToList();
+                return Json(new ItemCounts
+                {
+                    MovieCount = items.Count(i => i.Type == "Movie"),
+                    EpisodeCount = items.Count(i => i.Type == "Episode"),
+                    SeriesCount = items.Count(i => i.Type == "Series"),
+                    SongCount = items.Count(i => i.Type == "Audio"),
+                    MusicVideoCount = items.Count(i => i.Type == "MusicVideo"),
+                    BoxSetCount = items.Count(i => i.Type == "BoxSet")
+                });
+            }
+        }
+        if (method == "GET" && path.StartsWith("/Items/", StringComparison.OrdinalIgnoreCase) &&
+            path.EndsWith("/DeleteInfo", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var itemId = parts.Length >= 2 ? parts[1] : string.Empty;
+            BaseItemDto? item;
+            lock (_sync) item = _catalog.GetItem(itemId);
+            if (item is null) return NotFound();
+            return Json(new LibraryDeleteInfo
+            {
+                Paths = string.IsNullOrWhiteSpace(item.Path) ? new List<string>() : new List<string> { item.Path! }
+            });
+        }
+        if ((method == "DELETE" && path.Equals("/Items", StringComparison.OrdinalIgnoreCase)) ||
+            (method == "POST" && path.Equals("/Items/Delete", StringComparison.OrdinalIgnoreCase)))
+        {
+            var ids = GetCaseInsensitive(query, "Ids") ?? string.Empty;
+            var removed = 0;
+            lock (_sync)
+            {
+                foreach (var id in ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    if (_catalog.DeleteItem(id)) removed++;
+            }
+            if (removed == 0) return NotFound();
+            state.Status = 204;
+            return null;
+        }
+        if ((method == "DELETE" && path.StartsWith("/Items/", StringComparison.OrdinalIgnoreCase)) ||
+            (method == "POST" && path.StartsWith("/Items/", StringComparison.OrdinalIgnoreCase) &&
+             path.EndsWith("/Delete", StringComparison.OrdinalIgnoreCase)))
+        {
+            var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) return NotFound();
+            BaseItemDto? existing;
+            lock (_sync) existing = _catalog.GetItem(parts[1]);
+            if (existing is null) return NotFound();
+            lock (_sync) _catalog.DeleteItem(parts[1]);
+            state.Status = 204;
+            return null;
+        }
+
         // ---------------- shows / next up
         if (method == "GET" && path.Equals("/Shows/NextUp", StringComparison.OrdinalIgnoreCase))
             return Json(_catalog.GetNextUp(ParseInt(query, "Limit", 20)));
@@ -461,6 +568,57 @@ public sealed class DemoEmbyServer : IDisposable
 
     private static string? Get(Dictionary<string, string> query, string key) =>
         query.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : null;
+
+    private static string? GetCaseInsensitive(Dictionary<string, string> query, string key)
+    {
+        foreach (var pair in query)
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(pair.Value))
+                return pair.Value;
+        return null;
+    }
+
+    /// <summary>Demo-only scheduled task state derived from real scan trigger time.</summary>
+    private TaskInfo BuildDemoScanTask()
+    {
+        const string id = "demo-refresh-library";
+        var start = _catalog.LastScanStartedUtc;
+        var generation = _catalog.ScanGeneration;
+        if (start is null)
+            return new TaskInfo
+            {
+                Id = id, Key = "RefreshLibrary", Name = "Scan Media Library",
+                Category = "Library", State = TaskState.Idle
+            };
+        var elapsedMs = (DateTimeOffset.UtcNow - start.Value).TotalMilliseconds;
+        if (elapsedMs < 3500)
+            return new TaskInfo
+            {
+                Id = id, Key = "RefreshLibrary", Name = "Scan Media Library",
+                Category = "Library", State = TaskState.Running,
+                CurrentProgressPercentage = Math.Min(99, Math.Max(1, elapsedMs / 35.0)),
+                LastExecutionResult = new TaskResult
+                {
+                    Id = id, Key = "RefreshLibrary", Name = "Scan Media Library",
+                    StartTimeUtc = start.Value, Status = TaskCompletionStatus.Completed
+                }
+            };
+        var cancelled = _cancelledScanGeneration == generation;
+        var failed = _failedScanGeneration == generation;
+        return new TaskInfo
+        {
+            Id = id, Key = "RefreshLibrary", Name = "Scan Media Library",
+            Category = "Library", State = TaskState.Idle,
+            LastExecutionResult = new TaskResult
+            {
+                Id = id, Key = "RefreshLibrary", Name = "Scan Media Library",
+                StartTimeUtc = start.Value,
+                EndTimeUtc = start.Value.AddMilliseconds(3500),
+                Status = cancelled ? TaskCompletionStatus.Cancelled
+                    : failed ? TaskCompletionStatus.Failed : TaskCompletionStatus.Completed,
+                ErrorMessage = failed ? "Demo scan failure" : null
+            }
+        };
+    }
 
     private static DemoItemQuery ParseQuery(Dictionary<string, string> query)
     {

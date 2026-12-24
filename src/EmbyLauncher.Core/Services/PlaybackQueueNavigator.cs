@@ -29,6 +29,34 @@ public static class PlaybackQueueNavigator
     }
 
     /// <summary>
+    /// Previous/Next in the active playback queue view: the original queue
+    /// when no title filter is active, or the filtered subset (preserving the
+    /// original order, without wrapping) when the in-player filter is set.
+    /// </summary>
+    public static BaseItemDto? Navigate(IReadOnlyList<BaseItemDto>? queue, string? currentItemId,
+        int delta, string? filterText = null) =>
+        string.IsNullOrWhiteSpace(filterText)
+            ? Adjacent(queue, currentItemId, delta)
+            : PlaybackOrdering.AdjacentInFiltered(queue, currentItemId, delta, filterText);
+
+    /// <summary>
+    /// Preserve a caller-supplied launch queue exactly as ordered (filters,
+    /// sorting, Random shuffle and folder/collection context included). Returns
+    /// false when no usable queue was supplied, so the caller can fall back to
+    /// server folder/series resolution.
+    /// </summary>
+    public static bool TryPreserveSuppliedQueue(IReadOnlyList<BaseItemDto>? suppliedQueue,
+        BaseItemDto? current, out List<BaseItemDto> queue)
+    {
+        queue = new List<BaseItemDto>();
+        if (suppliedQueue is null || suppliedQueue.Count == 0) return false;
+        var normalized = NormalizeVideoQueue(suppliedQueue, current);
+        if (normalized.Count == 0) return false;
+        queue = normalized;
+        return true;
+    }
+
+    /// <summary>
     /// True when the item can play in the video player. Folders, collections
     /// and audio-only records are containers, not video queue entries.
     /// Placeholder entries with only an Id (used by remote queue commands) are

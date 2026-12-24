@@ -79,6 +79,13 @@ public sealed class PlaybackStatusSnapshot
     public int VolumeLevel { get; set; } = 100;
     public bool IsMuted { get; set; }
     public bool CanSeek { get; set; } = true;
+    /// <summary>
+    /// Monotonic media/playback epoch assigned by engines that can report
+    /// status from more than one opened media. Status snapshots from an older
+    /// epoch than the current playback attempt must be ignored by the UI.
+    /// Zero means the engine does not provide epoch tracking.
+    /// </summary>
+    public long EngineEpoch { get; set; }
 }
 
 /// <summary>
@@ -89,6 +96,12 @@ public sealed class PlaybackStatusSnapshot
 public interface IPlaybackEngine
 {
     bool IsPlaying { get; }
+    /// <summary>
+    /// True when <see cref="PlayAsync"/> applies <c>startTicks</c> as the
+    /// native initial media position (for example a LibVLC start-time media
+    /// option) instead of requiring a runtime seek after opening.
+    /// </summary>
+    bool SupportsInitialPosition => false;
     PlaybackStatusSnapshot Snapshot();
     event EventHandler<PlaybackStatusSnapshot>? StatusChanged;
     event EventHandler<string>? Error;

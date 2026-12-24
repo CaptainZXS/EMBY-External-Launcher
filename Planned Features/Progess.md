@@ -892,7 +892,148 @@ engines in <1 s. Startup still completed and connected normally.
 
 ---
 
-## Update rules
+## U. Storage Manager & functional Library Refresh (2026-12-24) - IMPLEMENTED / CODE-LEVEL + READ-ONLY LIVE VERIFIED
+
+- **Settings -> Storage page** (`server-storage`): embedded AMOLED/Emby-green page with indexed
+  media total, library/folder/file counts, library and top-folder consumption bars, compact
+  virtualized expandable Library -> Folder -> Subfolder -> File list with real item size,
+  resolution and runtime, loading/unavailable/error states and the explicit note that indexed
+  metadata size is not physical disk usage.
+- **Backend:** `StorageModels.cs` (tree/filter/sort), `StorageManagementService.cs` (paginated
+  `Users/{userId}/Items`, dedupe by Emby ID, optional `Library/VirtualFolders/Query` roots,
+  `Items/{id}/DeleteInfo`, `DELETE Items/{id}` with `EnableContentDeletion` policy check, exact
+  partial-failure results), `LibraryRefreshService.cs` (`POST Library/Refresh`, ScheduledTasks
+  polling, start-task fallback, cancel, real progress and Completed/Failed/Cancelled/Aborted
+  detection, already-running attach, fast-finish and idle-timeout guards), `StorageCacheStore.cs`
+  (account/server-scoped derived cache, atomic writes).
+- **Filters/selection:** resolution (4K/1080p/720p/SD/Other/Unknown), media type, library, folder,
+  custom size MB range, custom runtime minutes range, text search; multiple simultaneous filters;
+  sorting; multi-selection with count + combined indexed size; invalid range validation keeps last
+  valid results; filter changes prune hidden selections.
+- **Deletion:** confirmation panel showing sample items, combined size, server-reported paths from
+  DeleteInfo and explicit warning that the server may permanently delete physical files; real
+  per-item deletion; success reported only after 2xx; partial failures listed; cache invalidated
+  and storage + related pages reloaded after success.
+- **Refresh Library:** the Settings Server Library button (renamed from "Scan all libraries") and
+  the Storage page button both run the refresh coordinator; progress bar, real percentage, stop
+  scan (server DELETE), completion/failure/cancel status, before/after indexed counts; data reload
+  only after server-reported completion; no duplicate refresh while running.
+- **Persistence:** `AppSettings.CurrentSettingsSchemaVersion = 3`; per-user `StoragePagePreferences`
+  (filters, custom ranges, sort, expanded folders) persist across restarts; schema v1/v2 migrate
+  without overwriting profiles/credentials.
+- **Demo server (DEV_BUILD):** deterministic demo-only sizes/paths/resolutions, DeleteInfo/delete
+  and scan task simulation so Demo Mode exercises the page.
+- **Verification:** Debug build 0 warnings/0 errors; storage isolated suite `45 passed, 0 failed`;
+  with `EMBY_TEST_STORAGE_LIVE=1` read-only live check `47 passed, 0 failed`; persistence/playback
+  regression isolated `69 passed, 0 failed`; `artifacts\debug\EmbyLauncher.App.exe` rebuilt. The
+  application was not launched per instruction. Full default suite could not complete due to
+  pre-existing unrelated external-player `played.txt` lock exception and Emby Remote pairing-info
+  LAN-address assertion failure. Live deletion/refresh were not executed against the user's server.
+
+---
+
+## V. Restore player navigation, Timeline Sync & media sorting (2026-12-24) - IMPLEMENTED / CODE-LEVEL + PROTOCOL-STUB + REAL LIBVLC SYNC VERIFIED
+
+- **Root causes fixed:** immersive redesign removed all in-player Previous/Next click targets;
+  `ResolvePlaybackQueueAsync` overwrote the caller-supplied queue with a server `SortName` folder
+  query (discarding Library filters/sorting and Home/section queues); Library queue used only the
+  current page; in-player title filter only filtered the visual list; Library filters reset on
+  navigation and were not persisted; failed switches left adjacent state stale.
+- **Invisible edge controls:** `VideoPlayerView` adds vertically centered invisible left/right
+  click zones (`PreviousEdgeZone`/`NextEdgeZone`, `PlayerEdgeNavZone`); rest opacity 0, hover
+  reveals a subtle dark translucent overlay + chevron, tooltips reuse context/Timeline Sync preview;
+  disabled when no neighbour; no permanently visible floating buttons. Click handlers guard open
+  menus/loading/errors and execute the existing Previous/Next commands.
+- **Queue/ordering:** new `PlaybackOrdering` (Sequential / Random seeded Fisher-Yates without
+  repetitions / Date Edited via `DateModified` desc with `DateCreated` fallback), queue title
+  filter + filtered adjacency (`PlaybackQueueNavigator.Navigate`), supplied queue preservation
+  (`TryPreserveSuppliedQueue`); player keeps authoritative caller queue, filters the actual
+  navigation queue, recomputes adjacent previews (version-guarded) and keeps navigation usable
+  after a failed target. Timeline Sync percentage flow reused unchanged.
+- **Library filtering/sorting:** Library loads full filtered collection for Random/Date Edited
+  and builds full ordered queue for all modes (`EnsurePlaybackCollectionLoadedAsync`,
+  public `PlayableVideoItems`); Sort By control placed directly beneath the Year filter with
+  labels Sequential / Random / Date Edited; Changing mode/filters updates visual pages and the
+  actual queue; filters reconnect to the queue; preferences persist per account (schema v4
+  `LibraryBrowsingPreferences`; `DateModified` added to Emby default fields).
+- **Verification:** Debug build 0 warnings/0 errors; `EMBY_TEST_PLAYBACK_NAV_ONLY=1` **31 passed,
+  0 failed on 10 consecutive runs** (ordering, duplicates/no repeats, seeded concurrency,
+  filtered queue navigation, supplied queue preservation, repeated mixed-duration percentage
+  sync, unknown durations, persistence/restart/v3->v4 migration, XAML/edge-zone wiring, Library
+  layout smoke, loopback-stub Library visual+queue equality for all three modes and filter
+  reconnection); persistence isolated `69 passed, 0 failed`; with real LibVLC sync `73 passed,
+  0 failed`; storage isolated `45 passed, 0 failed`. App not launched per instruction; manual UI
+  pending. Full default suite remains blocked by pre-existing unrelated test failures.
+
+---
+
+## W. Fix Next/Previous switching hang/races, Timeline Sync start & true fullscreen stage (2026-12-25) - IMPLEMENTED (automated + real LibVLC sync; manual UI pending)
+
+- **Root causes fixed:**
+  - `PlaybackManager.StartWithOptionsAsync` awaited `StopAsync`/Emby stop-report HTTP flush and
+    `Session.StartAsync` report flush, delaying switches; percentage sync could wait the full 5 s
+    timeout when the new stream's duration/state was not reported.
+  - `LibVlcEngine` executed blocking LibVLC calls (`Stop`, snapshot getters) from native callbacks
+    and lock-free switch paths; stale Stopped/Time/Length events from the old media could race the
+    new session and mislead the UI (stuck loading / previous video state).
+  - `VideoPlayerView` centered a fixed 16:9 rounded stage with margins/halo/mask instead of filling
+    the application window.
+- **Backend (Core/engine):**
+  - Added `IPlaybackEngine.SupportsInitialPosition` (default false); `LibVlcEngine` reports true
+    and applies `:start-time` from `startTicks`. For percentage carry-over with known source
+    runtime, `PlaybackManager` computes/clamps the target and opens directly there (no post-open
+    poll); fallback readiness loop remains for engines without initial position (timeout reduced to
+    3 s). Session start position uses the actual applied target or confirmed reached position.
+  - `PlaybackManager`: `_lifecycleGate` serializes Start/Stop so rapid switches are ordered and
+    last wins; `StopCoreAsync` snapshots position, durably queues stop, stops engine/external
+    player, clears state, and optionally flushes reports afterwards. Internal switches queue
+    start/stop reports asynchronously (`flushReports: false`) and deliver through the durable
+    outbox/background flush; explicit `StopAsync` flushes after engine stop.
+  - `LibVlcEngine`: all native operations use a `_nativeLock` and run via `Task.Run` (never UI
+    thread or LibVLC callbacks); callback handlers only schedule a background status pump, which
+    snapshots off the callback thread. Added epoch tracking (`Epoch`, `PlaybackStatusSnapshot.EngineEpoch`);
+    switches suppress old media events, Stop keeps events suppressed until the next Play, and
+    Stop no longer queues a stale Stopped status. Dispose serializes under native lock.
+  - `PlaybackSessionManager`: split report preparation/enqueue from delivery; stop/progress/start
+    reports are queued under the session gate with network flush outside the gate, optional
+    `flushReports` flag, and serialized background flush loop.
+- **Frontend (WPF/VM):**
+  - `VideoPlayerView.xaml`/`.xaml.cs`: `VideoFrame`/`VideoSurface` stretch to the full player view
+    with zero margins; removed `VideoFrameHalo`, `RoundedCornerMask`, `VideoFrameBorder`;
+    `UpdateFrameLayout` clears fixed sizes/margins; LibVLC preserves media aspect ratio and
+    overlays remain anchored to full edges.
+  - `VideoPlayerViewModel`: captures `_engine.Epoch` when opening, ignores status snapshots with
+    old epochs while opening, clears `IsLoading` on success and unconditionally in `finally` so the
+    loading veil cannot stick after failure/cancellation; `NavigateAdjacentAsync` guard includes
+    `_isOpening`.
+  - Added `PlaybackStatusSnapshot.EngineEpoch`; updated layout smoke test expectations; added tests
+    for native initial-position engines, slow playback-report switch non-blocking, and updated
+    PlaybackSync request waits for asynchronous delivery.
+- **Files changed:** `src/EmbyLauncher.Core/Services/PlaybackModels.cs`,
+  `src/EmbyLauncher.Core/Services/PlaybackManager.cs`,
+  `src/EmbyLauncher.Core/Services/PlaybackSessionManager.cs`,
+  `src/EmbyLauncher.App/Services/Internal/LibVlcEngine.cs`,
+  `src/EmbyLauncher.App/Services/Internal/PlaybackEngineRouter.cs`,
+  `src/EmbyLauncher.App/ViewModels/PlayerViewModels.cs`,
+  `src/EmbyLauncher.App/Views/VideoPlayerView.xaml`,
+  `src/EmbyLauncher.App/Views/VideoPlayerView.xaml.cs`,
+  `tests/EmbyLauncher.Tests/PlaybackSyncTests.cs`, `tests/EmbyLauncher.Tests/Program.cs`,
+  `README.md`, `Development Timeline.md`, `Planned Features/Progess.md`.
+- **Tests/verification:**
+  - `dotnet build EmbyExternalLauncher.slnx -c Debug`: 0 warnings, 0 errors (one pre-existing
+    unchanged warning in `EmbyRemoteServer.cs`).
+  - `EMBY_TEST_PERSISTENCE_ONLY=1`: **71 passed, 0 failed** (includes 2 new playback switch checks).
+  - `EMBY_TEST_PERSISTENCE_ONLY=1 EMBY_TEST_REAL_LIBVLC_SYNC=1`: **75 passed, 0 failed** (real
+    LibVLC 60s -> 20s -> 60s 50% Next/Previous sync passed).
+  - `EMBY_TEST_PLAYBACK_NAV_ONLY=1`: **31 passed, 0 failed**.
+  - `EMBY_TEST_STORAGE_ONLY=1`: **45 passed, 0 failed**.
+  - Full default suite layout checks (`Video player controls live...`, `Timeline Sync persists...`,
+    `Video player uses wheel...`, updated `Immersive player fills the window edge-to-edge...`) passed;
+    full suite still not completed due to pre-existing unrelated test issues documented above.
+  - Debug publish refreshed `artifacts\debug\EmbyLauncher.App.exe` (file exists, timestamp updated);
+    `Start Emby Client DEV.bat` verified to point at that artifact; app NOT launched per instruction.
+- **Remaining:** manual UI verification of switching feel, loading veil, true-fullscreen visual
+  letterboxing/resizing and edge zones is pending the user; real-device performance profiling not done.
 
 Update this file whenever a significant feature is implemented, modified,
 tested or blocked:

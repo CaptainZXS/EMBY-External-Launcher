@@ -111,6 +111,27 @@ public sealed class DemoCatalog
     public BaseItemDto? GetItem(string? id) =>
         id is not null && _items.TryGetValue(id, out var item) ? item : null;
 
+    /// <summary>Demo-only library scan tracker used by the development demo server.</summary>
+    public DateTimeOffset? LastScanStartedUtc { get; private set; }
+    public int ScanGeneration { get; private set; }
+
+    public void TriggerLibraryScan()
+    {
+        LastScanStartedUtc = DateTimeOffset.UtcNow;
+        ScanGeneration++;
+    }
+
+    /// <summary>Demo-only removal of an indexed item (does not touch any real filesystem).</summary>
+    public bool DeleteItem(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || !_items.Remove(id)) return false;
+        _parents.Remove(id);
+        foreach (var list in _children.Values) list.RemoveAll(child => string.Equals(child, id, StringComparison.OrdinalIgnoreCase));
+        _children.Remove(id);
+        foreach (var section in _sections) section.ItemIds.RemoveAll(child => string.Equals(child, id, StringComparison.OrdinalIgnoreCase));
+        return true;
+    }
+
     public IReadOnlyList<BaseItemDto> GetChildren(string? parentId) =>
         parentId is not null && _children.TryGetValue(parentId, out var list)
             ? list.Select(id => _items[id]).ToList()
@@ -559,6 +580,8 @@ public sealed class DemoCatalog
             ProductionYear = year,
             PremiereDate = year is { } y ? new DateTimeOffset(new DateTime(y, 1, 15, 0, 0, 0, DateTimeKind.Utc)) : null,
             DateCreated = DateTimeOffset.UtcNow.AddDays(-daysAgo),
+            DateModified = DateTimeOffset.UtcNow.AddDays(-daysAgo)
+                .AddHours(-(StableDemoHash(id) % 240)),
             CommunityRating = rating.HasValue ? (float)rating.Value : null,
             CriticRating = rating.HasValue ? (float)Math.Min(100, (rating.Value - 5) * 12) : null,
             OfficialRating = officialRating,
@@ -671,7 +694,9 @@ public sealed class DemoCatalog
         var total = list.Count;
         var start = Math.Max(0, query.StartIndex ?? 0);
         var limit = query.Limit is > 0 ? query.Limit.Value : list.Count;
-        var page = list.Skip(start).Take(limit).ToList();
+        var page = list.Skip(start).Take(limit)
+            .Select(i => i.IsFolder == true ? i : GetFullItem(i.Id!) ?? i)
+            .ToList();
         return new QueryResultBaseItemDto { Items = page, TotalRecordCount = total };
     }
 
@@ -852,11 +877,13 @@ public sealed class DemoCatalog
         item.MediaSources = BuildMediaSources(item);
         item.MediaStreams = item.MediaSources[0].MediaStreams;
         item.Path = item.MediaSources[0].Path;
-        item.Container = "mp4";
+        item.Container = item.MediaSources[0].Container;
         item.VideoCodec = "h264";
         item.AudioCodec = "aac";
-        item.Width = 1280;
-        item.Height = 720;
+        var videoStream = item.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Video);
+        item.Width = videoStream?.Width;
+        item.Height = videoStream?.Height;
+        item.Size = item.MediaSources[0].Size;
         if (item.Chapters is null)
         {
             // Demo playback uses a generated 90-second local clip; chapter
@@ -887,45 +914,89 @@ public sealed class DemoCatalog
     public MediaSourceInfo BuildMediaSource(BaseItemDto item)
     {
         var duration = item.RunTimeTicks ?? TimeSpan.FromMinutes(42).Ticks;
+        var minutes = Math.Max(1, (int)Math.Ceiling(TimeSpan.FromTicks(duration).TotalMinutes));
         var isAudio = string.Equals(item.MediaType, "Audio", StringComparison.OrdinalIgnoreCase) ||
                       string.Equals(item.Type, "Audio", StringComparison.OrdinalIgnoreCase);
-        var container = isAudio ? "mp3" : "mp4";
+        // Deterministic demo-only metadata so storage filtering and hierarchy
+        // can be exercised against the in-process demo Emby server.
+        var hash = Math.Abs((item.Id ?? string.Empty).GetHashCode());
+        var (width, height, label, mbPerMinute, bitrate) = (hash % 4) switch
+        {
+            0 => (3840, 2160, "4K H264", 210, 28_000_000),
+            1 => (1920, 1080, "1080p H264", 85, 8_000_000),
+            2 => (1280, 720, "720p H264", 38, 2_500_000),
+            _ => (720, 480, "SD H264", 14, 1_200_000)
+        };
+        var container = isAudio ? "mp3" : "mkv";
+        var size = isAudio ? (long)minutes * 1_600_000 + (hash % 7) * 100_000
+                           : (long)minutes * mbPerMinute * 1024 * 1024 + (hash % 97) * 1_000_000;
+        var extension = isAudio ? "mp3" : "mkv";
+        var libraryFolder = item.Id?.StartsWith("ep-", StringComparison.OrdinalIgnoreCase) == true
+            ? "TV Shows"
+            : item.Id?.StartsWith("mu-", StringComparison.OrdinalIgnoreCase) == true ||
+              item.Id?.StartsWith("so-", StringComparison.OrdinalIgnoreCase) == true
+                ? "Music"
+                : item.Id?.StartsWith("vm-", StringComparison.OrdinalIgnoreCase) == true
+                    ? "Cinema Vault"
+                    : "Movies";
+        var safeSeries = string.IsNullOrWhiteSpace(item.SeriesName)
+            ? (item.Genres?.FirstOrDefault() ?? "Feature")
+            : item.SeriesName!;
+        var subfolder = item.Type == "Episode"
+            ? $"{SanitizeDemoName(safeSeries)}/Season {item.ParentIndexNumber ?? 1}"
+            : isAudio
+                ? SanitizeDemoName(item.Album ?? safeSeries)
+                : SanitizeDemoName(safeSeries);
+        var path = $"/media/demo/{libraryFolder}/{subfolder}/{SanitizeDemoName(item.Name ?? item.Id ?? "item")}.{extension}";
+
+        var streams = new List<MediaStream>();
+        if (!isAudio)
+        {
+            streams.Add(new MediaStream
+            {
+                Index = 0, Type = MediaStreamType.Video, Codec = "h264", Width = width, Height = height,
+                AverageFrameRate = 24f, RealFrameRate = 24f, BitRate = bitrate,
+                DisplayTitle = label, IsDefault = true, AspectRatio = "16:9"
+            });
+        }
+        streams.Add(new MediaStream
+        {
+            Index = 1, Type = MediaStreamType.Audio, Codec = isAudio ? "mp3" : "aac",
+            Channels = 2, Language = "eng", DisplayTitle = "English", IsDefault = true,
+            BitRate = isAudio ? 192_000 : 128_000
+        });
         return new MediaSourceInfo
         {
             Id = item.Id,
             ItemId = item.Id,
-            Name = isAudio ? "Demo Audio" : "Demo 720p",
+            Name = isAudio ? "Demo Audio" : "Demo " + label,
             Container = container,
+            Path = path,
             RunTimeTicks = duration,
             SupportsDirectPlay = true,
             SupportsDirectStream = true,
             SupportsTranscoding = false,
             Type = MediaSourceType.Default,
             Protocol = MediaProtocol.File,
-            Bitrate = isAudio ? 192_000 : 2_500_000,
-            Size = 1_000_000,
+            Bitrate = isAudio ? 192_000 : bitrate,
+            Size = size,
             IsRemote = false,
-            MediaStreams = new List<MediaStream>
-            {
-                new()
-                {
-                    Index = 0, Type = MediaStreamType.Video, Codec = "h264", Width = 1280, Height = 720,
-                    AverageFrameRate = 24f, RealFrameRate = 24f, BitRate = 2_000_000,
-                    DisplayTitle = "720p H264", IsDefault = true, AspectRatio = "16:9"
-                },
-                new()
-                {
-                    Index = 1, Type = MediaStreamType.Audio, Codec = "aac", Channels = 2, Language = "eng",
-                    DisplayTitle = "English AAC Stereo", IsDefault = true, BitRate = 128_000
-                },
-                new()
-                {
-                    Index = 2, Type = MediaStreamType.Subtitle, Codec = "srt", Language = "eng",
-                    DisplayTitle = "English", IsDefault = false, IsExternal = false
-                }
-            },
-            DefaultAudioStreamIndex = 1
+            MediaStreams = streams
         };
+    }
+
+    /// <summary>Deterministic process-independent hash for demo metadata (never used for security).</summary>
+    private static int StableDemoHash(string? value)
+    {
+        var hash = 17;
+        foreach (var c in value ?? string.Empty) hash = unchecked(hash * 31 + c);
+        return Math.Abs(hash);
+    }
+
+    private static string SanitizeDemoName(string value)
+    {
+        var chars = value.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray();
+        return new string(chars).Trim('_');
     }
 
     public List<MediaSourceInfo> BuildMediaSources(BaseItemDto item) => new() { BuildMediaSource(item) };

@@ -348,21 +348,57 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- Invisible Next/Previous edge zones. At rest the zone is fully
+             transparent with no content; hovering reveals a subtle dark
+             translucent overlay with a directional chevron. -->
+        <Style x:Key="PlayerEdgeNavZone" TargetType="Button">
+            <Setter Property="Width" Value="64"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <Border x:Name="HoverOverlay" CornerRadius="20" Opacity="0"
+                                    BorderBrush="#2EFFFFFF" BorderThickness="1">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#9905070B" Offset="0"/>
+                                        <GradientStop Color="#4005070B" Offset="0.5"/>
+                                        <GradientStop Color="#9905070B" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="HoverOverlay" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="HoverOverlay" Property="Background" Value="#CC0A0E14"/>
+                                <Setter TargetName="HoverOverlay" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="IsHitTestVisible" Value="False"/>
+                                <Setter TargetName="HoverOverlay" Property="Opacity" Value="0"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
-    <!-- Deep navy/black cinematic background around the landscape video stage. -->
+    <!-- Edge-to-edge video stage: the LibVLC surface fills the entire player
+         view and keeps the media's own aspect ratio (letterboxed by the player). -->
     <Grid x:Name="PlayerRoot" Background="#FF05070B" ClipToBounds="True">
-        <Grid x:Name="VideoFrame" HorizontalAlignment="Center" VerticalAlignment="Center">
-            <!-- Soft elevation behind the rounded video surface. -->
-            <Border x:Name="VideoFrameHalo" Background="#FF080C12" CornerRadius="18" Margin="-2">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="46" ShadowDepth="14" Direction="270"
-                                      Color="#CC000000" Opacity="0.7"/>
-                </Border.Effect>
-            </Border>
-
+        <Grid x:Name="VideoFrame" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Margin="0">
             <vlc:VideoView x:Name="VideoSurface" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                           MediaPlayer="{Binding MediaPlayer, Mode=OneWay}">
+                           Margin="0" MediaPlayer="{Binding MediaPlayer, Mode=OneWay}">
                 <!-- All controls live inside VideoView.Content so LibVLCSharp renders them
                      in its transparent foreground window above the native video surface. -->
                 <Grid x:Name="OverlayRoot" Background="#01000000" Focusable="True"
@@ -429,6 +465,32 @@
                         <TextBlock Text="▶" Foreground="#F7FFFFFF" FontSize="28"
                                    FontWeight="SemiBold" Margin="4,0,0,0"/>
                     </Button>
+
+                    <!-- ===================== INVISIBLE PREVIOUS / NEXT EDGE ZONES ===================== -->
+                    <!-- Vertically centered invisible hit zones on the left and right
+                         edges. Hover reveals a subtle dark overlay plus chevron; click
+                         plays Previous/Next in the ordered playback context. -->
+                    <Grid x:Name="EdgeNavZones" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                          Height="228" IsHitTestVisible="True">
+                        <Button x:Name="PreviousEdgeZone" Style="{StaticResource PlayerEdgeNavZone}"
+                                HorizontalAlignment="Left" Margin="10,0,0,0"
+                                IsEnabled="{Binding CanPreviousVideo}"
+                                Click="OnPreviousEdgeClick"
+                                ToolTip="{Binding PreviousVideoOverlayToolTip}"
+                                AutomationProperties.Name="Previous video">
+                            <TextBlock Text="&#xE76B;" FontFamily="Segoe MDL2 Assets" FontSize="20"
+                                       Foreground="#F2FFFFFF" Margin="0,0,2,0"/>
+                        </Button>
+                        <Button x:Name="NextEdgeZone" Style="{StaticResource PlayerEdgeNavZone}"
+                                HorizontalAlignment="Right" Margin="0,0,10,0"
+                                IsEnabled="{Binding CanNextVideo}"
+                                Click="OnNextEdgeClick"
+                                ToolTip="{Binding NextVideoOverlayToolTip}"
+                                AutomationProperties.Name="Next video">
+                            <TextBlock Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="20"
+                                       Foreground="#F2FFFFFF" Margin="2,0,0,0"/>
+                        </Button>
+                    </Grid>
 
                     <!-- Transient play/pause feedback shown briefly after a state change. -->
                     <Border x:Name="PlaybackFeedback" HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -777,12 +839,6 @@
                             IsHitTestVisible="False"/>
                 </Grid>
             </vlc:VideoView>
-
-            <!-- Visually rounds the landscape video surface by masking the corner
-                 regions with the player background colour. -->
-            <Path x:Name="RoundedCornerMask" Fill="#FF05070B" IsHitTestVisible="False" Stretch="None"/>
-            <Border x:Name="VideoFrameBorder" CornerRadius="16" BorderBrush="#24FFFFFF"
-                    BorderThickness="1" IsHitTestVisible="False"/>
         </Grid>
     </Grid>
 </UserControl>

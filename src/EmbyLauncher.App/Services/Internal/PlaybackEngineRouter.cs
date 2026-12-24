@@ -13,6 +13,7 @@ public sealed class PlaybackEngineRouter : IPlaybackEngine
 
     public IPlaybackEngine? Active => _active;
     public bool IsPlaying => _active?.IsPlaying ?? false;
+    public bool SupportsInitialPosition => _active?.SupportsInitialPosition ?? false;
 
     public event EventHandler<PlaybackStatusSnapshot>? StatusChanged;
     public event EventHandler<string>? Error;

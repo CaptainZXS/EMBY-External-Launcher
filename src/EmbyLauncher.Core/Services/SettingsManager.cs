@@ -637,6 +637,13 @@ public sealed class SettingsManager
         settings.ServerPreferences = settings.ServerPreferences is null
             ? new(StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, ServerPreferenceScope>(settings.ServerPreferences, StringComparer.OrdinalIgnoreCase);
+        foreach (var scope in settings.UserPreferences.Values)
+        {
+            if (scope is null) continue;
+            scope.Storage ??= new StoragePagePreferences();
+            scope.Storage.ExpandedFolders ??= new List<string>();
+            scope.Library ??= new LibraryBrowsingPreferences();
+        }
         settings.General.Language = string.Equals(settings.General.Language, "English", StringComparison.OrdinalIgnoreCase)
             ? "en-US" : settings.General.Language;
         settings.HomeScreen.SectionOrder ??= new();
@@ -708,6 +715,14 @@ public sealed class SettingsManager
         // - all-interface + predictable PIN default becomes loopback + generated PIN
         // - duplicate DeviceIds get unique identities
         // - new recovery/cache/log/data structures are used by StorageLocation
+        // v2 -> v3:
+        // - account-scoped Storage page preferences (filters, sorting, expansion)
+        //   are added to UserPreferenceScope with default values; no existing
+        //   profile, credential or preference is overwritten.
+        // v3 -> v4:
+        // - account-scoped Library browsing preferences (filters, sort fields and
+        //   the Sequential / Random / Date Edited playback order) are added to
+        //   UserPreferenceScope with defaults; existing data is preserved.
         if (settings.Remote.BindAddress is null or "" or "0.0.0.0" or "::")
         {
             settings.Remote.BindAddress = "127.0.0.1";
@@ -1361,6 +1376,33 @@ public sealed class SettingsManager
         !string.IsNullOrWhiteSpace(profile?.ServerId) ? profile!.ServerId!.Trim() :
         profile?.Id ?? "global";
 
+    /// <summary>Returns the active account-scoped Storage page preferences, creating defaults on first use.</summary>
+    public StoragePagePreferences GetStoragePreferences(ServerProfile? profile = null, string? serverId = null, string? userId = null)
+    {
+        var key = BuildUserScopeKey(profile ?? ActiveProfile, serverId, userId);
+        if (!Current.UserPreferences.TryGetValue(key, out var scope) || scope is null)
+        {
+            scope = new UserPreferenceScope();
+            Current.UserPreferences[key] = scope;
+        }
+        scope.Storage ??= new StoragePagePreferences();
+        scope.Storage.ExpandedFolders ??= new List<string>();
+        return scope.Storage;
+    }
+
+    /// <summary>Returns the active account-scoped Library browsing preferences, creating defaults on first use.</summary>
+    public LibraryBrowsingPreferences GetLibraryPreferences(ServerProfile? profile = null, string? serverId = null, string? userId = null)
+    {
+        var key = BuildUserScopeKey(profile ?? ActiveProfile, serverId, userId);
+        if (!Current.UserPreferences.TryGetValue(key, out var scope) || scope is null)
+        {
+            scope = new UserPreferenceScope();
+            Current.UserPreferences[key] = scope;
+        }
+        scope.Library ??= new LibraryBrowsingPreferences();
+        return scope.Library;
+    }
+
     /// <summary>
     /// Activates per-user/per-server personalization for the connected account.
     /// The previous account's Home/Playback/Subtitles and path mappings are
@@ -1381,7 +1423,9 @@ public sealed class SettingsManager
             {
                 HomeScreen = Clone(Current.HomeScreen),
                 Playback = Clone(Current.Playback),
-                Subtitles = Clone(Current.Subtitles)
+                Subtitles = Clone(Current.Subtitles),
+                Storage = Clone(Current.UserPreferences.GetValueOrDefault(_activeUserScopeKey)?.Storage ?? new StoragePagePreferences()),
+                Library = Clone(Current.UserPreferences.GetValueOrDefault(_activeUserScopeKey)?.Library ?? new LibraryBrowsingPreferences())
             };
         }
         if (_activeServerScopeKey is not null)
@@ -1400,7 +1444,9 @@ public sealed class SettingsManager
             {
                 HomeScreen = Clone(Current.HomeScreen),
                 Playback = Clone(Current.Playback),
-                Subtitles = Clone(Current.Subtitles)
+                Subtitles = Clone(Current.Subtitles),
+                Storage = new StoragePagePreferences(),
+                Library = new LibraryBrowsingPreferences()
             };
         }
         if (Current.UserPreferences.TryGetValue(userKey, out var userScope) && userScope is not null)
@@ -1408,6 +1454,8 @@ public sealed class SettingsManager
             Current.HomeScreen = Clone(userScope.HomeScreen ?? new HomeScreenSettings());
             Current.Playback = Clone(userScope.Playback ?? new PlaybackPreferences());
             Current.Subtitles = Clone(userScope.Subtitles ?? new SubtitlePreferences());
+            userScope.Storage ??= new StoragePagePreferences();
+            userScope.Library ??= new LibraryBrowsingPreferences();
         }
         else
         {
@@ -1445,7 +1493,9 @@ public sealed class SettingsManager
         {
             HomeScreen = Clone(Current.HomeScreen),
             Playback = Clone(Current.Playback),
-            Subtitles = Clone(Current.Subtitles)
+            Subtitles = Clone(Current.Subtitles),
+            Storage = Clone(Current.UserPreferences.GetValueOrDefault(_activeUserScopeKey)?.Storage ?? new StoragePagePreferences()),
+            Library = Clone(Current.UserPreferences.GetValueOrDefault(_activeUserScopeKey)?.Library ?? new LibraryBrowsingPreferences())
         };
         if (_activeServerScopeKey is not null)
             Current.ServerPreferences[_activeServerScopeKey] = new ServerPreferenceScope

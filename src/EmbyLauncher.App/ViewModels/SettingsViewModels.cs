@@ -29,6 +29,7 @@ public static class SettingsSections
     public const string Users = "server-users";
     public const string Premiere = "server-premiere";
     public const string Library = "server-library";
+    public const string Storage = "server-storage";
     public const string LiveTv = "server-livetv";
     public const string Network = "server-network";
     public const string Transcoding = "server-transcoding";
@@ -268,15 +269,18 @@ public sealed partial class SettingsViewModel : ObservableObject
     public string SelectedSectionDescription => SelectedNav?.Description ?? string.Empty;
     public bool IsServerSectionSelected => SelectedSectionKey.StartsWith("server-", StringComparison.Ordinal);
 
-    /// <summary>Existing pages hosted inside Settings (Remote, Players, Server info, Diagnostics).</summary>
+    /// <summary>Storage and existing pages hosted inside Settings.</summary>
     public object? EmbeddedView => SelectedSectionKey switch
     {
+        SettingsSections.Storage => _main.StoragePage,
         SettingsSections.RemoteApp => _main.RemotePage,
         SettingsSections.PlayersApp => _main.PlayersPage,
         SettingsSections.ServerInfo => _main.ServerPage,
         SettingsSections.DiagnosticsApp => _main.DiagnosticsPage,
         _ => null
     };
+
+    public StorageSettingsViewModel Storage => _main.Storage;
 
     public bool IsEmbeddedSection => EmbeddedView is not null;
     public bool ShowSettingsHeader => !IsEmbeddedSection;
@@ -323,6 +327,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             (SettingsSections.Users, "Server Users", "\uE716", "Emby server user accounts and permissions."),
             (SettingsSections.Premiere, "Emby Premiere", "\uE735", "Emby Premiere information reported by the server."),
             (SettingsSections.Library, "Library", "\uE8B7", "Manage the libraries configured on the Emby server."),
+            (SettingsSections.Storage, "Storage", "\uEDA2", "Indexed media sizes by library, folder and file, deletion and library refresh."),
             (SettingsSections.LiveTv, "Live TV", "\uE7F4", "Live TV status and tuner information."),
             (SettingsSections.Network, "Network", "\uE774", "Server network configuration (read-only)."),
             (SettingsSections.Transcoding, "Transcoding", "\uE8B5", "Transcoding and hardware acceleration information."),
@@ -1094,6 +1099,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 case SettingsSections.RemoteApp: _main.Remote.Refresh(); break;
                 case SettingsSections.ServerInfo: _main.Server.Refresh(); break;
                 case SettingsSections.DiagnosticsApp: _main.Diagnostics.RefreshCommand.Execute(null); break;
+                case SettingsSections.Storage: await _main.Storage.OnActivatedAsync(); break;
             }
         }
         catch (Exception ex)
@@ -1332,8 +1338,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         IsServerBusy = true;
         try
         {
-            var result = await admin.RefreshLibraryAsync();
-            Report(result, "Library scan requested. Progress appears in the library list.");
+            // Full refresh workflow: real POST Library/Refresh, scan task
+            // progress polling, completion detection and storage reload.
+            await _main.Storage.RefreshLibraryAsync();
+            ServerStatus = _main.Storage.ScanStatusText;
+            ServerError = _main.Storage.HasError ? _main.Storage.ErrorText : string.Empty;
+            await LoadLibrariesAsync();
         }
         finally { IsServerBusy = false; }
     }

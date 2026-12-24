@@ -136,7 +136,7 @@ public sealed class PlayerSettings
 
 public sealed class AppSettings
 {
-    public const int CurrentSettingsSchemaVersion = 2;
+    public const int CurrentSettingsSchemaVersion = 4;
 
     /// <summary>Local configuration schema version. Distinct from app and database versions.</summary>
     public string Version { get; set; } = CurrentSettingsSchemaVersion.ToString();
@@ -187,6 +187,47 @@ public sealed class UserPreferenceScope
     public HomeScreenSettings HomeScreen { get; set; } = new();
     public PlaybackPreferences Playback { get; set; } = new();
     public SubtitlePreferences Subtitles { get; set; } = new();
+    public StoragePagePreferences Storage { get; set; } = new();
+    public LibraryBrowsingPreferences Library { get; set; } = new();
+}
+
+/// <summary>
+/// Persisted Library browsing preferences (filters, server sort and the
+/// Sequential / Random / Date Edited playback order). Scoped to one Emby
+/// user/server so the selected ordering and filters survive navigation and
+/// application restarts.
+/// </summary>
+public sealed class LibraryBrowsingPreferences
+{
+    public string FilterType { get; set; } = "All";
+    public string PlayedFilter { get; set; } = "All";
+    public string Genre { get; set; } = string.Empty;
+    public string Year { get; set; } = string.Empty;
+    public string SortBy { get; set; } = "DateCreated";
+    public string SortOrder { get; set; } = "Ascending";
+    /// <summary>"Sequential" (original order), "Random" or "Date Edited".</summary>
+    public string PlaybackSort { get; set; } = "Sequential";
+}
+
+/// <summary>
+/// Persisted Storage page preferences (filters, sorting and expansion),
+/// scoped to one Emby user and server. Storage data itself is a derived cache
+/// under the metadata cache directory and is never authoritative.
+/// </summary>
+public sealed class StoragePagePreferences
+{
+    public string Resolution { get; set; } = "All";
+    public string MediaType { get; set; } = "All";
+    public string LibraryId { get; set; } = string.Empty;
+    public string FolderPath { get; set; } = string.Empty;
+    public string MinSizeMb { get; set; } = string.Empty;
+    public string MaxSizeMb { get; set; } = string.Empty;
+    public string MinRuntimeMinutes { get; set; } = string.Empty;
+    public string MaxRuntimeMinutes { get; set; } = string.Empty;
+    public string SearchText { get; set; } = string.Empty;
+    public string SortBy { get; set; } = "Size";
+    public bool SortDescending { get; set; } = true;
+    public List<string> ExpandedFolders { get; set; } = new();
 }
 
 /// <summary>Personalization data owned by one Emby server identity.</summary>

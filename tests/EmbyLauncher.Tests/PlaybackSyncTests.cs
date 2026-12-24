@@ -322,10 +322,10 @@ internal static class PlaybackSyncTests
                 .GetAwaiter().GetResult();
             var firstTarget = engine.LastSeekTicks;
             var firstSessionPosition = playback.Session?.PositionTicks ?? -1;
-            var firstStartBody = LastPlayingBody(stub);
+            var firstStartBody = WaitForPlayingBody(stub, (15 * Minute).ToString(), 3000);
             check("Next video seeks to the equivalent 50% position before the session starts",
                 started && firstTarget == 15 * Minute && firstSessionPosition == 15 * Minute &&
-                engine.PlayStartTicks == 0 && firstStartBody.Contains((15 * Minute).ToString()),
+                engine.PlayStartTicks == 0 && firstStartBody,
                 $"seek={firstTarget} session={firstSessionPosition} start={engine.PlayStartTicks}");
 
             var carriedFraction = PlaybackPositionSync.CaptureFraction(
@@ -367,8 +367,10 @@ internal static class PlaybackSyncTests
 
             // Engine rejects the seek: do not report the requested target to Emby.
             engine.Reset(durationTicks: 10 * Minute, canSeek: true, seekAccepted: false);
+            var startRequestsBeforeRejected = stub.Requests.Count(r => r.Path == "/Sessions/Playing");
             started = playback.StartWithOptionsAsync(item, null, null, null, null, false,
                 startFraction: 0.5).GetAwaiter().GetResult();
+            WaitForPlayingRequestCount(stub, startRequestsBeforeRejected + 1, 3000);
             var rejectedStartBody = LastPlayingBody(stub);
             check("A failed seek leaves the session at the real position instead of the target",
                 started && engine.SeekCalls == 1 &&
@@ -399,6 +401,43 @@ internal static class PlaybackSyncTests
                 watch.Elapsed < TimeSpan.FromSeconds(4),
                 $"seeks={engine.SeekCalls - seeksBeforeUnknown} session={playback.Session?.PositionTicks} elapsed={watch.ElapsedMilliseconds}ms");
 
+            // Engines that apply startTicks as the native initial position
+            // (LibVLC start-time option) preserve the percentage immediately
+            // without waiting for a runtime seek/duration negotiation.
+            var initialEngine = new PercentagePlaybackEngine { SupportsInitialPosition = true };
+            playback.RegisterEngine(initialEngine);
+            initialEngine.Reset(durationTicks: 30 * Minute, canSeek: true, seekAccepted: true);
+            var initialWatch = System.Diagnostics.Stopwatch.StartNew();
+            started = playback.StartWithOptionsAsync(item, null, null, null, null, false,
+                startFraction: 0.5).GetAwaiter().GetResult();
+            initialWatch.Stop();
+            var sourceDuration = playback.ActiveSource?.RunTimeTicks ?? 0;
+            var expectedInitial = PlaybackPositionSync.ClampSeekTarget(
+                PlaybackPositionSync.CalculateTargetTicks(0.5, sourceDuration), sourceDuration);
+            check("Engines with native initial position open directly at the preserved 50% point",
+                started && expectedInitial > 0 && initialEngine.PlayStartTicks == expectedInitial &&
+                initialEngine.SeekCalls == 0 &&
+                playback.Session?.PositionTicks == expectedInitial &&
+                initialWatch.Elapsed < TimeSpan.FromSeconds(1),
+                $"playStart={initialEngine.PlayStartTicks} expected={expectedInitial} seeks={initialEngine.SeekCalls} " +
+                $"session={playback.Session?.PositionTicks} elapsed={initialWatch.ElapsedMilliseconds}ms");
+
+            // A slow previous-stop/delivery report must not stall the switch.
+            stub.PlaybackReportDelayMs = 1500;
+            initialEngine.Reset(durationTicks: 10 * Minute, canSeek: true, seekAccepted: true);
+            var slowSwitchWatch = System.Diagnostics.Stopwatch.StartNew();
+            started = playback.StartWithOptionsAsync(item, null, null, null, null, false,
+                startFraction: 0.5).GetAwaiter().GetResult();
+            slowSwitchWatch.Stop();
+            stub.PlaybackReportDelayMs = 0;
+            check("Previous/Next switching is not blocked by slow playback report delivery",
+                started && initialEngine.PlayStartTicks == expectedInitial &&
+                playback.Session?.PositionTicks == expectedInitial &&
+                slowSwitchWatch.Elapsed < TimeSpan.FromMilliseconds(1200),
+                $"playStart={initialEngine.PlayStartTicks} expected={expectedInitial} " +
+                $"session={playback.Session?.PositionTicks} elapsed={slowSwitchWatch.ElapsedMilliseconds}ms");
+            playback.FlushPendingReportsAsync(TimeSpan.FromSeconds(6)).GetAwaiter().GetResult();
+
             playback.StopAsync().GetAwaiter().GetResult();
             check("Stopping after a percentage-synced switch reports the actual final position",
                 stub.Requests.Any(r => r.Path == "/Sessions/Playing/Stopped" &&
@@ -415,6 +454,27 @@ internal static class PlaybackSyncTests
         var request = stub.Requests.LastOrDefault(r => r.Path == "/Sessions/Playing");
         return request.Body ?? string.Empty;
     }
+
+    private static bool WaitForPlayingBody(StubEmbyServer stub, string marker, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (LastPlayingBody(stub).Contains(marker)) return true;
+            Thread.Sleep(25);
+        }
+        return LastPlayingBody(stub).Contains(marker);
+    }
+
+    private static void WaitForPlayingRequestCount(StubEmbyServer stub, int count, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (stub.Requests.Count(r => r.Path == "/Sessions/Playing") >= count) return;
+            Thread.Sleep(25);
+        }
+    }
 }
 
 /// <summary>Controllable internal engine used to exercise PlaybackManager's sync logic.</summary>
@@ -426,6 +486,7 @@ internal sealed class PercentagePlaybackEngine : IPlaybackEngine
     public long LastSeekTicks { get; private set; }
     public int SeekCalls { get; private set; }
     public bool CanSeek { get; private set; } = true;
+    public bool SupportsInitialPosition { get; set; }
     public bool SeekAccepted { get; private set; } = true;
     public PlaybackStateKind State { get; private set; } = PlaybackStateKind.Stopped;
     private int _transientStoppedSnapshots;

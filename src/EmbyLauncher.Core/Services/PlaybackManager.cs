@@ -15,7 +15,7 @@ public sealed class PlaybackManager : IDisposable
 {
     /// <summary>How long previous/next navigation waits for the new media's duration
     /// and seek capability before starting playback without a percentage seek.</summary>
-    private static readonly TimeSpan PercentageSeekTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PercentageSeekTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan UnknownDurationGrace = TimeSpan.FromSeconds(1);
 
     private readonly EmbyApiClient _api;
@@ -32,6 +32,8 @@ public sealed class PlaybackManager : IDisposable
     private readonly List<BaseItemDto> _externalQueue = new();
     private List<BaseItemDto>? _externalSeriesEpisodes;
     private string? _externalSeriesKey;
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    private volatile bool _acceptEngineStatus;
     private bool _disposed;
 
     public event EventHandler<PlaybackStateEventArgs>? StateChanged;
@@ -130,14 +132,18 @@ public sealed class PlaybackManager : IDisposable
         IReadOnlyList<BaseItemDto>? queue = null,
         double? startFraction = null)
     {
+        var engine = _engine;
+        if (engine is null || !ShouldUseInternalEngine(item))
+            return await StartExternalAsync(item, startTicks, forceTranscode, queue,
+                preserveNavigation: false, ct).ConfigureAwait(false);
+
+        // Serialize playback lifecycle changes so rapid Previous/Next requests
+        // are applied in order and can never leave two media opening at once.
+        await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var engine = _engine;
-            if (engine is null || !ShouldUseInternalEngine(item))
-                return await StartExternalAsync(item, startTicks, forceTranscode, queue,
-                    preserveNavigation: false, ct).ConfigureAwait(false);
-
-            await StopAsync(ct).ConfigureAwait(false);
+            _acceptEngineStatus = false;
+            await StopCoreAsync(ct, flushReports: false).ConfigureAwait(false);
             // A percentage carry-over starts at zero and seeks once the new
             // media's real duration and seek capability are known, rather than
             // resuming to this item's unrelated saved position.
@@ -152,6 +158,8 @@ public sealed class PlaybackManager : IDisposable
                 subtitleStreamIndex: subtitleStreamIndex).ConfigureAwait(false);
             if (source is null || string.IsNullOrWhiteSpace(source.Url))
             {
+                _item = null;
+                _source = null;
                 Message?.Invoke(this, _sourceResolver.LastError
                     ?? "No playable source was found for this item.");
                 return false;
@@ -165,31 +173,66 @@ public sealed class PlaybackManager : IDisposable
             try { await engine.SetVolumeAsync(volume, false, ct).ConfigureAwait(false); }
             catch (Exception ex) { _logger.Warning("Playback", $"Initial volume could not be applied: {ex.Message}"); }
 
-            if (!await engine.PlayAsync(source, resume, ct).ConfigureAwait(false))
+            // Engines that can apply an initial media position (LibVLC
+            // start-time option) begin directly at the equivalent percentage,
+            // avoiding a blocking wait for the new stream's duration.
+            var playStartTicks = resume;
+            var appliedInitialPosition = false;
+            if (hasStartFraction && fraction > 0 && engine.SupportsInitialPosition &&
+                source.RunTimeTicks > 0)
             {
-                Message?.Invoke(this, "The internal player could not open the media stream. " +
-                                      "The codec may be unsupported or the server stream may be unavailable.");
-                _source = null;
-                return false;
+                var target = PlaybackPositionSync.CalculateTargetTicks(fraction, source.RunTimeTicks);
+                target = PlaybackPositionSync.ClampSeekTarget(target, source.RunTimeTicks);
+                if (target > 0)
+                {
+                    playStartTicks = target;
+                    appliedInitialPosition = true;
+                }
             }
 
-            var sessionStartTicks = resume;
-            if (hasStartFraction && fraction > 0)
+            if (!await engine.PlayAsync(source, playStartTicks, ct).ConfigureAwait(false))
+            {
+                _acceptEngineStatus = false;
+                _source = null;
+                _item = null;
+                Message?.Invoke(this, "The internal player could not open the media stream. " +
+                                      "The codec may be unsupported or the server stream may be unavailable.");
+                return false;
+            }
+            _acceptEngineStatus = true;
+
+            var sessionStartTicks = playStartTicks;
+            if (hasStartFraction && fraction > 0 && !appliedInitialPosition)
             {
                 var seekedPosition = await SeekToFractionWhenReadyAsync(engine, fraction, ct).ConfigureAwait(false);
                 if (seekedPosition > 0) sessionStartTicks = seekedPosition;
             }
 
-            await Session.StartAsync(item, source, sessionStartTicks, null, ct, volume, false).ConfigureAwait(false);
+            // Queue the start report and return control to the player without
+            // waiting for Emby HTTP delivery; the durable outbox flushes in the
+            // background so Previous/Next switching is never held by network
+            // latency or a slow stop report from the previous item.
+            await Session.StartAsync(item, source, sessionStartTicks, null, ct, volume, false,
+                flushReports: false).ConfigureAwait(false);
             _logger.Info("Playback", $"Started '{item.Name}' internally ({source.Method}, session {Session.PlaySessionId}).");
             ApplyPendingTracks();
             return true;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _acceptEngineStatus = false;
+            return false;
+        }
         catch (Exception ex)
         {
+            _acceptEngineStatus = false;
             _logger.Error("Playback", "Could not start playback.", ex);
             Message?.Invoke(this, "Playback failed: " + ex.Message);
             return false;
+        }
+        finally
+        {
+            _lifecycleGate.Release();
         }
     }
 
@@ -645,6 +688,26 @@ public sealed class PlaybackManager : IDisposable
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await StopCoreAsync(ct, flushReports: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Stop the active player and end the Emby session. The session stop is
+    /// durably queued before the native engine is stopped; network flushing is
+    /// performed after the engine stops (and can be deferred to the background
+    /// for Previous/Next switches) so switching never blocks on HTTP latency.
+    /// </summary>
+    private async Task StopCoreAsync(CancellationToken ct, bool flushReports)
+    {
+        _acceptEngineStatus = false;
         var engine = _engine;
         var external = _externalPlayer;
         var position = Session.PositionTicks;
@@ -667,9 +730,10 @@ public sealed class PlaybackManager : IDisposable
             catch { /* keep the session position */ }
         }
 
-        // Report the final position before disposing engine resources so a
-        // closing player cannot overwrite it with a zeroed snapshot.
-        await Session.StopAsync(position, false, ct).ConfigureAwait(false);
+        // Queue the final stop with the position captured above and clear the
+        // session ownership before touching the engine, so stale engine events
+        // cannot be attributed to the new playback.
+        await Session.StopAsync(position, false, ct, flushReports: false).ConfigureAwait(false);
 
         if (engine is not null)
         {
@@ -689,6 +753,13 @@ public sealed class PlaybackManager : IDisposable
         _externalQueue.Clear();
         _externalSeriesEpisodes = null;
         _externalSeriesKey = null;
+
+        if (flushReports)
+        {
+            try { await Session.FlushPendingReportsAsync(dueOnly: false, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { _logger.Debug("Playback", $"Stop report flush: {ex.Message}"); }
+        }
     }
 
     public async Task SeekAsync(long ticks, CancellationToken ct = default)
@@ -775,8 +846,11 @@ public sealed class PlaybackManager : IDisposable
         await Session.SetSubtitleStreamIndexAsync(index < 0 ? null : index, ct).ConfigureAwait(false);
     }
 
-    private void OnEngineStatusChanged(object? sender, PlaybackStatusSnapshot status) =>
+    private void OnEngineStatusChanged(object? sender, PlaybackStatusSnapshot status)
+    {
+        if (!_acceptEngineStatus) return;
         _ = Session.PushStatusAsync(status);
+    }
 
     private void OnEngineError(object? sender, string message) => Message?.Invoke(this, message);
 
