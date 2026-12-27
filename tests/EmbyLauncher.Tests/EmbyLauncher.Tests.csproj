@@ -3,6 +3,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\EmbyLauncher.Core\EmbyLauncher.Core.csproj" />
     <ProjectReference Include="..\..\src\EmbyLauncher.App\EmbyLauncher.App.csproj" />
+    <!-- Server acceptance harness lives with the server implementation. -->
+    <Compile Include="..\..\server\ServerAcceptanceTests.cs" Link="ServerAcceptanceTests.cs" />
   </ItemGroup>
 
   <PropertyGroup>

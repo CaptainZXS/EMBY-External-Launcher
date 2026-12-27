@@ -1,7 +1,9 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using EmbyLauncher.App.Services;
 using EmbyLauncher.App.Services.Internal;
+using EmbyLauncher.Server;
 using EmbyLauncher.App.ViewModels;
 using EmbyLauncher.App.Views;
 #if DEV_BUILD
@@ -21,6 +23,7 @@ public partial class App : Application
     private static StorageResolutionResult? _storageResolution;
     public static SettingsManager Settings { get; private set; } = null!;
     public static ConnectionManager Connection { get; private set; } = null!;
+    public static ServerManager Server { get; private set; } = null!;
     public static MainViewModel MainVm { get; private set; } = null!;
     public static string? PlaybackInitializationError { get; private set; }
     private static LibVlcEngine? _videoEngine;
@@ -91,6 +94,14 @@ public partial class App : Application
         {
             UiContext = Logger.UiContext
         };
+
+        // Load the persistent standalone server state (<data>/server) and start
+        // hosting only if a server was previously initialized. Never recreates
+        // the server database on launch.
+        Server = new ServerManager(Path.Combine(Storage.RootDirectory, "server"),
+            message => Logger.Info("Server", message));
+        if (Server.Config.Initialized)
+            Server.Start();
 
         Logger.Info("Startup", "Creating views...");
         Views.Add(new SetupView());
@@ -355,6 +366,14 @@ public partial class App : Application
         try { Services.PictureInPictureService.PrepareShutdown(); }
         catch { /* already gone */ }
         // Stop accepting remote-control connections cleanly before the process exits.
+        try
+        {
+            Server?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning("Server", $"Standalone server shutdown failed: {ex.Message}");
+        }
         try
         {
             var remote = MainVm?.Remote;

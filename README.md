@@ -277,6 +277,37 @@ verification suite (add `EMBY_TEST_STORAGE_LIVE=1` for a read-only live check),
 suites, and `EMBY_TEST_PLAYBACK_NAV_ONLY=1` for the playback navigation,
 ordering, queue-filter and Timeline Sync suite.
 
+## Standalone media server
+
+This application can also host its own standalone media server (C# / .NET 8),
+implemented entirely under `server/`. The Android application implements the
+same `/api/v1` contract, portable SQLite schema and browser interface, so a
+server created on either platform is accessible from Windows, Android and a web
+browser using the server's administrator credentials.
+
+From the login/connection screen choose **Create New Server** to:
+
+1. create the server account (server name, username, password, confirmation),
+2. generate the persistent server identity, SQLite database and API,
+3. register one or more existing media folders (native multi-folder picker),
+4. create libraries (`Movies`, `TV Shows`, `Music`, `Other Videos`),
+5. scan and index real media, then optionally trigger manual landscape/portrait
+   artwork generation (frame at 65% of duration, <= 50 KB JPEG).
+
+The server listens on port 8098 by default, restricted to the local network,
+and streams original files on demand with HTTP Range/seek support. Data lives in
+`<data root>/server/` (`server.json`, `server.db`, `artwork/`). See
+[`server/SERVER_ARCHITECTURE.md`](server/SERVER_ARCHITECTURE.md),
+[`server/API_CONTRACT.md`](server/API_CONTRACT.md) and
+[`server/DATABASE_SCHEMA.md`](server/DATABASE_SCHEMA.md).
+
+Run the real end-to-end server acceptance harness with:
+
+```powershell
+$env:EMBY_TEST_SERVER_ONLY='1'
+dotnet run --project tests\EmbyLauncher.Tests\EmbyLauncher.Tests.csproj -c Debug
+```
+
 ## Notes
 
 - API access does not imply filesystem access. Media paths are mapped or, when

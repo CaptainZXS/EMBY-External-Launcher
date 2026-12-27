@@ -1,8 +1,11 @@
 using System.Collections.ObjectModel;
 using System.Net;
+using System.Windows;
 using System.Windows.Input;
 using EmbyLauncher.Core.Models;
 using EmbyLauncher.Core.Services;
+using EmbyLauncher.Server;
+using EmbyLauncher.Server.Ui;
 
 namespace EmbyLauncher.App.ViewModels;
 
@@ -160,6 +163,7 @@ public sealed class SetupViewModel : ObservableObject
         ProblemSignInCommand = new RelayCommand(_ => StartSignInForProblem());
         ProblemChangeAddressCommand = new RelayCommand(_ => StartEditForProblem());
         ReturnToAccountsCommand = new RelayCommand(_ => _main.ReturnFromSetup());
+        CreateNewServerCommand = new RelayCommand(_ => CreateNewServer());
 
         _main.Connection.StateChanged += (_, _) => OnPropertyChanged(nameof(IsConnected));
         _main.Connection.StatusChanged += (_, text) => LiveStatusText = text;
@@ -585,6 +589,7 @@ public sealed class SetupViewModel : ObservableObject
     public RelayCommand ProblemSignInCommand { get; }
     public RelayCommand ProblemChangeAddressCommand { get; }
     public RelayCommand ReturnToAccountsCommand { get; }
+    public RelayCommand CreateNewServerCommand { get; }
 
     // ------------------------------------------------------ wizard navigation
 
@@ -598,6 +603,72 @@ public sealed class SetupViewModel : ObservableObject
         WizardError = string.Empty;
         ConnectError = string.Empty;
         SetStep(SetupStep.Welcome);
+    }
+
+    /// <summary>
+    /// Opens the standalone server creation/management wizard from the login
+    /// screen. Creating a server stores its identity, admin account, folders,
+    /// libraries and database under &lt;data&gt;/server and then saves a normal
+    /// connection profile so the existing launcher UI/player can browse it.
+    /// </summary>
+    private void CreateNewServer()
+    {
+        CancelCurrentOperation();
+        var manager = App.Server;
+        var existing = manager.Config.Initialized;
+        var vm = new ServerCreationViewModel(manager, (ok, url, username, password) =>
+            _ = OnStandaloneServerCreatedAsync(ok, url, username, password), existing);
+        var window = new ServerCreationWindow(vm)
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        window.ShowDialog();
+    }
+
+    private async Task OnStandaloneServerCreatedAsync(bool ok, string url, string username, string password)
+    {
+        if (!ok) return;
+        try
+        {
+            var config = App.Server.Config;
+            var profile = new ServerProfile
+            {
+                Name = string.IsNullOrWhiteSpace(config.ServerName) ? "Local Media Server" : config.ServerName,
+                Url = url,
+                ServerId = config.ServerId,
+                ServerName = config.ServerName,
+                ServerVersion = config.Version,
+                Username = username,
+                AuthMethod = AuthMethod.UserPassword,
+                RememberCredentials = true,
+                AllowInsecureHttp = true,
+                IsDefault = _main.Settings.Current.Profiles.Count == 0
+            };
+            var save = _main.Settings.AddOrUpdateProfile(profile);
+            if (!save.Success)
+            {
+                WizardError = "Server created, but saving the connection profile failed: " + save.Error;
+                return;
+            }
+            _main.Settings.SetActiveProfile(profile.Id);
+            var result = await _main.Connection.ConnectAsync(profile, password);
+            if (!result.Success)
+            {
+                WizardError = "Server created at " + url + ", but sign-in failed: " + FriendlyAuthError(result);
+                SetStep(SetupStep.ManualAddress);
+                ServerUrlInput = url;
+                return;
+            }
+            await _main.Connection.RefreshServerInformationAsync();
+            SuccessMessage = $"Connected to your standalone server '{config.ServerName}' as {username}";
+            SetStep(SetupStep.Success);
+            await _main.OnConnectedAsync(preferHome: true);
+        }
+        catch (Exception ex)
+        {
+            _main.Logger.Warning("Server", "Standalone server connection failed: " + ex.Message);
+            WizardError = "Server is running at " + url + ", but connecting failed: " + ex.Message;
+        }
     }
 
     /// <summary>Add a new server/account from Settings → Users.</summary>

@@ -78,6 +78,24 @@ static bool WaitUntil(Func<bool> condition, int timeoutMs = 4000)
 static List<string> Headers(List<object> items) =>
     items.OfType<MenuItem>().Select(m => m.Header?.ToString() ?? string.Empty).ToList();
 
+// Interactive live server harness for browser/client verification.
+if (Environment.GetEnvironmentVariable("EMBY_TEST_SERVER_LIVE") == "1")
+{
+    EmbyLauncher.Tests.ServerAcceptanceTests.StartInteractiveLiveServer();
+    return 0;
+}
+
+// Isolated harness for real end-to-end standalone server acceptance checks.
+if (Environment.GetEnvironmentVariable("EMBY_TEST_SERVER_ONLY") == "1")
+{
+    Console.WriteLine("== Standalone server acceptance verification ==");
+    EmbyLauncher.Tests.ServerAcceptanceTests.Run((name, ok, detail) => Check(name, ok, detail));
+    Console.WriteLine();
+    Console.WriteLine($"RESULT: {passed} passed, {failures.Count} failed");
+    if (failures.Count > 0) Console.WriteLine("Failures: " + string.Join("; ", failures));
+    return failures.Count > 0 ? 1 : 0;
+}
+
 // Isolated harness for repeated storage-manager verification passes without
 // depending on unrelated remote-network tests.
 if (Environment.GetEnvironmentVariable("EMBY_TEST_STORAGE_ONLY") == "1")

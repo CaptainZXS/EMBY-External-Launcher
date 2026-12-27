@@ -231,9 +231,19 @@
                                 </StackPanel>
                             </Border>
                         </StackPanel>
-                        <Button Content="Get Started  →" Style="{StaticResource PrimaryButton}"
-                                HorizontalAlignment="Left" MinWidth="190" Padding="26,13" FontSize="14"
-                                Margin="0,34,0,0" Command="{Binding GetStartedCommand}"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,34,0,0">
+                            <Button Content="Get Started  →" Style="{StaticResource PrimaryButton}"
+                                    HorizontalAlignment="Left" MinWidth="190" Padding="26,13" FontSize="14"
+                                    Command="{Binding GetStartedCommand}"/>
+                            <Button Style="{StaticResource ChoiceCardButton}" MinWidth="250" Margin="12,0,0,0"
+                                    Command="{Binding CreateNewServerCommand}">
+                                <StackPanel>
+                                    <TextBlock Text="Create New Server" FontSize="14.5" FontWeight="SemiBold"/>
+                                    <TextBlock Style="{StaticResource Muted}" FontSize="11.5" Margin="0,4,0,0"
+                                               Text="Host a standalone server on this PC"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- ========================== STEP 2 — DISCOVERING =========================== -->
@@ -361,6 +371,8 @@
                                     Margin="10,0,0,0" Command="{Binding GoToManualAddressCommand}"/>
                             <Button Content="Use Emby Connect" Style="{StaticResource GhostButton}" MinWidth="150"
                                     Margin="10,0,0,0" Command="{Binding GoToEmbyConnectCommand}"/>
+                            <Button Content="Create New Server" Style="{StaticResource PrimaryButton}" MinWidth="180"
+                                    Margin="10,0,0,0" Command="{Binding CreateNewServerCommand}"/>
                         </StackPanel>
                     </StackPanel>
 
@@ -414,6 +426,28 @@
                                     <TextBlock Text="Emby Connect" FontSize="14.5" FontWeight="SemiBold"/>
                                     <TextBlock Style="{StaticResource Muted}" Margin="0,4,0,0"
                                                Text="Sign in with your Emby Connect account to find linked servers."/>
+                                </StackPanel>
+                                <TextBlock Grid.Column="2" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="13"
+                                           Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Button>
+                        <Button Style="{StaticResource ChoiceCardButton}" Margin="0,12,0,0"
+                                Command="{Binding CreateNewServerCommand}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="44"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="38" Height="38" CornerRadius="10" Background="{StaticResource AccentSoftBrush}">
+                                    <TextBlock Text="&#xE774;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                               Foreground="{StaticResource AccentBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Create New Server" FontSize="14.5" FontWeight="SemiBold"/>
+                                    <TextBlock Style="{StaticResource Muted}" Margin="0,4,0,0"
+                                               Text="Host a standalone media server directly from this PC."/>
                                 </StackPanel>
                                 <TextBlock Grid.Column="2" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="13"
                                            Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>

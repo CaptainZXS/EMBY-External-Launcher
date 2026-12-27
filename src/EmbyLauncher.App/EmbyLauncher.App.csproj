@@ -2,6 +2,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EmbyLauncher.Core\EmbyLauncher.Core.csproj" />
+    <!-- Standalone Media Server (Windows host, API, database, browser UI, creation wizard). -->
+    <ProjectReference Include="..\..\server\EmbyLauncher.Server.csproj" />
   </ItemGroup>
 
   <ItemGroup>

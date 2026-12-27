@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Standalone Media Server (Windows). All server-specific source, hosting,
+    API endpoints, database, authentication, library management, scanning,
+    metadata, artwork, streaming, browser UI and creation UI live in this
+    project under the root "server" folder. No application code was moved.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>EmbyLauncher.Server</AssemblyName>
+    <RootNamespace>EmbyLauncher.Server</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+    <!-- Acceptance harness is compiled by tests/EmbyLauncher.Tests, not the server assembly. -->
+    <Compile Remove="ServerAcceptanceTests.cs" />
+  </ItemGroup>
+
+</Project>
