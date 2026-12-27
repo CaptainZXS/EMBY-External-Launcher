@@ -1,12 +1,13 @@
 using System.Runtime.InteropServices;
 
-namespace EmbyLauncher.Server.Ui;
+namespace EmbyLauncher.App.Services;
 
 /// <summary>
 /// Native Windows multi-folder picker (IFileOpenDialog with FOS_PICKFOLDERS |
 /// FOS_ALLOWMULTISELECT), with a single-folder FolderBrowserDialog fallback.
+/// Used by the integrated standalone server setup/management pages.
 /// </summary>
-public static class NativeFolderPicker
+public static class ServerFolderPicker
 {
     private const uint FOS_PICKFOLDERS = 0x20;
     private const uint FOS_ALLOWMULTISELECT = 0x200;

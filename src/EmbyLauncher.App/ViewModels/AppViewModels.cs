@@ -44,7 +44,7 @@ public sealed class RelayCommand : ICommand
 public enum AppPage
 {
     Setup, Dashboard, Libraries, Details, Search, Server, Players, Diagnostics, Settings,
-    VideoPlayer, AudioPlayer, Remote
+    VideoPlayer, AudioPlayer, Remote, ServerSetup, ServerDashboard
 }
 
 /// <summary>Library page state captured before leaving the Libraries page.</summary>
@@ -159,6 +159,11 @@ public sealed class MainViewModel : ObservableObject
     public SettingsManager Settings => _settings;
     public ConnectionManager Connection => _connection;
 
+    public bool HasLocalServer => App.Server?.Config.Initialized == true;
+    public bool IsLocalServerActive => Connection.Profile?.IsLocalServer == true && Connection.IsConnected;
+    public bool HasEmbyServerProfile => Settings.Current.Profiles.Any(p => !p.IsLocalServer);
+    public bool IsServerDashboardActive => _currentPage == AppPage.ServerDashboard;
+
     public SetupViewModel Setup { get; }
     public DashboardViewModel Dashboard { get; }
     public LibraryViewModel Library { get; }
@@ -170,6 +175,8 @@ public sealed class MainViewModel : ObservableObject
     public SettingsViewModel SettingsVm { get; }
     public RemoteViewModel Remote { get; }
     public StorageSettingsViewModel Storage { get; }
+    public ServerSetupViewModel ServerSetup { get; }
+    public ServerDashboardViewModel ServerDashboard { get; }
 
     // Views that are hosted inside the Settings center as sub-pages.
     public object? RemotePage { get; private set; }
@@ -491,6 +498,9 @@ public sealed class MainViewModel : ObservableObject
     }
 
     public ICommand NavigateSetupCommand { get; }
+    public RelayCommand NavigateLocalServerCommand { get; }
+    public RelayCommand SwitchToLocalServerCommand { get; }
+    public RelayCommand SwitchToEmbyServerCommand { get; }
     public RelayCommand NavigateDashboardCommand { get; }
     public RelayCommand NavigateLibrariesCommand { get; }
     public ICommand NavigateServerCommand { get; }
@@ -510,7 +520,8 @@ public sealed class MainViewModel : ObservableObject
         Views.SetupView setupView, Views.DashboardView dashboardView, Views.LibraryView libraryView,
         Views.DetailsView detailsView, Views.ServerView serverView, Views.PlayersView playersView,
         Views.DiagnosticsView diagnosticsView, Views.SettingsView settingsView, Views.SearchView searchView,
-        Views.RemoteView remoteView)
+        Views.RemoteView remoteView, Views.ServerSetupView serverSetupView,
+        Views.ServerDashboardView serverDashboardView)
     {
         _logger = logger;
         _settings = settings;
@@ -533,6 +544,8 @@ public sealed class MainViewModel : ObservableObject
         Remote = new RemoteViewModel(this);
         Storage = new StorageSettingsViewModel(this);
         StoragePage = new Views.StorageSettingsView { DataContext = Storage };
+        ServerSetup = new ServerSetupViewModel(this);
+        ServerDashboard = new ServerDashboardViewModel(this);
 
         setupView.DataContext = Setup;
         dashboardView.DataContext = Dashboard;
@@ -544,8 +557,14 @@ public sealed class MainViewModel : ObservableObject
         diagnosticsView.DataContext = Diagnostics;
         settingsView.DataContext = SettingsVm;
         remoteView.DataContext = Remote;
+        serverSetupView.DataContext = ServerSetup;
+        serverDashboardView.DataContext = ServerDashboard;
+        _connection.StateChanged += (_, _) => NotifyServerModeChanged();
 
         NavigateSetupCommand = new RelayCommand(_ => Navigate(AppPage.Setup, recordHistory: false));
+        NavigateLocalServerCommand = new RelayCommand(_ => OpenServerDashboard());
+        SwitchToLocalServerCommand = new RelayCommand(async _ => await SwitchToLocalServerAsync());
+        SwitchToEmbyServerCommand = new RelayCommand(async _ => await SwitchToEmbyServerAsync());
         NavigateDashboardCommand = new RelayCommand(_ => Navigate(AppPage.Dashboard), _ => IsConnected);
         NavigateLibrariesCommand = new RelayCommand(_ => Navigate(AppPage.Libraries, libraryRoot: true), _ => IsConnected);
         NavigateServerCommand = new RelayCommand(_ => Navigate(AppPage.Server), _ => IsConnected);
@@ -689,6 +708,14 @@ public sealed class MainViewModel : ObservableObject
                 CurrentView = GetView<Views.RemoteView>();
                 Remote.Refresh();
                 break;
+            case AppPage.ServerSetup:
+                CurrentView = GetView<Views.ServerSetupView>();
+                ServerSetup.Begin();
+                break;
+            case AppPage.ServerDashboard:
+                CurrentView = GetView<Views.ServerDashboardView>();
+                ServerDashboard.Refresh();
+                break;
             case AppPage.VideoPlayer:
                 CurrentView = VideoPlayerView ?? GetView<Views.DashboardView>();
                 SetPlayerImmersive(true);
@@ -707,8 +734,12 @@ public sealed class MainViewModel : ObservableObject
             CurrentView is System.Windows.UIElement element)
         {
             element.Opacity = 0;
-            element.BeginAnimation(System.Windows.UIElement.OpacityProperty,
-                new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+            // Start the fade once the view is loaded so newly created views
+            // never remain stuck at zero opacity.
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(
+                new Action(() => element.BeginAnimation(System.Windows.UIElement.OpacityProperty,
+                    new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)))),
+                System.Windows.Threading.DispatcherPriority.Loaded);
         }
     }
 
@@ -747,6 +778,8 @@ public sealed class MainViewModel : ObservableObject
         AppPage.Players => "Player settings",
         AppPage.Settings => "Settings",
         AppPage.Remote => "Emby Remote",
+        AppPage.ServerSetup => "Create New Server",
+        AppPage.ServerDashboard => "Media Server",
         AppPage.VideoPlayer => "Video player",
         AppPage.AudioPlayer => "Music player",
         _ => "Diagnostics"
@@ -817,7 +850,8 @@ public sealed class MainViewModel : ObservableObject
                      nameof(IsDiagnosticsActive), nameof(IsServerActive), nameof(IsRemoteActive),
                      nameof(CurrentPage), nameof(IsChromeVisible), nameof(ShowMiniPlayer),
                      nameof(ShowVideoMiniPlayer), nameof(CanGoBack), nameof(CanNavigateBack),
-                     nameof(BackTargetTitle), nameof(IsHomePage), nameof(PageTitle), nameof(IsLibraries)
+                     nameof(BackTargetTitle), nameof(IsHomePage), nameof(PageTitle), nameof(IsLibraries),
+                     nameof(IsServerDashboardActive), nameof(HasLocalServer), nameof(IsLocalServerActive)
                  })
             OnPropertyChanged(name);
         BackCommand?.RaiseCanExecuteChanged();
@@ -918,6 +952,105 @@ public sealed class MainViewModel : ObservableObject
         }
         Navigate(AppPage.Setup);
         Setup.BeginOnboarding();
+    }
+
+    /// <summary>Open the integrated standalone server introduction/setup flow in-app.</summary>
+    public void OpenServerSetup()
+    {
+        _logger.Info("Server", "Opening integrated Create New Server page.");
+        ServerSetup.Begin();
+        Navigate(AppPage.ServerSetup);
+    }
+
+    /// <summary>Open the integrated standalone server management dashboard in-app.</summary>
+    public void OpenServerDashboard()
+    {
+        _logger.Info("Server", "Opening integrated Media Server dashboard.");
+        Navigate(AppPage.ServerDashboard);
+    }
+
+    /// <summary>Notify bindings when local server availability or active mode changes.</summary>
+    public void NotifyServerModeChanged()
+    {
+        foreach (var name in new[]
+                 {
+                     nameof(HasLocalServer), nameof(IsLocalServerActive),
+                     nameof(HasEmbyServerProfile), nameof(ServerDisplayName)
+                 })
+            OnPropertyChanged(name);
+        SwitchToLocalServerCommand.RaiseCanExecuteChanged();
+        SwitchToEmbyServerCommand.RaiseCanExecuteChanged();
+        ServerSetup?.RefreshCommands();
+    }
+
+    /// <summary>Switch the active client connection to the independent local server.</summary>
+    public async Task SwitchToLocalServerAsync()
+    {
+        if (!HasLocalServer) return;
+        try
+        {
+            App.Server.Start();
+            var profile = Settings.Current.Profiles.FirstOrDefault(p => p.IsLocalServer);
+            if (profile is null)
+            {
+                // Legacy local server created before local profiles existed: sign in first.
+                Navigate(AppPage.Setup);
+                Setup.BeginReauthenticate(new ServerProfile
+                {
+                    Name = App.Server.Config.ServerName,
+                    Url = App.Server.BaseUrl,
+                    ServerId = App.Server.Config.ServerId,
+                    ServerName = App.Server.Config.ServerName,
+                    IsLocalServer = true,
+                    AllowInsecureHttp = true
+                }, "Sign in to your local server to connect Home and Libraries.");
+                return;
+            }
+            Settings.SetActiveProfile(profile.Id);
+            var result = await Connection.RestoreAsync();
+            if (result.Success)
+            {
+                NotifyServerModeChanged();
+                await OnConnectedAsync(preferHome: true);
+            }
+            else
+            {
+                Navigate(AppPage.Setup);
+                Setup.BeginReauthenticate(profile, "Sign in to your local server to continue.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning("Server", "Switch to local server failed: " + ex.Message);
+            ShowToast("Could not switch to local server: " + ex.Message);
+        }
+    }
+
+    /// <summary>Switch the active client connection back to a saved Emby server.</summary>
+    public async Task SwitchToEmbyServerAsync()
+    {
+        var profile = Settings.Current.Profiles.LastOrDefault(p => !p.IsLocalServer);
+        if (profile is null) return;
+        try
+        {
+            Settings.SetActiveProfile(profile.Id);
+            var result = await Connection.RestoreAsync();
+            if (result.Success)
+            {
+                NotifyServerModeChanged();
+                await OnConnectedAsync(preferHome: true);
+            }
+            else
+            {
+                Navigate(AppPage.Setup);
+                Setup.BeginReauthenticate(profile, "Sign in again to switch to this Emby server.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning("Server", "Switch to Emby server failed: " + ex.Message);
+            ShowToast("Could not switch to Emby server: " + ex.Message);
+        }
     }
 
     private T GetView<T>() where T : class

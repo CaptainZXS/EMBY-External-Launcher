@@ -34,6 +34,8 @@ public sealed class ServerManager : IDisposable
     public bool IsRunning => _host?.IsRunning == true;
     public ServerConfig Config => _config;
     public ServerInfoDto Info => _host is null ? _config.ToDto() : BuildInfo();
+    /// <summary>In-memory-only admin bearer token for the integrated control panel.</summary>
+    public string LocalAdminToken { get; private set; } = string.Empty;
 
     public ServerManager(string serverRoot, Action<string>? log = null)
     {
@@ -58,13 +60,32 @@ public sealed class ServerManager : IDisposable
         host.Start();
         _host = host;
         if (_config.Initialized)
+        {
             ServerConfigStore.Save(_configPath, _config);
+            EnsureLocalAdminToken();
+        }
     }
 
     public void Stop()
     {
         _host?.Stop();
         _host = null;
+        LocalAdminToken = string.Empty;
+    }
+
+    /// <summary>
+    /// Issues (or reuses) a local admin token for the integrated management UI.
+    /// Never persisted in plaintext; only its SHA-256 hash is stored in the DB.
+    /// </summary>
+    public string EnsureLocalAdminToken()
+    {
+        if (!string.IsNullOrWhiteSpace(LocalAdminToken) &&
+            _db.ValidateToken(ServerCrypto.Sha256Base64Url(LocalAdminToken)) is not null)
+            return LocalAdminToken;
+        var token = ServerCrypto.NewToken();
+        _db.IssueLocalAdminToken(ServerCrypto.Sha256Base64Url(token), DateTime.UtcNow.AddDays(1));
+        LocalAdminToken = token;
+        return token;
     }
 
     /// <summary>
@@ -85,7 +106,9 @@ public sealed class ServerManager : IDisposable
             Password = password,
             ConfirmPassword = password
         };
-        return await PostAsync<AuthResponseDto>("/api/v1/setup/initialize", payload).ConfigureAwait(false);
+        var auth = await PostAsync<AuthResponseDto>("/api/v1/setup/initialize", payload).ConfigureAwait(false);
+        LocalAdminToken = auth.Token;
+        return auth;
     }
 
     public Task<T> GetAsync<T>(string path, string? token = null, CancellationToken ct = default) =>

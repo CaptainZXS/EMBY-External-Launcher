@@ -114,6 +114,8 @@ public partial class App : Application
         Views.Add(new SettingsView());
         Views.Add(new SearchView());
         Views.Add(new RemoteView());
+        Views.Add(new ServerSetupView());
+        Views.Add(new ServerDashboardView());
 
         Logger.Info("Startup", "Creating main view model...");
         MainVm = new MainViewModel(
@@ -127,7 +129,9 @@ public partial class App : Application
             Views.OfType<DiagnosticsView>().First(),
             Views.OfType<SettingsView>().First(),
             Views.OfType<SearchView>().First(),
-            Views.OfType<RemoteView>().First());
+            Views.OfType<RemoteView>().First(),
+            Views.OfType<ServerSetupView>().First(),
+            Views.OfType<ServerDashboardView>().First());
         Logger.Info("Startup", "Main view model created.");
 
         // Dedicated internal playback: both engines are created once, routed
@@ -287,6 +291,28 @@ public partial class App : Application
 
     private async Task RestoreSessionAsync()
     {
+        // If a standalone local server was already created, start its background
+        // engine immediately and prefer its saved profile so the app opens Home
+        // directly, skipping the startup connection wizard.
+        if (Server.Config.Initialized)
+        {
+            try
+            {
+                Logger.Info("Startup", "Local server is configured; starting background engine.");
+                Server.Start();
+                var localProfile = Settings.Current.Profiles.FirstOrDefault(p => p.IsLocalServer);
+                if (localProfile is not null && Settings.Current.RememberCredentials && localProfile.RememberCredentials)
+                {
+                    Settings.SetActiveProfile(localProfile.Id);
+                    Logger.Info("Startup", $"Using local standalone server profile '{localProfile.Name}'.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning("Server", "Could not start local server on startup: " + ex.Message);
+            }
+        }
+
         var active = Settings.ActiveProfile
                      ?? Settings.Current.Profiles.FirstOrDefault(p => p.IsDefault)
                      ?? Settings.Current.Profiles.FirstOrDefault();

@@ -12,7 +12,7 @@ sync/import feature exchange data safely.
   config and `artwork/` in `<app.filesDir>/server/`).
 - Journal mode: WAL where supported; foreign keys ON where supported.
 - `schema_version`: `(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`.
-  Current version = **1**; migrations are additive and idempotent.
+  Current version = **2**; migrations are additive and idempotent.
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -159,3 +159,22 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
 etc.) can add rows in a separate `external_metadata` table keyed by `item_id` and
 `provider` without changing the core streaming/scanning tables. Track/stream details
 are JSON arrays so new fields can be added without a schema break.
+
+## Migration v2 (Android client integration)
+
+`sql
+CREATE TABLE IF NOT EXISTS user_item_data (
+    user_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    played INTEGER NOT NULL DEFAULT 0,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    position_seconds REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_item_data_item ON user_item_data(item_id);
+`
+
+Stores per-user playback position, played and favorite state. It feeds Emby-compatible
+UserData, Continue Watching (/Users/{id}/Items/Resume) and favorites filtering, and is
+updated by POST /Sessions/Playing*, FavoriteItems and PlayedItems.

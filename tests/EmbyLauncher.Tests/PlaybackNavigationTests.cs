@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -102,7 +102,8 @@ public static class PlaybackNavigationTests
                 (EmbyLauncher.App.Views.DiagnosticsView)views[6],
                 (EmbyLauncher.App.Views.SettingsView)views[7],
                 (EmbyLauncher.App.Views.SearchView)views[8],
-                (EmbyLauncher.App.Views.RemoteView)views[9]);
+                (EmbyLauncher.App.Views.RemoteView)views[9],
+                new EmbyLauncher.App.Views.ServerSetupView(), new EmbyLauncher.App.Views.ServerDashboardView());
             var auth = connection.ConnectAsync(profile, "lib-token").GetAwaiter().GetResult();
             if (!auth.Success)
             {
@@ -248,7 +249,8 @@ public static class PlaybackNavigationTests
                 (EmbyLauncher.App.Views.DiagnosticsView)views[6],
                 (EmbyLauncher.App.Views.SettingsView)views[7],
                 (EmbyLauncher.App.Views.SearchView)views[8],
-                (EmbyLauncher.App.Views.RemoteView)views[9]);
+                (EmbyLauncher.App.Views.RemoteView)views[9],
+                new EmbyLauncher.App.Views.ServerSetupView(), new EmbyLauncher.App.Views.ServerDashboardView());
             main.Library.PlaybackSort = "Random";
             main.Library.PlaybackSort = "Date Edited";
             var libraryView = (System.Windows.FrameworkElement)views[2];

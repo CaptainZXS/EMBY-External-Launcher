@@ -7,6 +7,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <!-- Local LAN QR code for the Emby Remote connection page. -->
     <PackageReference Include="QRCoder" Version="1.6.0" />
@@ -33,6 +35,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- Enable Win32 folder dialogs without importing System.Windows.Forms into
+         every WPF file's implicit usings (avoids UserControl/Brush ambiguities). -->
+    <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>..\..\Assets\Icon.ico</ApplicationIcon>
     <AssemblyTitle>Emby External Launcher</AssemblyTitle>
     <Product>Emby External Launcher</Product>

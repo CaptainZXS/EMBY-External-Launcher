@@ -53,10 +53,11 @@ All server-specific code is located in this `server/` folder in both projects.
 - `Services/ArtworkGenerator.cs` — manual ffmpeg frame extraction at 65% of
   duration, 640×360 landscape and 360×540 portrait variants, JPEG quality
   iteration to <=50 KB, stored under `<data root>/server/artwork/`.
-- `Ui/ServerCreationWindow.xaml`, `ServerCreationViewModel.cs`,
-  `NativeFolderPicker.cs` — 5-step creation/management wizard with native
-  multi-folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS |
-  FOS_ALLOWMULTISELECT`, FolderBrowserDialog fallback).
+- Integrated UI (not part of the engine): `src/EmbyLauncher.App/Views/ServerSetupView.xaml`
+  and `ServerDashboardView.xaml` (+ `ServerSetupStyles.xaml`, `ServerFolderPicker.cs`)
+  with `ServerSetupViewModel` and `ServerDashboardViewModel`, reached via
+  `AppPage.ServerSetup` / `AppPage.ServerDashboard`. Uses the application's
+  existing theme resources and navigation; no separate WPF window is created.
 - `ServerAcceptanceTests.cs` — real end-to-end harness (linked into
   `tests/EmbyLauncher.Tests`).
 

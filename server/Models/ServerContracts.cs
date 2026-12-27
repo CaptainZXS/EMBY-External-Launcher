@@ -85,6 +85,16 @@ public sealed class FolderListDto
     public List<RegisteredFolderDto> Folders { get; set; } = new();
 }
 
+public sealed class LibraryListDto
+{
+    public List<LibraryDto> Libraries { get; set; } = new();
+}
+
+public sealed class ScanListDto
+{
+    public List<ScanProgressDto> Scans { get; set; } = new();
+}
+
 public sealed class FolderRequest
 {
     public string Name { get; set; } = string.Empty;
@@ -157,6 +167,15 @@ public sealed class ItemsResponseDto
 {
     public List<MediaItemDto> Items { get; set; } = new();
     public int TotalCount { get; set; }
+}
+
+public sealed class UserItemDataDto
+{
+    public string ItemId { get; set; } = string.Empty;
+    public bool Played { get; set; }
+    public bool Favorite { get; set; }
+    public double PositionSeconds { get; set; }
+    public string UpdatedAt { get; set; } = string.Empty;
 }
 
 public sealed class ScanProgressDto

@@ -499,7 +499,8 @@ public static class StorageFeatureTests
             (EmbyLauncher.App.Views.LibraryView)views[2], (EmbyLauncher.App.Views.DetailsView)views[3],
             (EmbyLauncher.App.Views.ServerView)views[4], (EmbyLauncher.App.Views.PlayersView)views[5],
             (EmbyLauncher.App.Views.DiagnosticsView)views[6], (EmbyLauncher.App.Views.SettingsView)views[7],
-            (EmbyLauncher.App.Views.SearchView)views[8], (EmbyLauncher.App.Views.RemoteView)views[9]);
+            (EmbyLauncher.App.Views.SearchView)views[8], (EmbyLauncher.App.Views.RemoteView)views[9],
+            new EmbyLauncher.App.Views.ServerSetupView(), new EmbyLauncher.App.Views.ServerDashboardView());
 
         var cache = new StorageCacheStore(Path.Combine(root, "cache", "metadata"));
         var storage = new StorageSettingsViewModel(main, cache);

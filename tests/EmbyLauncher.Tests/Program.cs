@@ -78,6 +78,38 @@ static bool WaitUntil(Func<bool> condition, int timeoutMs = 4000)
 static List<string> Headers(List<object> items) =>
     items.OfType<MenuItem>().Select(m => m.Header?.ToString() ?? string.Empty).ToList();
 
+// Isolated WPF check: integrated server setup/dashboard views must lay out with
+// the application theme, and the engine assembly must not contain any Window.
+if (Environment.GetEnvironmentVariable("EMBY_TEST_SERVER_WINDOW") == "1")
+{
+    var wpf = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+    wpf.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+    {
+        Source = new Uri("pack://application:,,,/EmbyLauncher.App;component/Themes/DarkTheme.xaml")
+    });
+    try
+    {
+        var setup = new EmbyLauncher.App.Views.ServerSetupView();
+        var dashboard = new EmbyLauncher.App.Views.ServerDashboardView();
+        foreach (var view in new System.Windows.Controls.UserControl[] { setup, dashboard })
+        {
+            view.Measure(new System.Windows.Size(1200, 820));
+            view.Arrange(new System.Windows.Rect(0, 0, 1200, 820));
+            view.UpdateLayout();
+        }
+        var hasWindow = typeof(EmbyLauncher.Server.ServerManager).Assembly
+            .GetTypes().Any(t => typeof(System.Windows.Window).IsAssignableFrom(t));
+        if (hasWindow) throw new InvalidOperationException("Server engine assembly still defines a WPF Window.");
+        Console.WriteLine("PASS  Integrated server pages lay out with app theme; engine has no Window");
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine("FAIL  Integrated server pages: " + ex);
+        return 1;
+    }
+}
+
 // Interactive live server harness for browser/client verification.
 if (Environment.GetEnvironmentVariable("EMBY_TEST_SERVER_LIVE") == "1")
 {
@@ -3160,25 +3192,30 @@ try
     var settingsView = new EmbyLauncher.App.Views.SettingsView();
     var searchView = new EmbyLauncher.App.Views.SearchView();
     var remoteView = new EmbyLauncher.App.Views.RemoteView();
+    var serverSetupView = new EmbyLauncher.App.Views.ServerSetupView();
+    var serverDashboardView = new EmbyLauncher.App.Views.ServerDashboardView();
 
     // MainViewModel resolves pages from the application's view registry.
     EmbyLauncher.App.App.Views.Clear();
     foreach (var registered in new object[]
              { setupView, dashboardView, libraryView, detailsSmoke, serverSmoke,
-               playersView, diagnosticsView, settingsView, searchView, remoteView })
+               playersView, diagnosticsView, settingsView, searchView, remoteView,
+               serverSetupView, serverDashboardView })
         EmbyLauncher.App.App.Views.Add(registered);
 
     var smokeMain = new EmbyLauncher.App.ViewModels.MainViewModel(
         smokeLogger, smokeSettings, smokeConnection,
         setupView, dashboardView, libraryView, detailsSmoke,
-        serverSmoke, playersView, diagnosticsView, settingsView, searchView, remoteView);
+        serverSmoke, playersView, diagnosticsView, settingsView, searchView, remoteView,
+        serverSetupView, serverDashboardView);
 
     // DataContexts are now attached; force a layout pass so every binding is
     // evaluated (this is what catches TwoWay bindings on read-only properties).
     var views = new UserControl[]
     {
         setupView, dashboardView, libraryView, detailsSmoke,
-        serverSmoke, playersView, diagnosticsView, settingsView, searchView, remoteView
+        serverSmoke, playersView, diagnosticsView, settingsView, searchView, remoteView,
+        serverSetupView, serverDashboardView
     };
     foreach (var view in views)
     {

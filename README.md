@@ -1,5 +1,19 @@
 # EMBY External Launcher
 
+## Latest Version: 2.0.5 (2026-12-27)
+
+- **GitHub Release:** [EMBY External Launcher Desktop 2.0.5](https://github.com/CaptainZXS/EMBY-External-Launcher/releases/tag/v2.0.5)
+- **Download:** [EmbyExternalLauncher-win-x64.zip](https://github.com/CaptainZXS/EMBY-External-Launcher/releases/download/v2.0.5/EmbyExternalLauncher-win-x64.zip) · [EmbyLauncher.App.exe](https://github.com/CaptainZXS/EMBY-External-Launcher/releases/download/v2.0.5/EmbyLauncher.App.exe)
+- **Full changelog:** [CHANGELOG.md](CHANGELOG.md)
+- Companion Android app: [EMBY External Launcher Android 2.0.5](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/tag/v2.0.5)
+
+Highlights: integrated in-app standalone server setup and native Media Server dashboard;
+Home, Libraries, Search, Details and player connected to a local standalone server via
+the Server Mode switcher; startup opens Home directly when a local server exists;
+full Emby-compatible server adapter (persisted playback progress, Continue Watching,
+favorites, artwork, direct stream range, UDP 7359 discovery); schema v2; bug fixes for
+password box styles, command enablement, navigation fade, token parsing and WebSocket 404 handling.
+
 A Windows desktop client (WPF, .NET 8) for browsing an Emby server and launching
 media in an external player (MPC-HC, VLC, mpv or a custom executable).
 
@@ -285,7 +299,9 @@ same `/api/v1` contract, portable SQLite schema and browser interface, so a
 server created on either platform is accessible from Windows, Android and a web
 browser using the server's administrator credentials.
 
-From the login/connection screen choose **Create New Server** to:
+From the login/connection screen choose **Create New Server** to open the
+integrated in-app setup pages (Introduction → Configuration → Initialization →
+native Media Server dashboard; no separate window or browser dashboard):
 
 1. create the server account (server name, username, password, confirmation),
 2. generate the persistent server identity, SQLite database and API,
@@ -293,6 +309,15 @@ From the login/connection screen choose **Create New Server** to:
 4. create libraries (`Movies`, `TV Shows`, `Music`, `Other Videos`),
 5. scan and index real media, then optionally trigger manual landscape/portrait
    artwork generation (frame at 65% of duration, <= 50 KB JPEG).
+
+Creating the server saves a DPAPI-protected local connection profile, so Home,
+Libraries, Search, Details and the built-in player immediately operate against
+the local server (through the documented Emby-compatible adapter). On subsequent
+launches, if the local server is configured, the background engine starts
+automatically and the app opens Home directly, skipping startup setup.
+**Settings → Users → Server Mode** lets you switch between the Local Server and
+saved Emby servers; the bottom navigation pill also includes a **Local Server**
+button for the integrated dashboard.
 
 The server listens on port 8098 by default, restricted to the local network,
 and streams original files on demand with HTTP Range/seek support. Data lives in

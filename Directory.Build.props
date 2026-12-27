@@ -1,0 +1,13 @@
+<Project>
+  <!-- Unified application version for the EMBY External Launcher desktop suite.
+       Vendored Emby.ApiClient overrides <Version> with its own protocol version. -->
+  <PropertyGroup>
+    <Version>2.0.5</Version>
+    <AssemblyVersion>2.0.5.0</AssemblyVersion>
+    <FileVersion>2.0.5.0</FileVersion>
+    <InformationalVersion>2.0.5</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>EMBY External Launcher</Product>
+    <Company>EMBY External Launcher</Company>
+  </PropertyGroup>
+</Project>

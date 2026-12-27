@@ -132,6 +132,10 @@ public sealed class UsersSettingsViewModel : ObservableObject
             _pendingRemoval = null;
         });
         ConfirmRemoveCommand = new RelayCommand(async _ => await RemoveAsync());
+        SwitchToLocalServerCommand = new RelayCommand(async _ => await _main.SwitchToLocalServerAsync(),
+            _ => _main.HasLocalServer && !_main.IsLocalServerActive);
+        SwitchToEmbyServerCommand = new RelayCommand(async _ => await _main.SwitchToEmbyServerAsync(),
+            _ => _main.HasEmbyServerProfile && _main.IsLocalServerActive);
 
         _main.Settings.SettingsSaved += (_, _) => OnUi(Refresh);
         _main.Connection.StateChanged += (_, _) => OnUi(Refresh);
@@ -178,6 +182,17 @@ public sealed class UsersSettingsViewModel : ObservableObject
     public RelayCommand RemoveAccountCommand { get; }
     public RelayCommand CancelRemoveCommand { get; }
     public RelayCommand ConfirmRemoveCommand { get; }
+    public RelayCommand SwitchToLocalServerCommand { get; }
+    public RelayCommand SwitchToEmbyServerCommand { get; }
+    public bool HasLocalServer => _main.HasLocalServer;
+    public bool IsLocalServerActive => _main.IsLocalServerActive;
+    public bool HasEmbyProfile => _main.HasEmbyServerProfile;
+    public string LocalServerStatusText => _main.HasLocalServer
+        ? (_main.IsLocalServerActive
+            ? $"Active · {_main.ServerDisplayName} ({App.Server.BaseUrl})"
+            : $"Configured at {App.Server.BaseUrl} · not currently active")
+        : "Not set up yet — create one from the connection screen.";
+    public string ServerModeText => _main.IsLocalServerActive ? "Local Server" : "Emby Server";
 
     public void Refresh()
     {
@@ -198,8 +213,15 @@ public sealed class UsersSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(PendingRemovalName));
         }
 
-        OnPropertyChanged(nameof(HasAccounts));
-        OnPropertyChanged(nameof(IsEmpty));
+        foreach (var name in new[]
+                 {
+                     nameof(HasAccounts), nameof(IsEmpty), nameof(HasLocalServer),
+                     nameof(IsLocalServerActive), nameof(HasEmbyProfile),
+                     nameof(LocalServerStatusText), nameof(ServerModeText)
+                 })
+            OnPropertyChanged(name);
+        SwitchToLocalServerCommand.RaiseCanExecuteChanged();
+        SwitchToEmbyServerCommand.RaiseCanExecuteChanged();
     }
 
     private async Task SwitchAsync(UserAccountCard card)

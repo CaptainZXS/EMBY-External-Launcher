@@ -34,6 +34,8 @@ public sealed class StandaloneServerHost : IDisposable
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
+    private Task? _discoveryLoop;
+    private System.Net.Sockets.UdpClient? _discoverySocket;
     private int _actualPort;
 
     public bool IsRunning => _listener is not null;
@@ -61,13 +63,56 @@ public sealed class StandaloneServerHost : IDisposable
         _config.Port = _actualPort;
         _cts = new CancellationTokenSource();
         _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts!.Token));
+        try
+        {
+            _discoverySocket = new System.Net.Sockets.UdpClient(7359);
+            _discoveryLoop = Task.Run(() => DiscoveryLoopAsync(_discoverySocket, _cts.Token));
+        }
+        catch (Exception ex)
+        {
+            // Another Emby server may already own UDP 7359; discovery is best effort.
+            _discoverySocket = null;
+            _log?.Invoke("UDP discovery responder unavailable: " + ex.Message);
+        }
         _log?.Invoke($"Standalone server listening on 0.0.0.0:{_actualPort} (LAN only).");
+    }
+
+    private async Task DiscoveryLoopAsync(System.Net.Sockets.UdpClient socket, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var received = await socket.ReceiveAsync(ct).ConfigureAwait(false);
+                if (received.Buffer.Length == 0) continue;
+                var text = Encoding.UTF8.GetString(received.Buffer);
+                if (!text.Contains("EmbyServer", StringComparison.OrdinalIgnoreCase)) continue;
+                var address = NetworkGuard.GetLanAddresses(_actualPort)
+                    .FirstOrDefault(a => !a.Contains("127.0.0.1", StringComparison.Ordinal)) ?? BaseUrl;
+                var payload = ServerJson.Serialize(new Dictionary<string, object?>
+                {
+                    ["Address"] = address,
+                    ["Id"] = _config.ServerId,
+                    ["Name"] = _config.ServerName,
+                    ["Version"] = _config.Version,
+                    ["ProductName"] = "Standalone Media Server",
+                    ["ServerType"] = "standalone"
+                });
+                var bytes = Encoding.UTF8.GetBytes(payload);
+                await socket.SendAsync(bytes, bytes.Length, received.RemoteEndPoint).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (SocketException) { }
     }
 
     public void Stop()
     {
         try { _cts?.Cancel(); } catch { /* ignore */ }
         try { _listener?.Stop(); } catch { /* ignore */ }
+        try { _discoverySocket?.Close(); } catch { /* ignore */ }
+        _discoverySocket = null;
         _listener = null;
         _acceptLoop = null;
         _log?.Invoke("Standalone server stopped.");
@@ -177,18 +222,16 @@ public sealed class StandaloneServerHost : IDisposable
             return auth[6..].Trim('"', ' ');
         var emby = request.Header("X-Emby-Token");
         if (!string.IsNullOrWhiteSpace(emby)) return emby.Trim();
-        var embyAuth = request.Header("X-Emby-Authorization");
-        if (!string.IsNullOrWhiteSpace(embyAuth))
+        foreach (var headerValue in new[] { request.Header("X-Emby-Authorization"), auth })
         {
-            var idx = embyAuth.IndexOf("Token=\"", StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                var rest = embyAuth[(idx + 7)..];
-                var end = rest.IndexOf('"');
-                if (end >= 0) return rest[..end].Trim();
-            }
+            var idx = headerValue.IndexOf("Token=\"", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) continue;
+            var rest = headerValue[(idx + 7)..];
+            var end = rest.IndexOf('"');
+            if (end >= 0) return rest[..end].Trim();
         }
-        return request.QueryValue("token");
+        var queryToken = request.QueryValue("token");
+        return string.IsNullOrWhiteSpace(queryToken) ? request.QueryValue("api_key") : queryToken;
     }
 
     private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
@@ -273,6 +316,15 @@ public sealed class StandaloneServerHost : IDisposable
             return;
         }
 
+        // Emby WebSocket is not implemented in v1; return 404 (never 401) so
+        // clients do not misinterpret an unsupported upgrade as token rejection.
+        if (path == "/embywebsocket")
+        {
+            await WriteErrorAsync(stream, method, 404, "NOT_IMPLEMENTED",
+                "WebSocket is not supported by the standalone media server in v1.", ct).ConfigureAwait(false);
+            return;
+        }
+
         // Public info (unauthenticated)
         if (method == "GET" && path is "/api/v1/system/info/public" or "/System/Info/Public")
         {
@@ -325,7 +377,10 @@ public sealed class StandaloneServerHost : IDisposable
             path.StartsWith("/Items/", StringComparison.Ordinal) ||
             path.StartsWith("/Videos/", StringComparison.Ordinal) ||
             path.StartsWith("/Sessions/", StringComparison.Ordinal) ||
-            path.StartsWith("/Library/", StringComparison.Ordinal))
+            path.StartsWith("/Library/", StringComparison.Ordinal) ||
+            path.StartsWith("/Shows/", StringComparison.Ordinal) ||
+            path == "/Genres" ||
+            path == "/embywebsocket")
         {
             try
             {
@@ -806,10 +861,18 @@ public sealed class StandaloneServerHost : IDisposable
         ["IsAdmin"] = user.IsAdmin
     };
 
-    private Dictionary<string, object?> EmbyItemDto(MediaItemDto item, string? libraryType = null)
+    private static Dictionary<string, object?> EmbyUserDataDict(UserItemDataDto data) => new()
+    {
+        ["Played"] = data.Played,
+        ["IsFavorite"] = data.Favorite,
+        ["PlaybackPositionTicks"] = (long)Math.Round(data.PositionSeconds * 10_000_000)
+    };
+
+    private Dictionary<string, object?> EmbyItemDto(MediaItemDto item, UserItemDataDto data)
     {
         var lib = _db.GetLibrary(item.LibraryId);
-        var type = libraryType ?? lib?.Type ?? "othervideos";
+        var type = lib?.Type ?? "othervideos";
+        var streamUrl = $"/api/v1/items/{item.Id}/stream";
         var dict = new Dictionary<string, object?>
         {
             ["Id"] = item.Id,
@@ -830,18 +893,29 @@ public sealed class StandaloneServerHost : IDisposable
             ["ParentIndexNumber"] = item.SeasonNumber,
             ["Album"] = item.Album,
             ["Artists"] = item.Artist is null ? null : new[] { item.Artist },
-            ["UserData"] = new Dictionary<string, object?>
-            {
-                ["Played"] = false, ["IsFavorite"] = false, ["PlaybackPositionTicks"] = 0L
-            }
+            ["UserData"] = EmbyUserDataDict(data)
         };
         if (item.ArtworkLandscape || item.ArtworkPortrait)
             dict["ImageTags"] = new Dictionary<string, string> { ["Primary"] = item.Id, ["Thumb"] = item.Id };
         var streams = new List<Dictionary<string, object?>>();
         if (item.VideoCodec is not null)
-            streams.Add(new() { ["Codec"] = item.VideoCodec, ["CodecType"] = "Video", ["Width"] = item.Width, ["Height"] = item.Height, ["AverageFrameRate"] = item.FrameRate });
-        if (item.AudioCodec is not null)
-            streams.Add(new() { ["Codec"] = item.AudioCodec, ["CodecType"] = "Audio" });
+            streams.Add(new() { ["Codec"] = item.VideoCodec, ["CodecType"] = "Video", ["Type"] = "Video", ["Width"] = item.Width, ["Height"] = item.Height, ["AverageFrameRate"] = item.FrameRate });
+        foreach (var track in item.AudioTracks ?? new List<TrackDto>())
+        {
+            streams.Add(new()
+            {
+                ["Codec"] = track.Codec, ["CodecType"] = "Audio", ["Type"] = "Audio",
+                ["Language"] = track.Language, ["Channels"] = track.Channels, ["DisplayTitle"] = track.Title
+            });
+        }
+        foreach (var track in item.SubtitleTracks ?? new List<TrackDto>())
+        {
+            streams.Add(new()
+            {
+                ["Codec"] = track.Codec, ["CodecType"] = "Subtitle", ["Type"] = "Subtitle",
+                ["Language"] = track.Language, ["DisplayTitle"] = track.Title
+            });
+        }
         if (streams.Count > 0) dict["MediaStreams"] = streams;
         dict["MediaSources"] = new[]
         {
@@ -849,7 +923,8 @@ public sealed class StandaloneServerHost : IDisposable
             {
                 ["Id"] = item.Id,
                 ["Name"] = item.OriginalFileName,
-                ["Path"] = $"/api/v1/items/{item.Id}/stream",
+                ["Path"] = streamUrl,
+                ["DirectStreamUrl"] = streamUrl,
                 ["Protocol"] = "Http",
                 ["Container"] = item.Container,
                 ["Size"] = item.FileSize,
@@ -862,6 +937,9 @@ public sealed class StandaloneServerHost : IDisposable
         return dict;
     }
 
+    private Dictionary<string, object?> EmbyItemDto(MediaItemDto item, string userId) =>
+        EmbyItemDto(item, _db.GetUserItemData(userId, item.Id));
+
     private async Task WriteEmbyPublicInfoAsync(NetworkStream stream, string method, CancellationToken ct)
     {
         var info = ServerInfo();
@@ -870,6 +948,9 @@ public sealed class StandaloneServerHost : IDisposable
             ["Id"] = info.ServerId,
             ["ServerName"] = info.ServerName,
             ["Version"] = info.Version,
+            ["ProductName"] = "Standalone Media Server",
+            ["ServerType"] = "standalone",
+            ["Platform"] = info.Platform,
             ["LocalAddress"] = info.LanAddresses.FirstOrDefault() ?? BaseUrl,
             ["LocalAddresses"] = info.LanAddresses,
             ["RemoteAddresses"] = Array.Empty<string>()
@@ -898,6 +979,15 @@ public sealed class StandaloneServerHost : IDisposable
         await WriteJsonAsync(stream, request.Method, 200, obj, ct, EmbyJson).ConfigureAwait(false);
     }
 
+    private async Task WriteEmbyItemsAsync(NetworkStream stream, string method,
+        IEnumerable<(MediaItemDto Item, UserItemDataDto Data)> items, int total, CancellationToken ct)
+    {
+        var dtos = items.Select(x => EmbyItemDto(x.Item, x.Data)).ToList();
+        await WriteJsonAsync(stream, method, 200,
+            new Dictionary<string, object?> { ["Items"] = dtos, ["TotalRecordCount"] = total }, ct, EmbyJson)
+            .ConfigureAwait(false);
+    }
+
     private async Task HandleEmbyCompatAsync(NetworkStream stream, HttpRequest request, UserDto user, CancellationToken ct)
     {
         var method = request.Method;
@@ -916,9 +1006,61 @@ public sealed class StandaloneServerHost : IDisposable
                 .ConfigureAwait(false);
             return;
         }
-        if (method is "POST" && (path.StartsWith("/Sessions/Playing", StringComparison.Ordinal) || path == "/Library/Refresh"))
+        if (path == "/Library/Refresh" && method == "POST")
+        {
+            foreach (var library in _db.GetLibraries())
+            {
+                try { _scanner.StartScan(library.Id); } catch { /* one active scan is enough */ }
+            }
+            await WriteStatusAsync(stream, 204, ct).ConfigureAwait(false);
+            return;
+        }
+        if (path == "/Sessions/Logout" && method == "POST")
         {
             await WriteStatusAsync(stream, 204, ct).ConfigureAwait(false);
+            return;
+        }
+        if (method == "POST" && path.StartsWith("/Sessions/Playing", StringComparison.Ordinal))
+        {
+            HandlePlaybackReport(path, request, user);
+            await WriteStatusAsync(stream, 204, ct).ConfigureAwait(false);
+            return;
+        }
+        if (path == "/Items/Filters" && method == "GET")
+        {
+            await WriteJsonAsync(stream, method, 200, new Dictionary<string, object?>
+            {
+                ["Genres"] = Array.Empty<string>(), ["OfficialRatings"] = Array.Empty<string>(),
+                ["Tags"] = Array.Empty<string>(), ["Years"] = Array.Empty<int>()
+            }, ct, EmbyJson).ConfigureAwait(false);
+            return;
+        }
+        if (path == "/Genres" && method == "GET")
+        {
+            await WriteJsonAsync(stream, method, 200,
+                new Dictionary<string, object?> { ["Items"] = Array.Empty<object>(), ["TotalRecordCount"] = 0 },
+                ct, EmbyJson).ConfigureAwait(false);
+            return;
+        }
+        if (path == "/Shows/NextUp" && method == "GET")
+        {
+            await WriteJsonAsync(stream, method, 200,
+                new Dictionary<string, object?> { ["Items"] = Array.Empty<object>(), ["TotalRecordCount"] = 0 },
+                ct, EmbyJson).ConfigureAwait(false);
+            return;
+        }
+        if (parts.Length == 2 && parts[0] == "Shows" && method == "GET")
+        {
+            await WriteJsonAsync(stream, method, 200,
+                new Dictionary<string, object?> { ["Items"] = Array.Empty<object>(), ["TotalRecordCount"] = 0 },
+                ct, EmbyJson).ConfigureAwait(false);
+            return;
+        }
+        if (parts.Length == 3 && parts[0] == "Shows" && method == "GET")
+        {
+            await WriteJsonAsync(stream, method, 200,
+                new Dictionary<string, object?> { ["Items"] = Array.Empty<object>(), ["TotalRecordCount"] = 0 },
+                ct, EmbyJson).ConfigureAwait(false);
             return;
         }
         if (parts.Length == 2 && parts[0] == "Users" && method == "GET")
@@ -941,11 +1083,34 @@ public sealed class StandaloneServerHost : IDisposable
                 .ConfigureAwait(false);
             return;
         }
-        if (parts.Length == 4 && parts[0] == "Users" && parts[2] == "Items" && method == "GET")
+        if (parts.Length == 4 && parts[0] == "Users" && parts[2] == "Items" && method == "GET" &&
+            parts[3] is not ("Resume" or "Latest"))
         {
-            // /Users/{id}/Items/{itemId}
+            // /Users/{userId}/Items/{itemId}
             var item = _db.GetMediaItem(parts[3]) ?? throw new ServerException(404, "NOT_FOUND", "Item not found.");
-            await WriteJsonAsync(stream, method, 200, EmbyItemDto(item), ct, EmbyJson).ConfigureAwait(false);
+            await WriteJsonAsync(stream, method, 200, EmbyItemDto(item, user.Id), ct, EmbyJson).ConfigureAwait(false);
+            return;
+        }
+        if (parts.Length == 4 && parts[0] == "Users" && parts[2] == "Items" && parts[3] == "Resume" && method == "GET")
+        {
+            var mediaType = request.QueryValue("MediaTypes").ToLowerInvariant();
+            mediaType = mediaType.Contains("video") ? "video" : mediaType.Contains("audio") ? "audio" : string.Empty;
+            int.TryParse(request.QueryValue("Limit"), out var limit);
+            var resume = _db.GetResumeItems(user.Id, mediaType.Length == 0 ? null : mediaType, limit > 0 ? limit : 24);
+            await WriteEmbyItemsAsync(stream, method, resume, resume.Count, ct).ConfigureAwait(false);
+            return;
+        }
+        if (parts.Length == 4 && parts[0] == "Users" && parts[2] == "Items" && parts[3] == "Latest" && method == "GET")
+        {
+            var parentId = request.QueryValue("ParentId");
+            int.TryParse(request.QueryValue("Limit"), out var limit);
+            var latest = _db.GetLatestMediaItems(string.IsNullOrWhiteSpace(parentId) ? null : parentId, limit > 0 ? limit : 16);
+            var dataMap = _db.GetUserItemDataMap(user.Id);
+            var rows = latest.Select(i => (Item: i, Data: dataMap.TryGetValue(i.Id, out var d) ? d : new UserItemDataDto { ItemId = i.Id })).ToList();
+            var dtos = rows.Select(r => EmbyItemDto(r.Item, r.Data)).ToList();
+            await WriteJsonAsync(stream, method, 200,
+                new Dictionary<string, object?> { ["Items"] = dtos, ["TotalRecordCount"] = dtos.Count }, ct, EmbyJson)
+                .ConfigureAwait(false);
             return;
         }
         if (parts.Length == 3 && parts[0] == "Users" && parts[2] == "Items" && method == "GET")
@@ -956,14 +1121,59 @@ public sealed class StandaloneServerHost : IDisposable
                 string.IsNullOrWhiteSpace(libraryId) ? null : libraryId,
                 null, null,
                 string.IsNullOrWhiteSpace(request.QueryValue("SearchTerm")) ? null : request.QueryValue("SearchTerm"),
-                2000, 0);
-            var dtos = items.Select(i => EmbyItemDto(i)).ToList();
+                5000, 0);
+            var dataMap = _db.GetUserItemDataMap(user.Id);
+            var rows = items.Select(i => (Item: i, Data: dataMap.TryGetValue(i.Id, out var d) ? d : new UserItemDataDto { ItemId = i.Id })).ToList();
+            var onlyFavorites = request.QueryValue("Filters").Contains("IsFavorite", StringComparison.OrdinalIgnoreCase) ||
+                                request.QueryValue("IsFavorite").Equals("true", StringComparison.OrdinalIgnoreCase);
+            if (onlyFavorites) rows = rows.Where(r => r.Data.Favorite).ToList();
+            var dtos = rows.Select(r => EmbyItemDto(r.Item, r.Item2)).ToList();
+            var includeTypes = request.QueryValue("IncludeItemTypes");
+            if (!string.IsNullOrWhiteSpace(includeTypes))
+            {
+                var allowed = includeTypes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                dtos = dtos.Where(d => allowed.Any(t =>
+                    string.Equals(d["Type"] as string, t, StringComparison.OrdinalIgnoreCase))).ToList();
+            }
+            var sortBy = request.QueryValue("SortBy").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var descending = !request.QueryValue("SortOrder").Equals("Ascending", StringComparison.OrdinalIgnoreCase);
+            if (sortBy.Any(s => s.Contains("DateCreated", StringComparison.OrdinalIgnoreCase)))
+                dtos = (descending ? dtos.OrderByDescending(d => d["DateCreated"] as string) : dtos.OrderBy(d => d["DateCreated"] as string)).ToList();
             int.TryParse(request.QueryValue("StartIndex"), out var start);
             int.TryParse(request.QueryValue("Limit"), out var limit);
-            if (limit > 0) dtos = dtos.Skip(start).Take(limit).ToList();
+            var total = dtos.Count;
+            if (limit > 0) dtos = dtos.Skip(Math.Max(0, start)).Take(limit).ToList();
             await WriteJsonAsync(stream, method, 200,
-                new Dictionary<string, object?> { ["Items"] = dtos, ["TotalRecordCount"] = items.Count }, ct, EmbyJson)
+                new Dictionary<string, object?> { ["Items"] = dtos, ["TotalRecordCount"] = total }, ct, EmbyJson)
                 .ConfigureAwait(false);
+            return;
+        }
+        if (parts.Length == 4 && parts[0] == "Users" &&
+            (parts[2] == "FavoriteItems" || parts[2] == "PlayedItems") && method is "POST" or "DELETE")
+        {
+            var itemId = parts[3];
+            if (_db.GetMediaItem(itemId) is null) throw new ServerException(404, "NOT_FOUND", "Item not found.");
+            var value = method == "POST";
+            var data = parts[2] == "FavoriteItems"
+                ? _db.UpsertUserItemData(user.Id, itemId, favorite: value)
+                : _db.UpsertUserItemData(user.Id, itemId, played: value);
+            await WriteJsonAsync(stream, method, 200, EmbyUserDataDict(data), ct, EmbyJson).ConfigureAwait(false);
+            return;
+        }
+        if (parts.Length >= 3 && parts[0] == "Items" && parts[1] == "Filters" && method == "GET")
+        {
+            await WriteJsonAsync(stream, method, 200, new Dictionary<string, object?>
+            {
+                ["Genres"] = Array.Empty<string>(), ["OfficialRatings"] = Array.Empty<string>(),
+                ["Tags"] = Array.Empty<string>(), ["Years"] = Array.Empty<int>()
+            }, ct, EmbyJson).ConfigureAwait(false);
+            return;
+        }
+        if (parts.Length >= 3 && parts[0] == "Items" && parts[2] == "Similar" && method == "GET")
+        {
+            await WriteJsonAsync(stream, method, 200,
+                new Dictionary<string, object?> { ["Items"] = Array.Empty<object>(), ["TotalRecordCount"] = 0 },
+                ct, EmbyJson).ConfigureAwait(false);
             return;
         }
         if (parts.Length >= 3 && parts[0] == "Items" && parts[2] == "PlaybackInfo" && method == "POST")
@@ -973,23 +1183,56 @@ public sealed class StandaloneServerHost : IDisposable
                 new Dictionary<string, object?>
                 {
                     ["PlaySessionId"] = ServerCrypto.NewId(),
-                    ["MediaSources"] = EmbyItemDto(item)["MediaSources"]
+                    ["MediaSources"] = EmbyItemDto(item, user.Id)["MediaSources"]
                 }, ct, EmbyJson).ConfigureAwait(false);
             return;
         }
         if (parts.Length >= 4 && parts[0] == "Items" && parts[2] == "Images" && method == "GET")
         {
-            var variant = parts[3].Equals("Thumb", StringComparison.OrdinalIgnoreCase) ? "landscape" : "landscape";
-            await ServeArtworkAsync(stream, method, parts[1], variant, ct).ConfigureAwait(false);
+            await ServeArtworkAsync(stream, method, parts[1], "landscape", ct).ConfigureAwait(false);
             return;
         }
-        if (parts.Length >= 3 && parts[0] == "Videos" && parts[2] == "stream" && method is "GET" or "HEAD")
+        if (method is "GET" or "HEAD" &&
+            ((parts.Length >= 3 && parts[0] == "Videos" && parts[2].StartsWith("stream", StringComparison.OrdinalIgnoreCase)) ||
+             (parts.Length >= 3 && parts[0] == "Audio" && parts[2].Equals("universal", StringComparison.OrdinalIgnoreCase)) ||
+             (parts.Length >= 3 && parts[0] == "Items" && (parts[2] == "Download" || parts[2] == "File"))) &&
+            parts.Length >= 2)
         {
             var item = _db.GetMediaItem(parts[1]) ?? throw new ServerException(404, "NOT_FOUND", "Item not found.");
             await StreamMediaAsync(stream, request, item, ct).ConfigureAwait(false);
             return;
         }
         throw new ServerException(404, "NOT_FOUND", "Emby-compatible endpoint not found.");
+    }
+
+    private void HandlePlaybackReport(string path, HttpRequest request, UserDto user)
+    {
+        if (request.Body.Length == 0) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(request.Body));
+            var root = doc.RootElement;
+            var itemId = root.TryGetProperty("ItemId", out var idEl) ? idEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(itemId)) return;
+            var item = _db.GetMediaItem(itemId);
+            if (item is null) return;
+            double position = 0;
+            if (root.TryGetProperty("PositionTicks", out var ticksEl) && ticksEl.ValueKind is JsonValueKind.Number &&
+                ticksEl.TryGetInt64(out var ticks))
+                position = ticks / 10_000_000.0;
+            if (path.EndsWith("/Stopped", StringComparison.Ordinal))
+            {
+                var duration = item.DurationSeconds ?? 0;
+                var completed = duration > 0 && position >= duration * 0.9;
+                if (completed) _db.UpsertUserItemData(user.Id, itemId, played: true);
+                else _db.UpsertUserItemData(user.Id, itemId, positionSeconds: position);
+            }
+            else
+            {
+                _db.UpsertUserItemData(user.Id, itemId, positionSeconds: position, played: false);
+            }
+        }
+        catch { /* malformed playback report must never break the response */ }
     }
 
     // ---------------------------------------------------------- HTTP primitives

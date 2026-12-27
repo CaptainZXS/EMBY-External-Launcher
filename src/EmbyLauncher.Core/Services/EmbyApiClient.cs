@@ -66,7 +66,7 @@ public sealed class AuthResult
 public sealed class EmbyApiClient : IDisposable
 {
     public const string ClientName = "Emby External Launcher";
-    public const string ClientVersion = "1.0.0.0";
+    public const string ClientVersion = "2.0.5.0";
 
     private static readonly string DeviceName = Environment.MachineName;
 

@@ -236,6 +236,15 @@
                             <TextBlock Text="Search" Style="{StaticResource NavLabel}"/>
                         </StackPanel>
                     </Button>
+                    <Button Style="{StaticResource NavPillButton}" Tag="{Binding IsServerDashboardActive}"
+                            Command="{Binding NavigateLocalServerCommand}" ToolTip="Local Media Server"
+                            AutomationProperties.Name="Local Server navigation"
+                            Visibility="{Binding HasLocalServer, Converter={StaticResource BoolToVis}}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE774;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock Text="Local Server" Style="{StaticResource NavLabel}"/>
+                        </StackPanel>
+                    </Button>
                     <Border Width="1" Height="24" Background="#20FFFFFF" Margin="7,0" VerticalAlignment="Center"/>
                     <Button Style="{StaticResource NavPillButton}" Tag="{Binding IsSettingsActive}"
                             Command="{Binding NavigateSettingsCommand}" ToolTip="Settings"

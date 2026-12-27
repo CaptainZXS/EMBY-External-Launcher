@@ -8,7 +8,6 @@ using System.Text.Json;
 using EmbyLauncher.Server;
 using EmbyLauncher.Server.Core;
 using EmbyLauncher.Server.Models;
-using EmbyLauncher.Server.Ui;
 
 namespace EmbyLauncher.Tests;
 
@@ -173,6 +172,73 @@ public static class ServerAcceptanceTests
             playback.GetProperty("MediaSources")[0].GetProperty("Path").GetString()!.Contains("/api/v1/items/"));
         check("Emby artwork endpoint", RawBytes(http, manager.BaseUrl + "/Items/" + film.Id + "/Images/Primary", embyToken).Length > 100);
 
+        // Full Android-client Emby compatibility surface
+        var embyUserId = embyLogin.GetProperty("User").GetProperty("Id").GetString()!;
+        check("standalone product identification",
+            publicObj.TryGetProperty("ProductName", out var productName) &&
+            productName.GetString() == "Standalone Media Server" &&
+            publicObj.GetProperty("ServerType").GetString() == "standalone");
+        var directStreamUrl = playback.GetProperty("MediaSources")[0].GetProperty("DirectStreamUrl").GetString()!;
+        using (var dsReq = new HttpRequestMessage(HttpMethod.Get, manager.BaseUrl + directStreamUrl))
+        {
+            dsReq.Headers.TryAddWithoutValidation("X-Emby-Token", embyToken);
+            dsReq.Headers.TryAddWithoutValidation("Range", "bytes=500-1499");
+            using var dsRes = http.Send(dsReq);
+            check("DirectStreamUrl plays with X-Emby-Token and 206 range",
+                dsRes.StatusCode == HttpStatusCode.PartialContent &&
+                dsRes.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult().Length == 1000,
+                dsRes.StatusCode.ToString());
+        }
+        check("Videos stream alias supports range",
+            RangeStatus(http, manager.BaseUrl + $"/Videos/{film.Id}/stream.mp4?Static=true", "bytes=0-99", embyToken) == 206);
+
+        RawText(http, HttpMethod.Post, manager.BaseUrl + "/Sessions/Playing",
+            new { ItemId = film.Id, PositionTicks = 50_000_000L, IsPaused = false }, embyToken);
+        var resume = JsonDocument.Parse(RawText(http,
+            manager.BaseUrl + $"/Users/{embyUserId}/Items/Resume?Limit=10&MediaTypes=Video", embyToken)).RootElement;
+        var resumeItem = resume.GetProperty("Items").EnumerateArray().FirstOrDefault(i => i.GetProperty("Id").GetString() == film.Id);
+        check("playback progress persists and feeds Continue Watching",
+            resumeItem.ValueKind != JsonValueKind.Undefined &&
+            resumeItem.GetProperty("UserData").GetProperty("PlaybackPositionTicks").GetInt64() == 50_000_000L,
+            resume.GetRawText());
+
+        var fav = JsonDocument.Parse(RawText(http, HttpMethod.Post,
+            manager.BaseUrl + $"/Users/{embyUserId}/FavoriteItems/{film.Id}", new { }, embyToken)).RootElement;
+        check("favorite persists", fav.GetProperty("IsFavorite").GetBoolean());
+        var favList = JsonDocument.Parse(RawText(http,
+            manager.BaseUrl + $"/Users/{embyUserId}/Items?Filters=IsFavorite&IsFavorite=true", embyToken)).RootElement;
+        check("favorites filter returns favorited item",
+            favList.GetProperty("Items").EnumerateArray().Any(i => i.GetProperty("Id").GetString() == film.Id));
+
+        var played = JsonDocument.Parse(RawText(http, HttpMethod.Post,
+            manager.BaseUrl + $"/Users/{embyUserId}/PlayedItems/{film.Id}", new { }, embyToken)).RootElement;
+        check("played flag persists", played.GetProperty("Played").GetBoolean());
+        RawText(http, HttpMethod.Post, manager.BaseUrl + "/Sessions/Playing/Stopped",
+            new { ItemId = film.Id, PositionTicks = 50_000_000L }, embyToken);
+
+        var latest = JsonDocument.Parse(RawText(http,
+            manager.BaseUrl + $"/Users/{embyUserId}/Items/Latest?Limit=5", embyToken)).RootElement;
+        check("Latest feed returns indexed items",
+            latest.GetProperty("Items").EnumerateArray().Any(i => i.GetProperty("Id").GetString() == film.Id));
+        check("NextUp and Filters endpoints return valid empty results",
+            RawText(http, manager.BaseUrl + "/Shows/NextUp?Limit=5", embyToken).Contains("\"Items\":[]") &&
+            RawText(http, manager.BaseUrl + "/Items/Filters", embyToken).Contains("\"Genres\":[]"));
+        // UDP Emby-style discovery responder (best effort if port 7359 is free)
+        try
+        {
+            using var udp = new System.Net.Sockets.UdpClient(0) { Client = { ReceiveTimeout = 1500 } };
+            var probe = System.Text.Encoding.UTF8.GetBytes("who is EmbyServer?");
+            udp.Send(probe, probe.Length, new IPEndPoint(IPAddress.Loopback, 7359));
+            var remote = new IPEndPoint(IPAddress.Any, 0);
+            var reply = System.Text.Encoding.UTF8.GetString(udp.Receive(ref remote));
+            check("UDP discovery answers with server identity",
+                reply.Contains(serverId) && reply.Contains("\"ServerType\":\"standalone\""), reply);
+        }
+        catch (Exception ex)
+        {
+            check("UDP discovery answers with server identity", false, ex.Message);
+        }
+
         // LAN-only guard unit check
         check("LAN guard rejects public IP", !NetworkGuard.IsLocalNetwork(IPAddress.Parse("8.8.8.8")));
         check("LAN guard allows private IP", NetworkGuard.IsLocalNetwork(IPAddress.Parse("192.168.1.20")));
@@ -192,24 +258,6 @@ public static class ServerAcceptanceTests
             libsAfter["libraries"].Count == 3 && itemsAfter.Items.Count == 2 &&
             itemsAfter.Items.Any(i => i.ArtworkLandscape && i.ArtworkPortrait));
 
-        // Wizard view-model flow (account -> folders -> library -> scan -> done)
-        var wizard = new ServerCreationViewModel(restarted, (_, _, _, _) => { }, existingServer: true);
-        wizard.Username = "admin";
-        wizard.Password = "Str0ngPass!";
-        wizard.NextAccountCommand.Execute(null);
-        var wizardReady = WaitUntil(() => wizard.Step == CreationStep.Folders && wizard.Folders.Count == 2, 10_000);
-        check("wizard account step loads existing folders", wizardReady, wizard.Step.ToString());
-        if (wizardReady)
-        {
-            wizard.LibraryName = "Wizard Library";
-            wizard.LibraryType = "movies";
-            wizard.CreateLibraryCommand.Execute(null);
-            var wizardDone = WaitUntil(() => wizard.Step == CreationStep.Done, 20_000);
-            check("wizard creates library and reports scan progress",
-                wizardDone && wizard.ScanCompleted && wizard.FilesDiscovered == 3 && wizard.FilesProcessed == 3,
-                $"step={wizard.Step} discovered={wizard.FilesDiscovered} processed={wizard.FilesProcessed}");
-        }
-
         // Unavailable registered folder behavior
         var moved = mediaB + ".moved";
         Directory.Move(mediaB, moved);
@@ -226,6 +274,7 @@ public static class ServerAcceptanceTests
         WaitScan(http, restarted.BaseUrl, recoverScan.ScanId, token2);
         var recovered = Get<ItemsResponseDto>(http, restarted.BaseUrl + "/api/v1/libraries/" + music.Id + "/items", token2).Items;
         check("restored folder reindexes cleanly", recovered.Count == 1 && !recovered[0].Unavailable);
+        check("Library refresh accepted", RawStatus(http, HttpMethod.Post, restarted.BaseUrl + "/Library/Refresh", new { }, token2) == 204);
 
         try { Directory.Delete(temp, true); } catch { /* best effort */ }
     }
@@ -245,6 +294,11 @@ public static class ServerAcceptanceTests
             RunTool(ffmpeg, $"-hide_banner -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24:duration=12 " +
                             $"-f lavfi -i sine=frequency=440:duration=12 -c:v libx264 -preset ultrafast -pix_fmt yuv420p " +
                             $"-c:a aac -shortest -y \"{video}\"");
+        var portrait = Path.Combine(media, "Portrait.Short.2026.mp4");
+        if (!File.Exists(portrait))
+            RunTool(ffmpeg, $"-hide_banner -loglevel error -f lavfi -i testsrc2=size=360x640:rate=24:duration=4 " +
+                            $"-f lavfi -i sine=frequency=520:duration=4 -c:v libx264 -preset ultrafast -pix_fmt yuv420p " +
+                            $"-c:a aac -shortest -y \"{portrait}\"");
         using var manager = new ServerManager(serverRoot, m => Console.WriteLine(m));
         manager.Start();
         if (!manager.Config.Initialized)
@@ -274,17 +328,6 @@ public static class ServerAcceptanceTests
     }
 
     private static HttpClient NewClient() => new() { Timeout = TimeSpan.FromSeconds(60) };
-
-    private static bool WaitUntil(Func<bool> condition, int timeoutMs)
-    {
-        var deadline = Environment.TickCount64 + timeoutMs;
-        while (Environment.TickCount64 < deadline)
-        {
-            if (condition()) return true;
-            Thread.Sleep(100);
-        }
-        return condition();
-    }
 
     private static void RunTool(string exe, string args)
     {

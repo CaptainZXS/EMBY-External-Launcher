@@ -71,6 +71,8 @@ public sealed class ServerProfile
 
     // ---- Emby Connect linkage (non-secret identifiers/addresses) ----
     public bool IsEmbyConnect { get; set; }
+    /// <summary>Identifies the saved profile that connects to this app's standalone local server.</summary>
+    public bool IsLocalServer { get; set; }
     public string? ConnectServerId { get; set; }
     public string? ConnectUserId { get; set; }
     public string? ConnectUserName { get; set; }

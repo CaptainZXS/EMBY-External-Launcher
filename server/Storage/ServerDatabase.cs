@@ -11,7 +11,7 @@ namespace EmbyLauncher.Server.Storage;
 /// </summary>
 public sealed class ServerDatabase : IDisposable
 {
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
     private readonly string _connectionString;
     private readonly object _writeLock = new();
 
@@ -197,6 +197,16 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
     started_at TEXT NOT NULL,
     finished_at TEXT
 );",
+            2 => @"CREATE TABLE IF NOT EXISTS user_item_data (
+    user_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    played INTEGER NOT NULL DEFAULT 0,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    position_seconds REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_item_data_item ON user_item_data(item_id);",
         _ => throw new InvalidOperationException("Unknown migration " + version)
     };
 
@@ -302,6 +312,18 @@ VALUES($id, $u, $p, 1, $at);";
         using var cmd = db.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM users;";
         return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Issues an in-process-only admin token for the integrated control panel.</summary>
+    public string IssueLocalAdminToken(string tokenHash, DateTime expiresAt)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT id FROM users WHERE is_admin = 1 ORDER BY created_at LIMIT 1;";
+        var adminId = cmd.ExecuteScalar() as string
+            ?? throw new InvalidOperationException("No administrator account exists.");
+        AddToken(tokenHash, adminId, expiresAt);
+        return adminId;
     }
 
     // ------------------------------------------------------------------ tokens
@@ -611,6 +633,47 @@ FROM media_items m" + clause + " ORDER BY m.title COLLATE NOCASE LIMIT $lim OFFS
         return list;
     }
 
+    public List<MediaItemDto> GetLatestMediaItems(string? libraryId, int limit)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = @"SELECT m.*,
+            (SELECT COUNT(*) FROM artwork a WHERE a.item_id = m.id AND a.variant = 'landscape') AS has_land,
+            (SELECT COUNT(*) FROM artwork a WHERE a.item_id = m.id AND a.variant = 'portrait') AS has_port,
+            (SELECT source_position_seconds FROM artwork a WHERE a.item_id = m.id LIMIT 1) AS art_pos
+FROM media_items m" + (libraryId is null ? string.Empty : " WHERE m.library_id = $lib") +
+            " ORDER BY m.indexed_at DESC LIMIT $lim;";
+        if (libraryId is not null) cmd.Parameters.AddWithValue("$lib", libraryId);
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 500));
+        using var reader = cmd.ExecuteReader();
+        var list = new List<MediaItemDto>();
+        while (reader.Read()) list.Add(ReadMediaItem(reader));
+        return list;
+    }
+
+    public List<(MediaItemDto Item, UserItemDataDto Data)> GetResumeItems(string userId, string? mediaType, int limit)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = @"SELECT m.id FROM user_item_data d JOIN media_items m ON m.id = d.item_id
+WHERE d.user_id = $u AND d.position_seconds > 1 AND d.played = 0" +
+            (mediaType is null ? string.Empty : " AND m.media_type = $t") +
+            " ORDER BY d.updated_at DESC LIMIT $lim;";
+        cmd.Parameters.AddWithValue("$u", userId);
+        if (mediaType is not null) cmd.Parameters.AddWithValue("$t", mediaType);
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 100));
+        var ids = new List<string>();
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read()) ids.Add(reader.GetString(0));
+        var result = new List<(MediaItemDto, UserItemDataDto)>();
+        foreach (var id in ids)
+        {
+            var item = GetMediaItem(id);
+            if (item is not null) result.Add((item, GetUserItemData(userId, id)));
+        }
+        return result;
+    }
+
     public int CountMediaItems(string? libraryId = null)
     {
         using var db = Open();
@@ -802,6 +865,95 @@ ON CONFLICT(id) DO UPDATE SET
             cmd.Parameters.AddWithValue("$u", unavailable ? 1 : 0);
             cmd.Parameters.AddWithValue("$fid", folderId);
             cmd.ExecuteNonQuery();
+        }
+    }
+
+    // ---------------------------------------------------------- user item data
+
+    public UserItemDataDto GetUserItemData(string userId, string itemId)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = @"SELECT item_id, played, favorite, position_seconds, updated_at
+FROM user_item_data WHERE user_id = $u AND item_id = $i;";
+        cmd.Parameters.AddWithValue("$u", userId);
+        cmd.Parameters.AddWithValue("$i", itemId);
+        using var reader = cmd.ExecuteReader();
+        if (reader.Read()) return ReadUserItemData(reader);
+        return new UserItemDataDto { ItemId = itemId };
+    }
+
+    public Dictionary<string, UserItemDataDto> GetUserItemDataMap(string userId)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = @"SELECT item_id, played, favorite, position_seconds, updated_at
+FROM user_item_data WHERE user_id = $u;";
+        cmd.Parameters.AddWithValue("$u", userId);
+        using var reader = cmd.ExecuteReader();
+        var map = new Dictionary<string, UserItemDataDto>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            var data = ReadUserItemData(reader);
+            map[data.ItemId] = data;
+        }
+        return map;
+    }
+
+    private static UserItemDataDto ReadUserItemData(SqliteDataReader r) => new()
+    {
+        ItemId = r.GetString(0),
+        Played = r.GetInt32(1) != 0,
+        Favorite = r.GetInt32(2) != 0,
+        PositionSeconds = r.GetDouble(3),
+        UpdatedAt = r.GetString(4)
+    };
+
+    /// <summary>Upserts playback position and/or played/favorite flags for a user's item.</summary>
+    public UserItemDataDto UpsertUserItemData(string userId, string itemId, double? positionSeconds = null,
+        bool? played = null, bool? favorite = null)
+    {
+        lock (_writeLock)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var current = new UserItemDataDto { ItemId = itemId };
+            using (var read = db.CreateCommand())
+            {
+                read.Transaction = tx;
+                read.CommandText = "SELECT played, favorite, position_seconds FROM user_item_data WHERE user_id = $u AND item_id = $i;";
+                read.Parameters.AddWithValue("$u", userId);
+                read.Parameters.AddWithValue("$i", itemId);
+                using var reader = read.ExecuteReader();
+                if (reader.Read())
+                {
+                    current.Played = reader.GetInt32(0) != 0;
+                    current.Favorite = reader.GetInt32(1) != 0;
+                    current.PositionSeconds = reader.GetDouble(2);
+                }
+            }
+            if (positionSeconds.HasValue) current.PositionSeconds = Math.Max(0, positionSeconds.Value);
+            if (played.HasValue) current.Played = played.Value;
+            if (favorite.HasValue) current.Favorite = favorite.Value;
+            if (played == true) current.PositionSeconds = 0;
+            current.UpdatedAt = UtcNow();
+            using (var write = db.CreateCommand())
+            {
+                write.Transaction = tx;
+                write.CommandText = @"INSERT INTO user_item_data(user_id, item_id, played, favorite, position_seconds, updated_at)
+VALUES($u, $i, $p, $f, $pos, $at)
+ON CONFLICT(user_id, item_id) DO UPDATE SET played = excluded.played, favorite = excluded.favorite,
+    position_seconds = excluded.position_seconds, updated_at = excluded.updated_at;";
+                write.Parameters.AddWithValue("$u", userId);
+                write.Parameters.AddWithValue("$i", itemId);
+                write.Parameters.AddWithValue("$p", current.Played ? 1 : 0);
+                write.Parameters.AddWithValue("$f", current.Favorite ? 1 : 0);
+                write.Parameters.AddWithValue("$pos", current.PositionSeconds);
+                write.Parameters.AddWithValue("$at", current.UpdatedAt);
+                write.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return current;
         }
     }
 
